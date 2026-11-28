@@ -119,6 +119,7 @@ function surfaces(root) {
     document: background(style(".document-card.item", root), page),
     dialog: background(style("dialog", root), page),
     inset: background(style(".connection-state", root), page),
+    panel: background(style(".panel", root), page),
     search: background(style(".search", root), page),
     menu: background(style("wa-dropdown::part(menu)", root), page),
   };
@@ -192,11 +193,11 @@ function verifyPressed(root = home) {
 function verifyEdges(root = home) {
   const surface = surfaces(root);
   const controlContexts = [
-    ["button", [], [surface.page, surface.dialog, surface.inset]],
+    ["button", [], [surface.page, surface.dialog, surface.panel, surface.inset]],
     ["button", ["#settings-open"], [surface.page]],
     ["button", [".alternatives-trigger"], [surface.document]],
-    ["input", [], [surface.dialog]],
-    ["select", [], [surface.dialog]],
+    ["input", [], [surface.dialog, surface.panel]],
+    ["select", [], [surface.dialog, surface.panel]],
     [".search", [], [surface.page]],
     ["wa-dropdown::part(menu)", [], [surface.page, surface.document]],
     [".skip", [], [surface.page]],
@@ -238,7 +239,7 @@ function verifyEdges(root = home) {
   for (const [selector, adjacent] of [
     [
       ":focus-visible",
-      [surface.page, surface.document, surface.dialog, surface.inset, surface.menu],
+      [surface.page, surface.document, surface.dialog, surface.panel, surface.inset, surface.menu],
     ],
     ["#documents:focus", [surface.page]],
     ["#connection:focus", [surface.dialog]],
@@ -372,4 +373,22 @@ test("edge checks preserve complete composite colors through longhands and short
       /Unsupported .* shorthand/,
       "Unrecognized syntax must not succeed via an inner token",
     );
+});
+
+test("settings cards and dial retain opaque contrast and disclosure styling", () => {
+  const surface = surfaces(home);
+  const button = { ...style("button"), ...style("#settings-open") };
+  assert.equal(button.width, "2.75rem");
+  assert.equal(button.height, "2.75rem");
+  assert.equal(style("dialog").background, "var(--paper)");
+  assert.equal(style(".panel").background, "var(--surface)");
+  assert.equal(style(".service-panel summary")["list-style"], "none");
+  assert.equal(style(".service-panel summary::-webkit-details-marker").display, "none");
+  assert.equal(style(".service-panel summary::after").content, '"▸"');
+  assert.equal(style(".service-panel[open] summary::after").content, '"▾"');
+  for (const [name, values] of palettes()) {
+    pair(name + " card text", surface.ink, surface.panel, values, 4.5);
+    pair(name + " status text", surface.ink, surface.inset, values, 4.5);
+    pair(name + " dial ink", surface.ink, background(button, surface.page), values, 4.5);
+  }
 });

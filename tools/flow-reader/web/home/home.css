@@ -122,6 +122,12 @@ select {
 }
 #settings-open {
   flex-shrink: 0;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .reader-logo-mark {
   flex: none;
@@ -358,7 +364,7 @@ dialog {
   border: 1px solid var(--line);
   border-radius: var(--radius-medium);
   padding: 1.25rem;
-  background: var(--surface);
+  background: var(--paper);
   box-shadow: var(--shadow-card);
   color: var(--ink);
 }
@@ -371,6 +377,8 @@ dialog::backdrop {
   align-items: center;
   gap: var(--space-4);
   margin-bottom: var(--space-4);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--line);
 }
 .settings-heading h2 {
   margin: 0;
@@ -379,17 +387,46 @@ dialog::backdrop {
   font-weight: 650;
 }
 .theme-label {
-  display: grid;
-  gap: var(--space-2);
-  margin: 0 0 var(--space-4);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.theme-label select {
+  width: min(14rem, 65%);
 }
 .panel {
-  border-top: 1px solid var(--line);
-  padding: var(--space-4) 0;
+  margin-bottom: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-medium);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  padding: var(--space-4);
   overflow-wrap: anywhere;
 }
+.service-panel {
+  margin-bottom: 0;
+}
 .service-panel summary {
-  padding-block: 0.6rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  list-style: none;
+  font-weight: 650;
+}
+.service-panel summary::-webkit-details-marker {
+  display: none;
+}
+.service-panel summary::after {
+  content: "▸";
+}
+.service-panel[open] summary {
+  border-bottom: 1px solid var(--line);
+  margin-bottom: var(--space-2);
+  padding-bottom: var(--space-2);
+}
+.service-panel[open] summary::after {
+  content: "▾";
 }
 .panel h2 {
   margin-bottom: var(--space-4);
@@ -438,6 +475,14 @@ dd {
   margin: 0;
   text-align: right;
   overflow-wrap: anywhere;
+}
+.model-section:has(#models:not([hidden])) {
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+dl > div:last-child {
+  border-bottom: 0;
 }
 #model-list {
   padding-inline-start: 1.25rem;
@@ -521,6 +566,13 @@ wa-dropdown {
   }
   dialog {
     padding: var(--space-4);
+  }
+  .theme-label {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .theme-label select {
+    width: 100%;
   }
   dl > div {
     flex-direction: column;
