@@ -4,7 +4,10 @@ import UniformTypeIdentifiers
 
 final class FlippedDocumentView: NSView { override var isFlipped: Bool { true } }
 
-final class SettingsCardView: NSView {
+class SettingsCardView: NSView {
+  private var observation: NativeDesignObservation?
+  override init(frame: NSRect) { super.init(frame: frame); observation = NativeDesignObservation(view: self) }
+  required init?(coder: NSCoder) { super.init(coder: coder); observation = NativeDesignObservation(view: self) }
   override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
   override func draw(_ dirtyRect: NSRect) {
     let palette = NativeAppDesign.palette(.current(appearance: effectiveAppearance))
@@ -855,6 +858,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
   private func applySettingsChrome(to root: NSView) {
     NativeChrome.apply(to: root)
     func applyLabels(_ view: NSView) {
+      if view is SettingsCardView { view.needsDisplay = true }
       if let label = view as? NSTextField, let id = label.identifier?.rawValue,
          id == "settings.secondary" || id.hasPrefix("settings.section.") {
         label.textColor = NativeChrome.color(\.secondaryInk)
@@ -1185,9 +1189,12 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     settingsStatus.textColor = settingsStatus.isHidden ? palette.secondaryInk : palette.error
   }
   func refreshAppearanceColors() {
-    refreshStatusColor()
     brandMark.needsDisplay = true
     serviceToggleButton.needsDisplay = true
+    for root in [settingsWindow?.contentView, projectSettingsWindow?.contentView].compactMap({ $0 }) {
+      applySettingsChrome(to: root)
+    }
+    refreshStatusColor()
   }
   func updateControls() {
     renderHomeState()
@@ -1464,6 +1471,8 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     settingsStatus.stringValue = error.localizedDescription
     settingsStatus.isHidden = false
     refreshStatusColor()
+    projectSettingsWindow?.contentView?.layoutSubtreeIfNeeded()
+    settingsStatus.scrollToVisible(settingsStatus.bounds)
   }
   func saveProfile(readAfterSaving: Bool, external: Bool = false) {
     guard !(fixtureMode && external), !mutating else { return }

@@ -133,6 +133,16 @@ private func allDescendants(of view: NSView) -> [NSView] {
   [view] + view.subviews.flatMap { allDescendants(of: $0) }
 }
 
+// AppKit discards dirty regions for invisible windows; retain invalidation requests
+// while still forwarding them to the real view implementation.
+private final class OffscreenSettingsCard: SettingsCardView {
+  private var displayRequested = false
+  override var needsDisplay: Bool {
+    get { displayRequested }
+    set { displayRequested = newValue; super.needsDisplay = newValue }
+  }
+}
+
 private func verifyOverflow(_ app: FlowApp) {
   let items = app.overflowMenu().items
   check(items.map(\.title) == ["미리보기 재시작", "미리보기 주소 복사", "로그 보기", "", "에디터 연결…", "", "설정 파일 보기", "사용·업데이트·복구 안내"], "unified overflow grouping")
@@ -1806,6 +1816,14 @@ struct FlowAppTests {
       check(scroll.contentView.bounds.origin == .zero, "project sheet starts at top")
       let topCard = sheetViews.first { $0.identifier?.rawValue == "settings.section.기본 정보" }!
       check(scroll.contentView.bounds.contains(topCard.convert(topCard.bounds, to: scroll.contentView)), "project top card clipped")
+      let projectCard = OffscreenSettingsCard(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
+      sheetRoot.addSubview(projectCard)
+      projectCard.needsDisplay = false
+      NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+      waitUntil("project settings card accessibility change") { projectCard.needsDisplay }
+      projectCard.needsDisplay = false
+      delegate.refreshAppearanceColors()
+      check(projectCard.needsDisplay, "project settings card did not refresh appearance")
       let folder = delegate.fields["root"]!.convert(delegate.fields["root"]!.bounds, to: sheetRoot)
       let browseFrame = browseButton.convert(browseButton.bounds, to: sheetRoot)
       check(abs(folder.midY - browseFrame.midY) < 2 && browseFrame.minX >= folder.maxX, "browse inline")
@@ -1819,6 +1837,10 @@ struct FlowAppTests {
       saveButton.performClick(nil)
       check(delegate.isSettingsPresented, "invalid save should keep settings sheet open")
       check(!delegate.settingsStatus.isHidden && delegate.settingsStatus.stringValue.contains("포트"), "settings sheet inline error missing")
+      let errorInWindow = delegate.settingsStatus.convert(delegate.settingsStatus.bounds, to: sheetRoot)
+      let errorInClip = delegate.settingsStatus.convert(delegate.settingsStatus.bounds, to: scroll.contentView)
+      check(!errorInWindow.isEmpty && sheetRoot.bounds.contains(errorInWindow), "settings error outside window: \(errorInWindow)")
+      check(scroll.contentView.bounds.contains(errorInClip), "settings error outside visible scroll area: \(errorInClip)")
       check(delegate.snapshot?.phase == homePhaseBeforeSettingsError && delegate.snapshot?.phase != .failed,
             "settings sheet validation error polluted Home snapshot.phase")
 
@@ -1890,6 +1912,14 @@ struct FlowAppTests {
       check(delegate.enabled(#selector(FlowApp.showSettings)), "showSettings must remain enabled when active == nil")
       delegate.showSettings()
       check(delegate.isSettingsPresented, "showSettings must open when active == nil")
+      let appCard = OffscreenSettingsCard(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
+      delegate.settingsWindow!.contentView!.addSubview(appCard)
+      appCard.needsDisplay = false
+      NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+      waitUntil("app settings card accessibility change") { appCard.needsDisplay }
+      appCard.needsDisplay = false
+      delegate.refreshAppearanceColors()
+      check(appCard.needsDisplay, "app settings card did not refresh appearance")
       check(delegate.fields.values.allSatisfy { !$0.isEnabled }, "empty project fields disabled")
       delegate.closeSettings()
     case "render":
