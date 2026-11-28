@@ -126,8 +126,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         offlineStorage: NativeReaderOfflineStorage(owner: NativeReaderRecoveryStore(root: environment.nativeRecoveryRoot(for: profile))))
     }
     configureNativeWindowController(controller, for: profile)
-    let mode = appearanceDefaults.string(forKey: "LagrangianAppearanceMode")
-    controller.hostWindow.window?.appearance = mode == "dark" ? NSAppearance(named: .darkAqua) : (mode == "light" ? NSAppearance(named: .aqua) : nil)
+    applyReaderAppearanceMode(to: controller)
     return controller
   }
 
@@ -361,6 +360,9 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   private(set) var refreshingStatus = false
   private(set) var lastStatusCheck: Date?
   private var copyNotice = false
+  private var inventoryGeneration = 0
+  private var pendingInventoryRefresh = false
+  private var selectingProfile = false
   private let inventoryWorker = DispatchQueue(label: "lagrangian.home.inventory", qos: .utility)
   var settingsWindow: NSWindow?
   private(set) var isSettingsPresented = false
@@ -435,7 +437,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     window.openOfflineLibrary(profile)
     // Opening initializes the Reader's chrome. Apply the app preference after
     // that reset, before its queued saved-document listing can run.
-    applyAppearanceMode()
+    applyReaderAppearanceMode(to: window)
   }
   private func syncFieldsFromActive() {
     if let p = active {
@@ -805,29 +807,47 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     let appearance = mode == "light" ? NSAppearance(named: .aqua) : (mode == "dark" ? NSAppearance(named: .darkAqua) : nil)
     NSApp.appearance = appearance
     MainActor.assumeIsolated {
-      for target in [window, settingsWindow, nativeWindow?.hostWindow.window, offlineWindow?.hostWindow.window].compactMap({ $0 }) { target.appearance = appearance }
+      for target in [window, settingsWindow].compactMap({ $0 }) { target.appearance = appearance }
+      for reader in [nativeWindow, offlineWindow].compactMap({ $0 }) { applyReaderAppearanceMode(to: reader) }
     }
     refreshAppearanceColors()
+  }
+  @MainActor private func applyReaderAppearanceMode(to controller: NativeReaderWindowController) {
+    controller.hostWindow.initialize()
+    switch appearanceDefaults.string(forKey: "LagrangianAppearanceMode") ?? "system" {
+    case "dark": controller.hostWindow.selectDarkTheme()
+    case "light": controller.hostWindow.selectLightTheme()
+    default: controller.hostWindow.selectAutomaticTheme()
+    }
   }
   @objc func focusHomeSearch() {
     MainActor.assumeIsolated {
       if let keyWindow = NSApp.keyWindow,
         keyWindow === nativeWindow?.hostWindow.window || keyWindow === offlineWindow?.hostWindow.window {
-        keyWindow.firstResponder?.performTextFinderAction(nil)
+        let sender = NSMenuItem(title: "Find", action: #selector(NSTextView.performTextFinderAction(_:)), keyEquivalent: "")
+        sender.tag = NSTextFinder.Action.showFindInterface.rawValue
+        NSApp.sendAction(#selector(NSTextView.performTextFinderAction(_:)), to: nil, from: sender)
       } else { homeView.focusSearchField() }
     }
   }
   @objc func clearHomeSearch() { homeView.clearSearch() }
   @objc func refreshHomeStatus() {
-    guard !refreshingStatus else { return }
+    guard !refreshingStatus else { pendingInventoryRefresh = true; return }
     refreshingStatus = true; updateLibrary()
+    let generation = inventoryGeneration
     let profiles = settings.profiles
     let agents = isolated ? serviceController : projectService.launchAgents
     inventoryWorker.async { [weak self] in
       let running = Set(profiles.filter { agents.jobPID($0.label) != nil }.map(\.id))
       DispatchQueue.main.async {
         guard let self else { return }
-        self.refreshingStatus = false; self.lastStatusCheck = Date()
+        self.refreshingStatus = false
+        guard generation == self.inventoryGeneration else {
+          self.pendingInventoryRefresh = false
+          self.refreshHomeStatus()
+          return
+        }
+        self.lastStatusCheck = Date()
         let knownIDs = Set(self.settings.profiles.map(\.id))
         self.runningProfileIDs = running.intersection(knownIDs)
         for profile in profiles where knownIDs.contains(profile.id) {
@@ -836,6 +856,10 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
           }
         }
         self.session.refresh(); self.updateLibrary()
+        if self.pendingInventoryRefresh {
+          self.pendingInventoryRefresh = false
+          self.refreshHomeStatus()
+        }
       }
     }
   }
@@ -843,7 +867,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     guard let homeView else { return }
     homeView.reconcile(settings.profiles, activeID: active?.id, states: cardStates,
       busy: mutating || snapshot?.isBusy == true)
-    let failed = snapshot?.phase == .failed
+    let failed = failedProfile != nil || snapshot?.phase == .failed
     let busy = snapshot?.isBusy == true
     let empty = settings.profiles.isEmpty
     let searchEmpty = !homeView.query.isEmpty && !empty && homeView.visibleIDs.isEmpty
@@ -949,10 +973,11 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     MainActor.assumeIsolated { cancelPendingCrossProjectTransition() }; crossProjectNavigationStack = CrossProjectNavigationStack()
     nativeSessionOriginProfileID = nil
     let previous = settings, service = projectService
+    selectingProfile = true
     session.select(nil)
-    mutate("프로젝트 설정을 적용하는 중…", work: { try service.selectProfile(current.id, in: previous) }, success: { [weak self] next in
+    mutate("프로젝트 설정을 적용하는 중…", failureProfile: current, work: { try service.selectProfile(current.id, in: previous) }, success: { [weak self] next in
       guard let self else { return }
-      self.settings = next; self.populate(); execute()
+      self.settings = next; self.populate(); self.selectingProfile = false; execute()
     })
   }
   private func refreshSettingsHeader() {
@@ -1022,7 +1047,15 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
   func render(_ snapshot: ReadingSessionSnapshot) {
     let previousMessage = status.stringValue
+    let finishedPreparation = self.snapshot?.isBusy == true && !snapshot.isBusy
     self.snapshot = snapshot
+    // Cancellation and selection publish a new snapshot; only its current
+    // preparation may retain a hollow-circle card.
+    for id in cardStates.keys where cardStates[id] == .preparing &&
+      (id != snapshot.profileID || (!snapshot.isBusy && snapshot.phase != .running)) {
+      cardStates[id] = runningProfileIDs.contains(id) ? .running : .stopped
+    }
+    if snapshot.isBusy && !mutating && !selectingProfile { failedProfile = nil }
     if let id = snapshot.profileID {
       if snapshot.pid != nil { runningProfileIDs.insert(id) } else { runningProfileIDs.remove(id) }
       cardStates[id] = snapshot.phase == .failed ? .failed : (snapshot.isBusy || snapshot.phase == .running ? .preparing : (snapshot.pid != nil ? .running : .stopped))
@@ -1034,6 +1067,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     let read = controls[#selector(openPreview)] as? NativeDesignButton
     read?.title = retry ? "다시 읽기" : "읽기"
     read?.setSymbol(retry ? "arrow.clockwise" : "book", label: retry ? "다시 읽기" : "읽기")
+    if finishedPreparation { inventoryGeneration += 1; refreshHomeStatus() }
     updateControls()
     if previousMessage != status.stringValue { NSAccessibility.post(element: status, notification: .valueChanged) }
   }
@@ -1157,10 +1191,11 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
   func validateMenuItem(_ menuItem: NSMenuItem) -> Bool { enabled(menuItem.action) }
   func mutate<T>(
-    _ message: String, reportFailureToSession: Bool = true, onFailure: ((Error) -> Void)? = nil,
+    _ message: String, reportFailureToSession: Bool = true, failureProfile: Profile? = nil, onFailure: ((Error) -> Void)? = nil,
     work: @escaping () throws -> T, success: @escaping (T) -> Void
   ) {
     guard !mutating else { return }
+    inventoryGeneration += 1
     mutating = true
     updateControls()
     let timeline = startupTimeline
@@ -1168,6 +1203,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
       timeline?.record("completion-owner", ["weakOwnerPresent": self != nil])
       guard let self else { return }
       self.mutating = false
+      self.inventoryGeneration += 1
       switch result {
       case .success(let value): success(value)
       case .failure(let error):
@@ -1178,17 +1214,23 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         self.session.select(self.active)
         if reportFailureToSession {
-          self.session.reportFailure(error)
+          if let failureProfile {
+            self.render(.init(profileID: failureProfile.id, phase: .failed, detail: error.localizedDescription))
+          } else {
+            self.session.reportFailure(error)
+          }
         } else {
           onFailure?(error)
         }
       }
+      self.selectingProfile = false
+      self.refreshHomeStatus()
       self.updateControls()
       let selectedHash = SHA256.hash(data: Data(self.settings.selectedID.utf8)).map { String(format: "%02x", $0) }.joined()
       timeline?.record("settings-adopted", ["profileCount": self.settings.profiles.count,
         "selectedIDHash": selectedHash, "readEnabled": self.controls[#selector(FlowApp.openPreview)]?.isEnabled ?? false])
     }
-    if reportFailureToSession {
+    if reportFailureToSession && failureProfile == nil {
       session.performMutation(message: message, work: work, completion: finish)
     } else {
       session.performMutation(
@@ -1219,9 +1261,11 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     let previous = settings
     let service = projectService
     // Invalidate a pending browser opening as soon as another project is selected.
+    selectingProfile = true
     session.select(nil)
     mutate(
       "프로젝트를 전환하는 중…",
+      failureProfile: settings.profiles.first { $0.id == id },
       work: {
         try service.selectProfile(id, in: previous)
       },
@@ -1369,6 +1413,8 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   func perform(_ action: String) {
     guard !mutating, (!isolated || devIsolatedServicePreview) else { return }
     readingIntent += 1
+    failedProfile = nil
+    inventoryGeneration += 1
     session.control(action)
   }
   @objc func start() { perform("start") }

@@ -51,15 +51,48 @@ private final class CompletionCounter: @unchecked Sendable {
   var count: Int { lock.lock(); defer { lock.unlock() }; return value }
 }
 
-private final class Services: ProjectControlling {
+private final class FindSenderTextView: NSTextView {
+  var receivedTag: Int?
+  override func performTextFinderAction(_ sender: Any?) {
+    receivedTag = (sender as? NSMenuItem)?.tag
+  }
+}
+
+// AppKit does not key invisible windows. Override only that lookup so Find
+// exercises NSApp's real responder dispatch without displaying or activating UI.
+private final class OffscreenApplication: NSApplication {
+  var readerKeyWindow: NSWindow?
+  override var keyWindow: NSWindow? { readerKeyWindow ?? super.keyWindow }
+}
+
+private final class PIDGate {
+  let entered = CompletionCounter()
+  let release = DispatchSemaphore(value: 0)
+}
+
+// Every mutable field is protected by lock, including gated PID observations.
+private final class Services: ProjectControlling, @unchecked Sendable {
   private let lock = NSLock()
   private var running: [String: Int] = [:]
   private var commands: [String] = []
+  private var gates: [String: [PIDGate]] = [:]
+  private var observations: [String: Int] = [:]
+  func holdNextPID(_ label: String) -> PIDGate {
+    lock.lock(); defer { lock.unlock() }
+    let gate = PIDGate(); gates[label, default: []].append(gate); return gate
+  }
+  func observationCount(_ label: String) -> Int {
+    lock.lock(); defer { lock.unlock() }; return observations[label, default: 0]
+  }
   func jobPID(_ label: String) -> Int? {
     check(!Thread.isMainThread, "PID observation blocked the UI thread")
     lock.lock()
-    defer { lock.unlock() }
-    return running[label]
+    let pid = running[label]
+    observations[label, default: 0] += 1
+    let gate = gates[label]?.isEmpty == false ? gates[label]?.removeFirst() : nil
+    lock.unlock()
+    if let gate { gate.entered.increment(); _ = gate.release.wait(timeout: .now() + 5) }
+    return pid
   }
   func control(_ action: String, _ profile: Profile) throws {
     check(!Thread.isMainThread, "service command blocked the UI thread")
@@ -80,12 +113,14 @@ private final class BlockingStore: SettingsPersisting {
   let entered = DispatchSemaphore(value: 0)
   let release = DispatchSemaphore(value: 0)
   var blocked = false
+  var failSave = false
   init(_ store: SettingsStore) { self.store = store }
   func save(_ settings: Settings) throws {
     if blocked {
       entered.signal()
       _ = release.wait(timeout: .now() + 5)
     }
+    if failSave { throw FlowError(message: "injected selection save failure") }
     try store.save(settings)
   }
 }
@@ -305,7 +340,7 @@ private func verifyManagedRevocation() async throws {
 @main
 struct FlowAppTests {
   @MainActor static func main() throws {
-    _ = NSApplication.shared
+    _ = OffscreenApplication.shared
     NSApp.setActivationPolicy(.prohibited)
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -700,6 +735,130 @@ struct FlowAppTests {
       check(delegate.active?.entry == "document.typ" && delegate.active?.projectRefKey == nil, "file registration changed")
       let savedFile = try store.load()
       check(sameSettings(savedFile, delegate.settings), "file registration not persisted")
+    case "library-reader-find":
+      let identity = NativeDocumentIdentity(documentID: "find", serviceID: "fixture", revision: "rev", scope: .fixture)
+      let document = NativeReaderDocument(schemaVersion: 1, identity: identity, generation: 1,
+        requiredCapabilities: ["semantic-tree-v1"], blocks: [], assets: [], diagnostics: [])
+      for offline in [false, true] {
+        let reader = NativeReaderWindowController(provider: CrossProjectTestProvider(documentValue: document, fail: false),
+          target: { _ in identity }, show: false, avoidActivation: true, fixtureMode: true)
+        reader.hostWindow.initialize()
+        if offline { delegate.offlineWindow = reader } else { delegate.nativeWindow = reader }
+        let window = reader.hostWindow.window!, responder = FindSenderTextView()
+        window.contentView!.addSubview(responder)
+        window.makeFirstResponder(responder)
+        let application = NSApp as! OffscreenApplication
+        application.readerKeyWindow = window
+        check(NSApp.keyWindow === window && !window.isVisible, "offscreen Reader key window")
+        delegate.focusHomeSearch()
+        check(responder.receivedTag == NSTextFinder.Action.showFindInterface.rawValue, "Reader Find sender lost showFindInterface tag")
+        application.readerKeyWindow = nil
+        reader.dispose()
+        delegate.nativeWindow = nil; delegate.offlineWindow = nil
+      }
+      check(NSApp.activationPolicy() == .prohibited && NSApp.windows.allSatisfy { !$0.isVisible }, "find remains headless")
+    case "library-cancel-preparation":
+      delegate.openPreview()
+      waitUntil("A preparation") { !probes.isEmpty && delegate.homeView.cards[profile.id]?.state == .preparing }
+      delegate.showSettings()
+      delegate.picker.selectItem(at: 1); delegate.selectProfile()
+      waitUntil("Settings selects B") { !delegate.mutating && delegate.active?.id == other.id }
+      delegate.refreshHomeStatus()
+      waitUntil("post-cancellation inventory") { !delegate.refreshingStatus }
+      check(delegate.homeView.cards[profile.id]?.state == .running, "cancelled A stayed preparing despite running PID")
+      probes[0](.ready)
+      RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+      check(opens.isEmpty, "cancelled preparation opened A")
+      // Also cover cancellation before a service ever starts.
+      delegate.render(.init(profileID: other.id, phase: .requested, isBusy: true))
+      delegate.session.select(nil); delegate.refreshHomeStatus()
+      waitUntil("stopped cancellation inventory") { !delegate.refreshingStatus }
+      check(delegate.homeView.cards[other.id]?.state == .stopped, "cancelled stopped card stayed preparing")
+      delegate.closeSettings()
+    case "library-inventory-generation":
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      let lastCheck = delegate.lastStatusCheck
+      let baseline = services.observationCount(other.label)
+      let stale = services.holdNextPID(other.label)
+      delegate.refreshHomeStatus()
+      waitUntil("stale scan captured stopped B") { stale.entered.count == 1 }
+      let followup = services.holdNextPID(other.label)
+      // A lifecycle mutation overlaps the old inventory, while B starts externally.
+      delegate.start()
+      waitUntil("start requested document") { !probes.isEmpty }
+      probes.last?(.ready)
+      waitUntil("start completed") { delegate.snapshot?.phase == .ready }
+      let changed = CompletionCounter(), startedProfile = other
+      DispatchQueue.global().async { try! services.control("start", startedProfile); changed.increment() }
+      waitUntil("B started") { changed.count == 1 }
+      delegate.refreshHomeStatus(); delegate.refreshHomeStatus(); delegate.refreshHomeStatus()
+      stale.release.signal()
+      waitUntil("coalesced follow-up scan") { followup.entered.count == 1 }
+      check(delegate.lastStatusCheck == lastCheck, "stale generation published a check time")
+      check(delegate.homeView.cards[other.id]?.state == .stopped, "stale generation published card state")
+      followup.release.signal()
+      waitUntil("follow-up published running B") { !delegate.refreshingStatus && delegate.homeView.cards[other.id]?.state == .running }
+      check(services.observationCount(other.label) == baseline + 2, "refresh requests did not coalesce into one follow-up")
+    case "library-selection-save-failure":
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      storage.failSave = true
+      var effects: [URL] = []
+      delegate.openExternalURL = { effects.append($0); return true }
+      delegate.performCardAction(.native, profile: other)
+      waitUntil("B selection save failed") { !delegate.mutating && delegate.failedProfile?.id == other.id }
+      let persisted = try store.load()
+      check(delegate.active?.id == profile.id && persisted.selectedID == profile.id, "failed save changed active selection")
+      check(delegate.status.stringValue == "「Other project」 작업을 완료하지 못했습니다. 로그를 확인해 주세요.", "B save failure banner attributed to A")
+      check(delegate.homeView.cards[other.id]?.state == .failed && delegate.homeView.cards[profile.id]?.state != .failed, "B failure marked A")
+      delegate.openFailedLogs()
+      check(effects == [environment.logRoot.appendingPathComponent("other.err.log")] && services.actions.isEmpty, "B failure logs/continuation wrong")
+    case "library-reader-appearance":
+      let identity = NativeDocumentIdentity(documentID: "theme", serviceID: "fixture", revision: "rev", scope: .fixture)
+      let document = NativeReaderDocument(schemaVersion: 1, identity: identity, generation: 1,
+        requiredCapabilities: ["semantic-tree-v1"], blocks: [], assets: [], diagnostics: [])
+      delegate.nativeWindowControllerFactory = { _ in
+        NativeReaderWindowController(provider: CrossProjectTestProvider(documentValue: document, fail: false),
+          target: { _ in identity }, show: false, avoidActivation: true, fixtureMode: true)
+      }
+      let reader = delegate.makeNativeReaderWindowController(for: profile)!
+      delegate.nativeWindow = reader
+      defer { reader.dispose(); delegate.offlineWindow?.dispose() }
+      delegate.showSettings()
+      delegate.appearanceMode.selectItem(at: 2); delegate.changeAppearanceMode()
+      check(reader.hostWindow.selectedThemeIndex == 1 && reader.hostWindow.window?.appearance?.name == .darkAqua, "Settings dark bypassed Reader theme owner")
+      reader.hostWindow.prepareForOpen()
+      check(reader.hostWindow.selectedThemeIndex == 1 && reader.hostWindow.window?.appearance?.name == .darkAqua, "Reader state update reverted dark to aqua")
+      let initialized = delegate.makeNativeReaderWindowController(for: other)!
+      defer { initialized.dispose() }
+      check(initialized.hostWindow.selectedThemeIndex == 1 && initialized.hostWindow.window?.appearance?.name == .darkAqua, "new Reader ignored app theme")
+      reader.hostWindow.selectLightTheme()
+      delegate.performCardAction(.offline, profile: other)
+      check(reader.hostWindow.selectedThemeIndex == 0 && reader.hostWindow.window?.appearance?.name == .aqua, "opening offline reset explicit Reader Aa choice")
+      check(delegate.offlineWindow?.hostWindow.selectedThemeIndex == 1, "new offline Reader ignored app theme")
+      reader.hostWindow.prepareForOpen()
+      check(reader.hostWindow.selectedThemeIndex == 0, "state update reset Reader Aa choice")
+      delegate.changeAppearanceMode()
+      check(reader.hostWindow.selectedThemeIndex == 1, "new Settings choice did not override Reader Aa")
+      delegate.appearanceMode.selectItem(at: 0); delegate.changeAppearanceMode()
+      check(reader.hostWindow.selectedThemeIndex == 2 && reader.hostWindow.window?.appearance == nil, "system setting bypassed automatic Reader theme")
+      delegate.appearanceMode.selectItem(at: 1); delegate.changeAppearanceMode()
+      check(reader.hostWindow.selectedThemeIndex == 0 && reader.hostWindow.window?.appearance?.name == .aqua, "light setting bypassed Reader theme")
+      delegate.closeSettings()
+    case "library-failure-selection-logs":
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      var effects: [URL] = []
+      delegate.openExternalURL = { effects.append($0); return true }
+      delegate.session.reportFailure(FlowError(message: "A failed"))
+      check(delegate.failedProfile?.id == profile.id, "A failure missing")
+      delegate.showSettings()
+      delegate.picker.selectItem(at: 1); delegate.selectProfile()
+      waitUntil("H4 selection switched to B") { !delegate.mutating && delegate.active?.id == other.id && delegate.snapshot?.phase == .stopped }
+      check(delegate.status.stringValue == "「Reading fixture」 작업을 완료하지 못했습니다. 로그를 확인해 주세요.", "selection lost A failure banner")
+      let logs = delegate.homeView.banner.subviews.first { $0.identifier?.rawValue == "home.errorLogs" } as! NSButton
+      check(!logs.isHidden && delegate.homeView.cards[profile.id]?.state == .failed, "H4 A failure UI lost")
+      logs.performClick(nil)
+      check(effects == [environment.logRoot.appendingPathComponent("test.err.log")] && delegate.active?.id == other.id, "H4 banner logs did not open A")
+      delegate.closeSettings()
     case "library-search":
       let home = delegate.homeView!
       waitUntil("initial inventory") { !delegate.refreshingStatus }
@@ -1006,11 +1165,13 @@ struct FlowAppTests {
         check(delegate.statusItem.button?.image?.isTemplate == true, "dynamic menu bar image lost template")
         images.insert(delegate.statusItem.button!.image!.tiffRepresentation!)
         verifyStatusMenu(delegate)
-        let showBanner = busy || phase == .failed
+        // Passive state changes retain the captured failure and its log action.
+        let showFailure = phase == .failed || delegate.failedProfile != nil
+        let showBanner = busy || showFailure
         check(delegate.window.frame.size == NSSize(width: 760, height: 620), "banner-only window expansion")
         check(delegate.status.isHiddenOrHasHiddenAncestor != showBanner, "banner visibility")
         check(!delegate.status.stringValue.contains("raw English") && !delegate.status.stringValue.contains(profile.url), "Home leaked diagnostic text")
-        check(delegate.controls[#selector(FlowApp.openLogs)]!.isHidden == (phase != .failed), "inline log action only on error")
+        check(delegate.controls[#selector(FlowApp.openLogs)]!.isHidden == !showFailure, "inline log action only on error")
       }
       check(images.count >= 4, "menu bar status cues must produce different images")
       delegate.render(original)

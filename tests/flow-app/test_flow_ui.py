@@ -53,6 +53,13 @@ class ReadingUI(unittest.TestCase):
         result = subprocess.run([self.executable, name], capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_reader_find_dispatches_show_find_interface_sender(self): self.scenario('library-reader-find')
+    def test_settings_profile_switch_clears_cancelled_preparation(self): self.scenario('library-cancel-preparation')
+    def test_inventory_generation_discards_stale_scan_and_coalesces_refresh(self): self.scenario('library-inventory-generation')
+    def test_inactive_card_selection_save_failure_targets_requested_profile(self): self.scenario('library-selection-save-failure')
+    def test_app_appearance_uses_reader_theme_owner_and_precedence(self): self.scenario('library-reader-appearance')
+    def test_failure_then_selection_change_preserves_banner_log_target(self): self.scenario('library-failure-selection-logs')
+
     def test_library_live_search_and_empty_states(self): self.scenario('library-search')
     def test_library_card_scoped_actions_and_keyboard(self): self.scenario('library-cards')
     def test_library_refresh_preserves_focus_and_scroll(self): self.scenario('library-refresh')
