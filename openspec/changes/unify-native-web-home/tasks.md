@@ -69,3 +69,20 @@ The four requested commands ran sequentially against the unchanged implementatio
 | 4 | `node --test tools/flow-reader/tests/test_home_assets.mjs tools/flow-reader/tests/test_home_hover_contrast.mjs tools/flow-reader/tests/test_home_account.mjs tools/flow-reader/tests/test_selector_contract.mjs` | Exit 0; 42 tests, 41 pass, 0 failures, 0 cancellations, 1 optional rendered-fixture skip (207.562ms); `FLOW_READER_PLAYWRIGHT_MODULE` unset |
 
 Swift compilation used warnings as errors. All listed prior EGM findings are resolved in the five-document consistency review; this is an alignment review against implementation/contracts, not a newly executed independent Goldfish review. Requirement summaries range from 172 to 298 characters, local links resolve and `git diff --check` passes. The final strict validation is repeated after recording results and final wording. Only the five authorized Markdown files are changed; no Swift/Web/test source is edited and no checkout artifacts are retained.
+
+## 6. Final pre-GUI documentation clarification and fresh verification (2026-11-28)
+
+This follow-up starts from clean HEAD `e4ae1c75d3c117c1933c6faf0aa00d0cb99d509e` on `feat/unify-native-web-home-20261128`. Section 5 records the preceding five-file alignment; this final documentation commit changes only `design.md` and `tasks.md` in this change directory.
+
+- [x] 6.1 Define accepted Reader identity as `NativeDocumentIdentity(documentID, serviceID, revision, scope)`, separating logical document, service lifetime and accepted revision so stale-service responses are rejected; distinguish profile/root/entry recovery-storage namespacing in `AppEnvironment.nativeRecoveryRoot(for:)`.
+- [x] 6.2 Distinguish Project Settings `취소`/`설정 저장` and `FlowApp.save()` (`readAfterSaving: false`) from Home/menu `FlowApp.openPreview()` and `FlowApp.openExternalPreview()` (`readAfterSaving: true`, with `external: true` for Web); identify the H10 Read fixture's actual `openPreview()` invocation and the external entry's shared source contract.
+- [x] 6.3 Execute the four requested verification commands sequentially against unchanged Native/Web/test sources, with `-B` on Python invocations and inherited `PYTHONDONTWRITEBYTECODE=1` for subprocesses.
+
+| Order | Command | Fresh result |
+| --- | --- | --- |
+| 1 | `openspec validate unify-native-web-home --strict` | Exit 0, valid, zero warnings |
+| 2 | `/opt/homebrew/bin/python3 -B -m unittest tests/flow-app/test_flow_ui.py -k ReadingUI -k NativeShell -v` | Exit 0; 43 tests pass, 0 failures, 0 errors, 0 skips (65.151s), including H10 Read and Project Settings Save |
+| 3 | `/opt/homebrew/bin/python3 -B -m unittest tests/flow-app/test_reading_session.py -v` | Exit 0; 29 tests pass, 0 failures, 0 errors, 0 skips (7.173s) |
+| 4 | `node --test tools/flow-reader/tests/test_home_assets.mjs tools/flow-reader/tests/test_home_hover_contrast.mjs tools/flow-reader/tests/test_home_account.mjs tools/flow-reader/tests/test_selector_contract.mjs` | Exit 0; 42 tests, 41 pass, 0 failures, 0 cancellations, 1 optional rendered-fixture skip (192.525709ms); `FLOW_READER_PLAYWRIGHT_MODULE` unset |
+
+Swift compilation used warnings as errors. `git diff --check` passes and checkout scans find zero `__pycache__` directories or `error.log` files. Strict validation is repeated after this results entry before the single Conventional Commit `docs(openspec): clarify document identity and read-save entry points in design`; the final working tree is checked after committing. No Swift, Web or test source changes, installation, restart or live-service operations are included. These are pre-GUI documentation and headless regression results; the evidence limits in section 4, including unexecuted physical GUI/VoiceOver and optional rendered-browser coverage, still apply.
