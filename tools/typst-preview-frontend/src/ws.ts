@@ -84,6 +84,10 @@ export async function wsMain({
   });
   let disposed = false;
   let connection: PreviewConnection | undefined;
+  const sendInteractive = (message: string) => {
+    windowElem.typstWebsocket.send(message);
+    connection?.notifyActivity();
+  };
   let awaitingFullFrame = true;
   const subsribes: Subscription[] = [];
   let queueChangedLocation: ((location: ChangeLocation, resume: boolean) => void) | undefined;
@@ -180,7 +184,7 @@ export async function wsMain({
         return;
       const request = pendingEditorScroll;
       pendingEditorScroll = undefined;
-      windowElem.typstWebsocket.send(
+      sendInteractive(
         `editor ${JSON.stringify({ ...request, revision: focusRevision })}`,
       );
     };
@@ -191,7 +195,7 @@ export async function wsMain({
         createSelectionTransport({
           ready: () => focusEnabled && Boolean(windowElem.typstWebsocket),
           revision: () => focusRevision,
-          send: (message) => windowElem.typstWebsocket!.send(message),
+          send: sendInteractive,
           announce: showFocusStatus,
         }),
         () => focusRevision,
@@ -484,7 +488,7 @@ export async function wsMain({
         focusEnabled = false;
         selectionActions?.setEnabled(false);
         windowElem.onPreviewFocus = undefined;
-        windowElem.typstWebsocket.send("current");
+        sendInteractive("current");
       },
       message: (data, socket) => batchMessageChannel.next({ data, socket }),
       disconnected: () => {
@@ -586,7 +590,7 @@ export async function wsMain({
             editorNavigation.enabled ? "소스 위치 찾는 중…" : "선택한 위치 저장 중…",
             editorNavigation.enabled ? "Finding source location…" : "Saving selected location…",
           );
-          windowElem.typstWebsocket.send(
+          sendInteractive(
             `${editorNavigation.enabled ? "src-editor" : "src-point"} ${JSON.stringify({ ...position, revision: focusRevision })}`,
           );
         };

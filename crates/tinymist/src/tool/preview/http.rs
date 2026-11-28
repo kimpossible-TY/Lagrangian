@@ -195,6 +195,8 @@ pub async fn make_theme_http_server(
             }
         };
 
+        let _ = stream.set_nodelay(true);
+
         let conn =
             server.serve_connection_with_upgrades(TokioIo::new(stream), make_service(peer_addr));
         let conn = graceful.watch(conn.into_owned());
