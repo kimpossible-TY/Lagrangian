@@ -87,7 +87,14 @@ function edge(paint, property = "border") {
   return shorthand[1];
 }
 function palettes(root = home) {
-  const light = tokens(":root");
+  const light = { ...tokens(":root"), ...style(":root", root) };
+  const darkMedia = root.nodes.find(
+    (entry) =>
+      entry.type === "atrule" &&
+      entry.name === "media" &&
+      entry.params === "(prefers-color-scheme: dark)",
+  );
+  assert.ok(darkMedia);
   const support = root.nodes.find(
     (entry) =>
       entry.type === "atrule" && entry.name === "supports" && entry.params.includes("color-mix"),
@@ -98,8 +105,16 @@ function palettes(root = home) {
   const base = style("body", root);
   return Object.entries({
     light,
-    "explicit dark": { ...light, ...tokens(':root[data-theme="dark"]') },
-    "system dark": { ...light, ...tokens(':root:not([data-theme="light"])') },
+    "explicit dark": {
+      ...light,
+      ...tokens(':root[data-theme="dark"]'),
+      ...style(':root[data-theme="dark"]', root),
+    },
+    "system dark": {
+      ...light,
+      ...tokens(':root:not([data-theme="light"])'),
+      ...style(':root:not([data-theme="light"])', darkMedia),
+    },
   }).flatMap(([name, values]) => [
     [name + " fallback", { ...values, ...base }],
     [name + " color-mix", { ...values, ...base, "--home-control-edge": enhanced }],
@@ -267,6 +282,22 @@ function verifyEdges(root = home) {
   }
 }
 
+test("Home palettes use the intended warm colors in every theme path", () => {
+  for (const [name, values] of palettes()) {
+    const dark = name.includes("dark");
+    for (const [token, expected] of Object.entries(
+      dark
+        ? { "--paper": "#24231f", "--surface": "#302e29", "--accent": "#c6beff" }
+        : { "--paper": "#f7f2e8", "--surface": "#fffcf5", "--accent": "#514a83" },
+    ))
+      assert.equal(values[token], expected, `${name} ${token}`);
+    assert.equal(values["color-scheme"], dark ? "dark" : "light");
+    for (const selector of [".help", "#management-hint"]) {
+      pair(`${name} ${selector}`, style(selector).color, "var(--surface)", values, 4.5);
+    }
+  }
+});
+
 test("Homepage hover declarations retain text contrast on their solid fills", () => {
   const hoverRules = [];
   home.walkRules((rule) => {
@@ -384,11 +415,36 @@ test("settings cards and dial retain opaque contrast and disclosure styling", ()
   assert.equal(style(".panel").background, "var(--surface)");
   assert.equal(style(".service-panel summary")["list-style"], "none");
   assert.equal(style(".service-panel summary::-webkit-details-marker").display, "none");
-  assert.equal(style(".service-panel summary::after").content, '"▸"');
-  assert.equal(style(".service-panel[open] summary::after").content, '"▾"');
+  assert.equal(style(".service-panel summary::before").content, '"▸"');
+  assert.equal(style(".service-panel[open] summary::before").content, '"▾"');
+  assert.equal(style(".host-unlock summary::before").content, '"▸"');
+  assert.equal(style(".host-unlock[open] summary::before").content, '"▾"');
+  assert.equal(style(".account-actions").display, "flex");
+  assert.equal(style(".account-actions button").flex, "1 1 11rem");
   for (const [name, values] of palettes()) {
     pair(name + " card text", surface.ink, surface.panel, values, 4.5);
     pair(name + " status text", surface.ink, surface.inset, values, 4.5);
     pair(name + " dial ink", surface.ink, background(button, surface.page), values, 4.5);
   }
+});
+
+test("settings layout pins the heading and scrolls the body", () => {
+  assert.equal(style("dialog").overflow, "hidden");
+  assert.equal(style("dialog")["max-height"], "min(84dvh, 680px)");
+  assert.equal(style("dialog").padding, "0");
+  assert.equal(style("dialog").display, undefined);
+  assert.equal(style("dialog[open]").display, "flex");
+  assert.equal(style("dialog[open]")["flex-direction"], "column");
+  assert.equal(style(".settings-heading").flex, "0 0 auto");
+  assert.equal(style(".settings-body").flex, "1 1 auto");
+  assert.equal(style(".settings-body")["min-height"], "0");
+  assert.equal(style(".settings-body")["overflow-y"], "auto");
+  for (const selector of [
+    ".panel",
+    ".connection-state",
+    ".help",
+    "#management-hint",
+    "#inventory-message",
+  ])
+    assert.equal(style(selector)["word-break"], "keep-all", selector);
 });
