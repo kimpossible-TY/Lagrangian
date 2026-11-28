@@ -799,6 +799,117 @@ struct FlowAppTests {
       followup.release.signal()
       waitUntil("follow-up published running B") { !delegate.refreshingStatus && delegate.homeView.cards[other.id]?.state == .running }
       check(services.observationCount(other.label) == baseline + 2, "refresh requests did not coalesce into one follow-up")
+    case "library-preparation-failure-refresh":
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      delegate.session.dispose()
+      var progress: ((NativeReadProgress) -> Void)?
+      var published: [ReadingSessionSnapshot] = []
+      let attempts = CompletionCounter()
+      delegate.session = ReadingSessionController(launchAgents: services,
+        onChange: { published.append($0); delegate.render($0) }, openBrowser: { _ in false },
+        nativeRead: { _, callback in progress = callback; return {} },
+        validate: { _ in
+          attempts.increment()
+          if attempts.count == 1 { throw FlowError(message: "injected native preparation failure") }
+        })
+      delegate.session.select(profile)
+      waitUntil("native session stopped") { delegate.snapshot?.phase == .stopped }
+      let inventory = services.holdNextPID(profile.label)
+      let priorCheck = delegate.lastStatusCheck
+      delegate.openPreview()
+      check(delegate.snapshot?.isBusy == true, "Read never entered preparation")
+      waitUntil("automatic post-failure inventory entered") { inventory.entered.count == 1 }
+      check(published.suffix(2).first?.isBusy == true && published.last?.phase == .failed, "failure did not follow actual busy preparation")
+      inventory.release.signal()
+      waitUntil("automatic post-failure inventory completed") { !delegate.refreshingStatus && delegate.lastStatusCheck != priorCheck }
+      // Also cover another passive refresh after the automatic completion.
+      delegate.refreshHomeStatus()
+      waitUntil("subsequent passive inventory completed") { !delegate.refreshingStatus }
+      check(delegate.snapshot?.phase == .failed && delegate.homeView.cards[profile.id]?.state == .failed, "inventory erased preparation failure")
+      check(delegate.controls[#selector(FlowApp.openPreview)]?.title == "다시 읽기", "inventory erased retry button")
+      check(delegate.homeBrandPhase == .error && delegate.homeView.banner.isError && !delegate.homeView.banner.isHidden, "inventory erased error chrome")
+      check(delegate.failedProfile?.id == profile.id && delegate.failureDetail == "injected native preparation failure" && delegate.status.stringValue.contains(profile.name), "inventory erased failure target/detail")
+      var effects: [URL] = []
+      delegate.openExternalURL = { effects.append($0); return true }
+      delegate.openFailedLogs()
+      check(effects == [environment.logRoot.appendingPathComponent("test.err.log")], "failure logs lost A")
+      progress = nil
+      delegate.openPreview()
+      waitUntil("manual retry starts new preparation") { progress != nil && delegate.snapshot?.isBusy == true }
+      check(delegate.failedProfile == nil && delegate.homeView.cards[profile.id]?.state == .preparing && !delegate.homeView.banner.isError, "manual retry retained obsolete failure")
+      check(NSApp.activationPolicy() == .prohibited && NSApp.windows.allSatisfy { !$0.isVisible }, "preparation fixture remains headless")
+    case "library-selection-failure-session-isolation":
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      delegate.start()
+      waitUntil("A running probe") { !probes.isEmpty }
+      probes.last?(.ready)
+      waitUntil("A ready and inventory settled") { delegate.snapshot?.phase == .ready && !delegate.refreshingStatus }
+      let pid = delegate.snapshot!.pid
+      check(pid != nil && delegate.serviceToggleButton.isEnabled, "A service not running")
+      storage.failSave = true
+      let inventoryOrSession = services.holdNextPID(profile.label)
+      let sessionOrInventory = services.holdNextPID(profile.label)
+      delegate.performCardAction(.native, profile: other)
+      waitUntil("B failure with delayed A observations") {
+        !delegate.mutating && delegate.failedProfile?.id == other.id &&
+          inventoryOrSession.entered.count == 1 && sessionOrInventory.entered.count == 1
+      }
+      func verifyIsolation() throws {
+        let session = delegate.session.snapshot
+        check(delegate.snapshot?.profileID == profile.id && delegate.snapshot?.pid == pid &&
+          delegate.snapshot?.phase == session.phase && delegate.snapshot?.isBusy == session.isBusy &&
+          delegate.snapshot?.detail == session.detail, "B failure replaced controller-owned A snapshot")
+        let persisted = try store.load()
+        check(delegate.active?.id == profile.id && persisted.selectedID == profile.id, "B failure changed persisted A selection")
+        check(delegate.brandMark.showsRunningIndicator && delegate.serviceToggleButton.showsRunningIndicator &&
+          delegate.serviceToggleButton.action == #selector(FlowApp.stop) && delegate.serviceToggleButton.isEnabled, "B failure erased A service controls")
+        check(delegate.homeView.cards[other.id]?.state == .failed && delegate.homeView.cards[profile.id]?.state != .failed, "B failure contaminated A card")
+        check(delegate.failedProfile?.id == other.id && delegate.failureDetail?.contains("injected selection save failure") == true &&
+          delegate.homeView.banner.isError && delegate.status.stringValue.contains(other.name), "A observation erased B failure display")
+      }
+      try verifyIsolation()
+      let probeCount = probes.count
+      inventoryOrSession.release.signal(); sessionOrInventory.release.signal()
+      waitUntil("delayed A PID completion") { probes.count > probeCount }
+      probes.last?(.ready)
+      waitUntil("delayed A ready and inventory settled") { delegate.snapshot?.phase == .ready && !delegate.refreshingStatus }
+      try verifyIsolation()
+      var effects: [URL] = []
+      delegate.openExternalURL = { effects.append($0); return true }
+      delegate.openFailedLogs()
+      check(effects == [environment.logRoot.appendingPathComponent("other.err.log")] && services.actions == ["start"], "B failure logs/continuation changed service A")
+      check(NSApp.activationPolicy() == .prohibited && NSApp.windows.allSatisfy { !$0.isVisible }, "selection fixture remains headless")
+    case "library-original-reader-appearance":
+      let identity = NativeDocumentIdentity(documentID: "original-theme", serviceID: "fixture", revision: "rev", scope: .fixture)
+      let document = NativeReaderDocument(schemaVersion: 1, identity: identity, generation: 1,
+        requiredCapabilities: ["semantic-tree-v1"], blocks: [], assets: [], diagnostics: [])
+      let reader = NativeReaderWindowController(provider: CrossProjectTestProvider(documentValue: document, fail: false),
+        target: { _ in identity }, show: false, avoidActivation: true, fixtureMode: true)
+      let host = reader.hostWindow
+      host.initialize(); host.installOriginal(reader.originalPageView)
+      delegate.nativeWindow = reader
+      defer { reader.dispose(); delegate.nativeWindow = nil }
+      delegate.showSettings()
+      for setting in [2, 1, 0] {
+        host.displayMode(.originalPages)
+        let prior = reader.textView.textAppearance
+        let pdfGeneration = reader.originalPageView.store.viewGeneration
+        delegate.appearanceMode.selectItem(at: setting); delegate.changeAppearanceMode()
+        let expectedIndex = setting == 2 ? 1 : (setting == 1 ? 0 : 2)
+        let expectedChrome: NSAppearance.Name? = setting == 2 ? .darkAqua : (setting == 1 ? .aqua : nil)
+        check(reader.textView.isHidden && host.selectedThemeIndex == expectedIndex && host.window?.appearance?.name == expectedChrome, "Original PDF ignored Settings appearance")
+        check(reader.textView.textAppearance == prior && reader.originalPageView.store.viewGeneration == pdfGeneration, "Original PDF appearance mutated document rendering")
+        host.updateStatus(state: .reading, failed: false, allowsModeSwitch: false)
+        check(host.selectedThemeIndex == expectedIndex && host.window?.appearance?.name == expectedChrome, "offline PDF status reset app chrome")
+        host.updateStatus(state: .reading, failed: false)
+        host.displayMode(.nativeReflow)
+        let expectedTheme: NativeReaderTextAppearance.Theme = setting == 2 ? .dark : (setting == 1 ? .light :
+          (host.window!.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light))
+        check(!reader.textView.isHidden && host.selectedThemeIndex == expectedIndex && host.window?.appearance?.name == expectedChrome &&
+          reader.textView.textAppearance.theme == expectedTheme, "Reflow lost retained Settings appearance")
+      }
+      delegate.closeSettings()
+      check(NSApp.activationPolicy() == .prohibited && NSApp.windows.allSatisfy { !$0.isVisible }, "appearance fixture remains headless")
     case "library-selection-save-failure":
       waitUntil("initial inventory") { !delegate.refreshingStatus }
       storage.failSave = true
@@ -1153,7 +1264,7 @@ struct FlowAppTests {
         (.running, true, 712, .reconnecting, "준비 중"),
         (.ready, false, 712, .completed, "미리보기 실행 중"),
         (.failed, false, 712, .error, "오류"),
-        (.sleeping, false, nil, .held, "미리보기 중지됨"),
+        (.sleeping, false, nil, .error, "오류"),
       ]
       var images = Set<Data>()
       for (phase, busy, pid, brand, tooltip) in states {
@@ -1174,6 +1285,10 @@ struct FlowAppTests {
         check(delegate.controls[#selector(FlowApp.openLogs)]!.isHidden == !showFailure, "inline log action only on error")
       }
       check(images.count >= 4, "menu bar status cues must produce different images")
+      // A passive sleep observation retains the error; an explicit new
+      // preparation clears it before returning to the baseline/empty state.
+      delegate.render(.init(profileID: profile.id, phase: .requested, isBusy: true))
+      check(delegate.failedProfile == nil && delegate.homeBrandPhase == .busy, "new operation did not clear retained error")
       delegate.render(original)
       delegate.settings = Settings(); delegate.populate()
       check(delegate.brandMark.phase == .idle && delegate.brandMark.toolTip == "Lagrangian · 프로젝트 없음", "empty project identity")

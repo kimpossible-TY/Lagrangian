@@ -59,6 +59,9 @@ class ReadingUI(unittest.TestCase):
     def test_inactive_card_selection_save_failure_targets_requested_profile(self): self.scenario('library-selection-save-failure')
     def test_app_appearance_uses_reader_theme_owner_and_precedence(self): self.scenario('library-reader-appearance')
     def test_failure_then_selection_change_preserves_banner_log_target(self): self.scenario('library-failure-selection-logs')
+    def test_original_pdf_settings_appearance_survives_reflow_round_trip(self): self.scenario('library-original-reader-appearance')
+    def test_preparation_failure_survives_automatic_inventory_until_retry(self): self.scenario('library-preparation-failure-refresh')
+    def test_inactive_selection_failure_preserves_running_session_and_delayed_observation(self): self.scenario('library-selection-failure-session-isolation')
 
     def test_library_live_search_and_empty_states(self): self.scenario('library-search')
     def test_library_card_scoped_actions_and_keyboard(self): self.scenario('library-cards')

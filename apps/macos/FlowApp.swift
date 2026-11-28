@@ -357,6 +357,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   private var cardStates: [String: NativeDocumentCardView.State] = [:]
   private var runningProfileIDs = Set<String>()
   private(set) var failedProfile: Profile?
+  private(set) var failureDetail: String?
   private(set) var refreshingStatus = false
   private(set) var lastStatusCheck: Date?
   private var copyNotice = false
@@ -814,11 +815,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
   @MainActor private func applyReaderAppearanceMode(to controller: NativeReaderWindowController) {
     controller.hostWindow.initialize()
-    switch appearanceDefaults.string(forKey: "LagrangianAppearanceMode") ?? "system" {
-    case "dark": controller.hostWindow.selectDarkTheme()
-    case "light": controller.hostWindow.selectLightTheme()
-    default: controller.hostWindow.selectAutomaticTheme()
-    }
+    controller.hostWindow.applyAppAppearanceMode(appearanceDefaults.string(forKey: "LagrangianAppearanceMode") ?? "system")
   }
   @objc func focusHomeSearch() {
     MainActor.assumeIsolated {
@@ -855,7 +852,10 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.cardStates[profile.id] = running.contains(profile.id) ? .running : .stopped
           }
         }
-        self.session.refresh(); self.updateLibrary()
+        // A failed preparation remains retryable until an explicit operation.
+        // A passive no-PID observation would otherwise publish .stopped.
+        if self.snapshot?.phase != .failed { self.session.refresh() }
+        self.updateLibrary()
         if self.pendingInventoryRefresh {
           self.pendingInventoryRefresh = false
           self.refreshHomeStatus()
@@ -974,7 +974,6 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     nativeSessionOriginProfileID = nil
     let previous = settings, service = projectService
     selectingProfile = true
-    session.select(nil)
     mutate("프로젝트 설정을 적용하는 중…", failureProfile: current, work: { try service.selectProfile(current.id, in: previous) }, success: { [weak self] next in
       guard let self else { return }
       self.settings = next; self.populate(); self.selectingProfile = false; execute()
@@ -1013,6 +1012,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     return snapshot.pid != nil || snapshot.phase == .running || snapshot.phase == .ready
   }
   var homeBrandPhase: NativeBrandMark.Phase {
+    if failedProfile != nil { return .error }
     guard let snapshot else { return .idle }
     if snapshot.phase == .failed { return .error }
     if snapshot.phase == .sleeping { return .held }
@@ -1055,13 +1055,14 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
       (id != snapshot.profileID || (!snapshot.isBusy && snapshot.phase != .running)) {
       cardStates[id] = runningProfileIDs.contains(id) ? .running : .stopped
     }
-    if snapshot.isBusy && !mutating && !selectingProfile { failedProfile = nil }
+    if snapshot.isBusy && !mutating && !selectingProfile { failedProfile = nil; failureDetail = nil }
     if let id = snapshot.profileID {
       if snapshot.pid != nil { runningProfileIDs.insert(id) } else { runningProfileIDs.remove(id) }
-      cardStates[id] = snapshot.phase == .failed ? .failed : (snapshot.isBusy || snapshot.phase == .running ? .preparing : (snapshot.pid != nil ? .running : .stopped))
+      cardStates[id] = snapshot.phase == .failed || failedProfile?.id == id ? .failed : (snapshot.isBusy || snapshot.phase == .running ? .preparing : (snapshot.pid != nil ? .running : .stopped))
     }
     if snapshot.phase == .failed {
       failedProfile = settings.profiles.first { $0.id == snapshot.profileID }
+      failureDetail = snapshot.detail
     }
     let retry = snapshot.phase == .failed
     let read = controls[#selector(openPreview)] as? NativeDesignButton
@@ -1101,7 +1102,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   func refreshStatusColor() {
     let appearance = window?.effectiveAppearance ?? status.effectiveAppearance
     let palette = NativeAppDesign.palette(.current(appearance: appearance))
-    status.textColor = snapshot?.phase == .failed ? palette.error : palette.secondaryInk
+    status.textColor = failedProfile != nil || snapshot?.phase == .failed ? palette.error : palette.secondaryInk
     settingsProjectLabel.textColor = palette.ink
     settingsEntryLabel.textColor = palette.secondaryInk
     settingsHintLabel.textColor = palette.secondaryInk
@@ -1117,7 +1118,8 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     picker.isEnabled = active != nil && !mutating
     for field in fields.values { field.isEnabled = active != nil && !mutating }
     for (action, control) in controls { control.isEnabled = enabled(action) }
-    serviceToggleButton.isEnabled = enabled(serviceToggleButton.action) && snapshot?.isBusy != true && homeBrandPhase != .reconnecting
+    serviceToggleButton.isEnabled = enabled(serviceToggleButton.action) &&
+      (snapshot?.isBusy != true || (homeBrandPhase == .error && isServiceRunning)) && homeBrandPhase != .reconnecting
     overflowButton.isEnabled = !mutating
     refreshStatusColor()
     refreshMenu()
@@ -1212,10 +1214,12 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }) {
           self.picker.selectItem(at: index)
         }
-        self.session.select(self.active)
+        if self.snapshot?.profileID != self.active?.id { self.session.select(self.active) }
         if reportFailureToSession {
           if let failureProfile {
-            self.render(.init(profileID: failureProfile.id, phase: .failed, detail: error.localizedDescription))
+            self.failedProfile = failureProfile
+            self.failureDetail = error.localizedDescription
+            self.cardStates[failureProfile.id] = .failed
           } else {
             self.session.reportFailure(error)
           }
@@ -1414,6 +1418,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     guard !mutating, (!isolated || devIsolatedServicePreview) else { return }
     readingIntent += 1
     failedProfile = nil
+    failureDetail = nil
     inventoryGeneration += 1
     session.control(action)
   }

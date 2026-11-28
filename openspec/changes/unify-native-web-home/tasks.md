@@ -56,3 +56,25 @@ Invisible windows cannot become AppKit's key window through `makeKey()`. The Fin
 Optional recovery/identity integration uses existing read-only compiler/runtime inputs and a self-cleaning temporary root on DevSSD. Recovery rejects symlink ancestors. Foundation may normalize an existing `/private/var` directory back to the `/var` symlink, so resolving that initial path alone is insufficient; use a non-symlink DevSSD temporary root for those integration fixtures. This troubleshooting is separate from product design and does not authorize changing recovery safety rules or live app data.
 
 Disable Python bytecode writes (`PYTHONDONTWRITEBYTECODE=1`) when verifying checkout cleanliness. Do not retain generated binaries, temporary fixtures or `error.log` in the checkout. No command in this verification installs/restarts the app, resolves live launchd services, builds Rust or drives an interactive desktop.
+
+
+## 5. Remaining independent findings on 2c93f6c8
+
+- [x] 5.1 Add a Reader-owned app appearance operation covering Original Pages/offline PDF chrome and retained Reflow appearance without changing PDF rendering.
+- [x] 5.2 Preserve preparation failure, retry action, error brand and banner/log target through automatic and subsequent passive inventory refresh.
+- [x] 5.3 Record inactive B selection-save failures separately from controller-owned A snapshots; retain A PID/service controls through delayed observation.
+- [x] 5.4 Add three focused ReadingUI regressions for S3/H6/H7 using hidden AppKit windows and injected operations.
+- [x] 5.5 Resolve all remaining EGM findings: expand information architecture, define selected-project accent, consolidate offline/lifecycle sequence, remove private bookkeeping and document cross-mode appearance/acceptance.
+- [x] 5.6 Run strict OpenSpec, ReadingUI/NativeShell and ReadingSessions sequentially; record fresh results, confirm allowed-path/artifact cleanliness and create one Conventional Commit.
+
+### Follow-up verification (2026-11-28)
+
+The final verification ran the three commands in design.md sequentially against the follow-up sources, with `PYTHONDONTWRITEBYTECODE=1` for both Python commands:
+
+- `openspec validate unify-native-web-home --strict`: exit 0.
+- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_flow_ui.py -k ReadingUI -k NativeShell -v`: exit 0; 36 tests, 0 failures, 0 errors (83.420s), including S3/H6/H7.
+- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_reading_session.py -v`: exit 0; 29 tests, 0 failures, 0 errors (9.017s).
+
+Earlier attempts caught a redundant Swift cast (removed) and an old synthetic layout expectation that cleared the error brand on passive sleep (updated to retain failure and verify clearing on a new preparation). A subsequent run encountered five existing AppKit scenario timeouts during elevated system load; the final run above passed unchanged sources and unchanged time limits. None of those earlier attempts counts as passing verification.
+
+Swift compilation used warnings as errors. The final diff is restricted to the six authorized paths and passes `git diff --check`. Both prohibited files match 2c93f6c8 byte-for-byte; no untracked files, temporary checkout files or `error.log` remain. Tests used hidden windows, prohibited activation and isolated injected operations only. No desktop automation, installed app changes, live launchd operations or Rust compilation occurred.
