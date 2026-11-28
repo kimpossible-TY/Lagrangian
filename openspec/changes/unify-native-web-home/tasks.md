@@ -89,15 +89,15 @@ Swift compilation used warnings as errors. `git diff --check` passes and checkou
 
 ## 7. Visual-review follow-up verification (2026-11-28)
 
-On `feat/unify-native-web-home-20261128`, `eca9e9d1` adds the borderless, left-aligned, high-contrast Native App Settings `서비스 상태` disclosure (SF-A1), equal-width action row (N-A3), and 760×656 default Home size (N-H1). `dc24ce59` pins the Web Settings header (SF-W1), aligns the Native Home warm-paper/warm-charcoal palette (SF-W2/N-W3), compacts the `ChatGPT 연결` card with `word-break: keep-all` (SF-W3), and adds the leading Native chevron (N-W1).
+On `feat/unify-native-web-home-20261128`, `eca9e9d1` adds the borderless, left-aligned, high-contrast Native App Settings `서비스 상태` disclosure (SF-A1), equal-width action row (N-A3), and 760×656 default Home size (N-H1). `dc24ce59` updates Web Home/Settings files (`tools/flow-reader/web/home/index.html`, `tools/flow-reader/web/home/home.css`, `tools/flow-reader/tests/test_home_hover_contrast.mjs`, and `tools/flow-reader/tests/test_homepage.py`) to pin the Web Settings header (SF-W1), align the Web Home warm-paper/warm-charcoal palette with Native's tokens (SF-W2/N-W3), compact the `ChatGPT 연결` card with `word-break: keep-all` (SF-W3), and move Web disclosure summaries (`::before`) to a left-leading chevron matching Native (N-W1).
 
-The following commands ran sequentially against source HEAD `dc24ce59`, with `PYTHONDONTWRITEBYTECODE=1` inherited by the Python tests and their subprocesses:
+The following commands ran sequentially against HEAD `d2fd8598`, with `PYTHONDONTWRITEBYTECODE=1` inherited by the Python tests and their subprocesses:
 
 | Order | Command | Fresh result |
 | --- | --- | --- |
 | 1 | `openspec validate unify-native-web-home --strict` | Exit 0; valid, 0 warnings |
-| 2 | `node --test tools/flow-reader/tests/test_home_hover_contrast.mjs tools/flow-reader/tests/test_home_account.mjs` | Exit 0; 40 tests pass, 0 failures, 0 cancellations, 0 skips (197.661291ms) |
-| 3 | `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_flow_ui.py -k ReadingUI -k NativeShell -v` | Exit 0; 43 tests pass, 0 failures, 0 errors, 0 skips (64.464s) |
-| 4 | `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_reading_session.py -v` | Exit 0; 29 tests pass, 0 failures, 0 errors, 0 skips (6.865s) |
+| 2 | `node --test tools/flow-reader/tests/test_home_hover_contrast.mjs tools/flow-reader/tests/test_home_account.mjs` | Exit 0; 40 tests pass, 0 failures, 0 cancellations, 0 skips (191.643375ms) |
+| 3 | `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_flow_ui.py -k ReadingUI -k NativeShell -v` | Exit 0; 43 tests pass, 0 failures, 0 errors, 0 skips (67.055s) |
+| 4 | `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_reading_session.py -v` | Exit 0; 29 tests pass, 0 failures, 0 errors, 0 skips (6.721s) |
 
-`test_homepage.py` independently passed 24/24 on `dc24ce59`; it was not rerun in this sequence. Final physical GUI and visual re-verification remain queued for the external acceptance gate.
+`test_homepage.py` was not rerun in this sequence. Final physical GUI and visual re-verification remain queued for the external acceptance gate.
