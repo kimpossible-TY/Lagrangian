@@ -854,6 +854,7 @@ struct FlowAppTests {
           delegate.failedProfile?.id == profile.id && inventory.entered.count == 1
         }
         check(delegate.snapshot?.phase == .failed && delegate.snapshot?.pid != nil, "readiness failure lost observed PID")
+        check(delegate.snapshot?.isPassiveObservation == false, "explicit start readiness failure was tagged passive")
         services.setRunningExternally(profile, running: false)
         inventory.release.signal()
       } else {
@@ -941,6 +942,65 @@ struct FlowAppTests {
       delegate.stop()
       check(delegate.failedProfile == nil && delegate.homeView.cards[other.id]?.state == .stopped, "new operation retained B failure")
       check(NSApp.activationPolicy() == .prohibited && NSApp.windows.allSatisfy { !$0.isVisible }, "selection fixture remains headless")
+    case "library-invalid-port-replaces-foreign-failure", "library-add-discovery-replaces-foreign-failure":
+      let invalidPort = CommandLine.arguments[1] == "library-invalid-port-replaces-foreign-failure"
+      let emptyDirectory = root.appendingPathComponent("empty-project")
+      try FileManager.default.createDirectory(at: emptyDirectory, withIntermediateDirectories: true)
+      var effects: [URL] = []
+      delegate.openExternalURL = { effects.append($0); return true }
+      for running in [false, true] {
+        services.setRunningExternally(other, running: running)
+        delegate.refreshHomeStatus()
+        waitUntil("A non-busy and B inventory settled") {
+          !delegate.refreshingStatus && delegate.snapshot?.phase == .stopped &&
+            delegate.homeView.cards[other.id]?.state == (running ? .running : .stopped)
+        }
+        storage.failSave = true
+        delegate.performCardAction(.native, profile: other)
+        waitUntil("foreign B failure preserved with non-busy A") {
+          !delegate.mutating && !delegate.refreshingStatus && delegate.failedProfile?.id == other.id &&
+            delegate.snapshot?.phase == .stopped && delegate.snapshot?.isBusy == false
+        }
+        let oldDetail = delegate.failureDetail
+        let logs = delegate.homeView.banner.subviews.first { $0.identifier?.rawValue == "home.errorLogs" } as! NSButton
+        logs.performClick(nil)
+        check(effects.last == environment.logRoot.appendingPathComponent("other.err.log"), "initial B log target lost")
+        storage.failSave = false
+        if invalidPort {
+          delegate.showSettings()
+          delegate.fields["port"]!.stringValue = "not-a-number"
+          delegate.openPreview()
+        } else {
+          delegate.registerProjectSelection(at: emptyDirectory, chooseEntry: { _, _ in
+            fatalError("empty directory must fail discovery before entry selection")
+          })
+        }
+        // Both failures occur synchronously before mutate() or a busy snapshot.
+        check(!delegate.mutating && delegate.snapshot?.phase == .failed &&
+          delegate.snapshot?.isPassiveObservation == false, "explicit pre-mutation failure was tagged passive")
+        check(delegate.failedProfile?.id == profile.id && delegate.failureDetail == delegate.snapshot?.detail &&
+          delegate.failureDetail != oldDetail && delegate.failureDetail?.contains(invalidPort ? "포트를 숫자로" : ".typ") == true,
+          "new pre-mutation error did not replace B detail/attribution")
+        check(delegate.status.stringValue == "「Reading fixture」 작업을 완료하지 못했습니다. 로그를 확인해 주세요." &&
+          delegate.homeView.banner.isError && delegate.homeView.cards[profile.id]?.state == .failed &&
+          delegate.controls[#selector(FlowApp.openPreview)]?.title == "다시 읽기", "new A failure banner/card/retry missing")
+        check(delegate.homeView.cards[other.id]?.state == (running ? .running : .stopped),
+          "B failed card was not reconciled to its observed service state")
+        check(!logs.isHidden, "new failure log action hidden")
+        logs.performClick(nil)
+        check(effects.last == environment.logRoot.appendingPathComponent("test.err.log"), "new error retained B log target")
+        let persisted = try store.load()
+        check(persisted.selectedID == profile.id && persisted.profiles == [profile, other] &&
+          delegate.active == profile && services.actions.isEmpty && opens.isEmpty,
+          "pre-mutation failure changed profiles, service or browser")
+        if invalidPort { delegate.closeSettings() }
+        delegate.session.refresh()
+        waitUntil("post-failure passive A observation") { delegate.snapshot?.phase == .stopped }
+        check(delegate.snapshot?.isPassiveObservation == false, "nonfailure snapshot retained passive failure tag")
+        check(delegate.failedProfile?.id == profile.id && delegate.homeView.cards[other.id]?.state == (running ? .running : .stopped),
+          "passive observation changed replacement failure")
+      }
+      check(NSApp.activationPolicy() == .prohibited && NSApp.windows.allSatisfy { !$0.isVisible }, "pre-mutation fixture remains headless")
     case "library-passive-probe-failure-isolation":
       waitUntil("initial inventory") { !delegate.refreshingStatus }
       delegate.start()
@@ -976,20 +1036,27 @@ struct FlowAppTests {
       check(delegate.snapshot?.isBusy == false, "readiness probe must be passive")
       probes.last?(.failed("passive A readiness failure"))
       waitUntil("passive A probe failed") { delegate.snapshot?.phase == .failed }
+      check(delegate.snapshot?.isPassiveObservation == true, "passive session probe lacked origin tag")
       try verifyPassiveIsolation(running: true)
       let probeCount = probes.count
       delegate.refreshHomeStatus()
       waitUntil("Home refresh probes A") { !delegate.refreshingStatus && probes.count > probeCount }
       probes.last?(.failed("another passive A readiness failure"))
       waitUntil("Home refresh probe failed") { delegate.snapshot?.detail == "another passive A readiness failure" }
+      check(delegate.snapshot?.isPassiveObservation == true, "passive Home probe lacked origin tag")
       try verifyPassiveIsolation(running: true)
       services.setRunningExternally(profile, running: false)
       delegate.session.refresh()
       waitUntil("passive A stop observation") { delegate.snapshot?.phase == .stopped }
       try verifyPassiveIsolation(running: false)
 
-      // A new explicit selection-save failure replaces B and reconciles B's
-      // failed card, even though Settings selection itself preserves H4.
+      delegate.session.reportFailure(FlowError(message: "explicit A report without a busy transition"))
+      check(delegate.snapshot?.isPassiveObservation == false && delegate.failedProfile?.id == profile.id &&
+        delegate.failureDetail == "explicit A report without a busy transition" &&
+        delegate.homeView.cards[other.id]?.state == .stopped, "explicit reportFailure was treated as a passive probe")
+
+      // Explicit selection-save failures also replace attribution and reconcile
+      // prior cards, even though successful Settings selection preserves H4.
       delegate.showSettings()
       delegate.picker.selectItem(at: 0); delegate.selectProfile()
       waitUntil("explicit A selection-save failure") { !delegate.mutating && delegate.failedProfile?.id == profile.id }

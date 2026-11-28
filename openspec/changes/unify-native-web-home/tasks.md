@@ -113,3 +113,21 @@ The requested commands ran sequentially against this revision, with `PYTHONDONTW
 - `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_reading_session.py -v`: exit 0; 29 tests, 0 failures, 0 errors (9.963s).
 
 Swift fixtures compiled with warnings as errors and ran offscreen with prohibited activation and injected operations. The diff is limited to the five authorized paths and passes `git diff --check`. `omb-common verify-files` confirms both prohibited files match 2c318b9d byte-for-byte. No untracked files, temporary checkout files or `error.log` remain. No interactive desktop/screen automation, installed-app changes, live launchd operations or Rust builds occurred. The <16ms scale budget is a design target, not a measured benchmark; loaded-PDF rendering and physical screen/VoiceOver delivery remain outside this headless verification scope.
+
+## 8. Explicit failure origin and operation boundaries on a7ce427c
+
+- [x] 8.1 Tag only passive refresh readiness failures in the session snapshot; retain explicit origin for all operation/reportFailure errors without inferring it from busy transitions.
+- [x] 8.2 Clear retained failures at explicit project-operation entry before validation/discovery; preserve Settings selection H4 and reconcile prior cards to observed state.
+- [x] 8.3 Cover nonnumeric-port Read via Save and Add-project discovery failures after foreign B failure, with both running/stopped B observations, exact detail/banner/card/log attribution and no service/storage effects; assert passive/explicit origin in H9 and explicit-start readiness.
+- [x] 8.4 Resolve the shared Major and three EGM Nits: state the failure-origin/operation-boundary invariant without presentation branching or duplicate scale policy; separate Settings persistence from Reader appearance; define held.
+- [x] 8.5 Run all three requested commands sequentially, record fresh results, confirm six-path scope and no temporary files/error.log, then create one Conventional Commit.
+
+### Explicit-origin review verification (2026-11-28)
+
+The three requested commands ran sequentially against the final Swift/test sources, with `PYTHONDONTWRITEBYTECODE=1` for both Python commands:
+
+- `openspec validate unify-native-web-home --strict`: exit 0.
+- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_flow_ui.py -k ReadingUI -k NativeShell -v`: exit 0; 42 tests, 0 failures, 0 errors (75.835s), including H4/H6/H7/H9, new H10/H11 and S2/S3. H10/H11 each exercise both running and stopped B; H9 also checks explicit reportFailure without a busy transition.
+- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_reading_session.py -v`: exit 0; 29 tests, 0 failures, 0 errors (7.986s).
+
+Swift fixtures compiled with warnings as errors and used offscreen AppKit, prohibited activation and isolated injected operations. The reviewed diff contains only the six authorized paths and passes `git diff --check`. Both prohibited files match a7ce427c byte-for-byte via `omb-common verify-files`; no untracked files, temporary checkout fixtures, generated binaries or `error.log` remain. No desktop/screen automation, installed-app changes, live launchd operations or Rust builds occurred. The existing loaded-PDF rendering, physical screen/VoiceOver and scale-budget limitations above remain outside this headless verification scope.

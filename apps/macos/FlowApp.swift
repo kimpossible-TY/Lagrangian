@@ -1046,11 +1046,10 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
   func render(_ snapshot: ReadingSessionSnapshot) {
     let previousMessage = status.stringValue
-    let wasBusy = self.snapshot?.isBusy == true
-    let finishedPreparation = wasBusy && !snapshot.isBusy
+    let finishedPreparation = self.snapshot?.isBusy == true && !snapshot.isBusy
     // A passive readiness probe observes the active service; it cannot replace
     // a captured failure belonging to another project.
-    let preserveForeignFailure = snapshot.phase == .failed && !wasBusy &&
+    let preserveForeignFailure = snapshot.phase == .failed && snapshot.isPassiveObservation &&
       failedProfile != nil && failedProfile?.id != snapshot.profileID
     self.snapshot = snapshot
     // Cancellation and selection publish a new snapshot; only its current
@@ -1202,6 +1201,13 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     failedProfile = nil
     failureDetail = nil
   }
+  private func beginProjectOperation() {
+    // Settings selection preserves H4; project operations supersede the old
+    // failure even when input validation/discovery fails before mutation.
+    guard !selectingProfile else { return }
+    clearFailureDisplay()
+    updateControls()
+  }
   private func setFailureDisplay(for profile: Profile?, detail: String) {
     if failedProfile?.id != profile?.id { clearFailureDisplay() }
     failedProfile = profile
@@ -1296,6 +1302,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
   @MainActor @objc func addProject() {
     guard !fixtureMode, !mutating else { return }
+    beginProjectOperation()
     let panel = NSOpenPanel()
     panel.title = "프로젝트 폴더 또는 Typst 파일 선택"
     panel.canChooseDirectories = true
@@ -1307,6 +1314,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
   @MainActor func registerProjectSelection(at url: URL, chooseEntry: ((URL, [String]) -> String?)? = nil) {
     guard !fixtureMode, !mutating else { return }
+    beginProjectOperation()
     let previous = settings
     let service = projectService
     let home = environment.userHome
@@ -1385,6 +1393,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
   func saveProfile(readAfterSaving: Bool, external: Bool = false) {
     guard !(fixtureMode && external), !mutating else { return }
+    beginProjectOperation()
     let intent = readingIntent
     do {
       let updated = try editedProfile()
@@ -1433,7 +1442,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   func perform(_ action: String) {
     guard !mutating, (!isolated || devIsolatedServicePreview) else { return }
     readingIntent += 1
-    clearFailureDisplay()
+    beginProjectOperation()
     inventoryGeneration += 1
     session.control(action)
   }
