@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 from flow_reader.compiler.build import compile_document_source_map, compile_project
+from flow_reader.compiler.execution import CompileCancellation, CompileCancelled
 from flow_reader.compiler.inputs import input_fingerprint, source_signature
 from flow_reader.compiler.project import document_identity
 from flow_reader.document.sections import split_document
@@ -59,6 +60,7 @@ class ReaderState:
         self.closed = False
         self.source_map_retry_delay = source_map_retry_delay
         self.source_map_timer = None
+        self.source_map_cancellation = None
         self.source_map_attempted = set()
         self.source_stamp = None
         self.renderer = DynamicRenderer(self)
@@ -157,10 +159,13 @@ class ReaderState:
                 self._schedule_source_map_recovery()
 
     def _cancel_source_map_recovery(self):
-        """Called under the publication lock; running work loses its commit token."""
+        """Under the publication lock, stop work and revoke its commit token."""
         if self.source_map_timer is not None:
             self.source_map_timer.cancel()
             self.source_map_timer = None
+        if self.source_map_cancellation is not None:
+            self.source_map_cancellation.cancel()
+            self.source_map_cancellation = None
 
     def _schedule_source_map_recovery(self):
         """Schedule once reading can use the accepted document, under self.lock."""
@@ -169,12 +174,15 @@ class ReaderState:
                 or self.report.get("sourceMapStatus") != "unavailable"
                 or key in self.source_map_attempted):
             return
-        timer = threading.Timer(self.source_map_retry_delay, self._recover_source_map, args=(key,))
+        cancellation = CompileCancellation()
+        timer = threading.Timer(self.source_map_retry_delay, self._recover_source_map,
+                                args=(key, cancellation))
         timer.daemon = True
         self.source_map_timer = timer
+        self.source_map_cancellation = cancellation
         timer.start()
 
-    def _recover_source_map(self, key):
+    def _recover_source_map(self, key, cancellation):
         timer = threading.current_thread()
         try:
             with self.lock:
@@ -194,7 +202,8 @@ class ReaderState:
             disk_report = json.loads((self.output / "report.json").read_text())
             recovered = compile_document_source_map(
                 self.project, self.output, snapshot.dependencies, document.decode(),
-                timestamp=frozen["timestamp"], system_fonts=frozen["systemFonts"])
+                timestamp=frozen["timestamp"], system_fonts=frozen["systemFonts"],
+                cancellation=cancellation)
             if recovered.get("sourceMapStatus") not in {"verified", "partial"}:
                 return
             report.update(recovered)
@@ -221,13 +230,14 @@ class ReaderState:
                     self.manifest_compressed = manifest_compressed
                     self.shared_edit_stamp = edit_stamp
                     self.asset_snapshots[snapshot.revision] = bundle.assets
-        except (OSError, ValueError, RecursionError):
+        except (CompileCancelled, OSError, ValueError, RecursionError):
             # Optional recovery never makes an accepted document unavailable.
             pass
         finally:
             with self.lock:
                 if self.source_map_timer is timer:
                     self.source_map_timer = None
+                    self.source_map_cancellation = None
 
     def compile(self):
         with self.lock:

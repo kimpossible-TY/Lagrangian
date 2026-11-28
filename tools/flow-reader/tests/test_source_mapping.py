@@ -8,10 +8,12 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -20,7 +22,8 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from flow_reader.compiler.build import Project, compile_project
-from flow_reader.compiler.execution import local_compile
+from flow_reader.compiler.execution import CompileResult, local_compile
+from flow_reader.compiler.pool import BrowserCompilePool
 from flow_reader.compiler.source_map import SourceCarriers, markup_ranges
 from flow_reader.document.passages import PassageIndex, validate_fragments
 from flow_reader.document.sections import split_document
@@ -370,6 +373,277 @@ class SourceExcerptTests(unittest.TestCase):
             self.assertEqual(validated['exact'], '\udc3f' + rendered + '\ud835')
             self.assertEqual(validated['prefix'], 'with inverse')
             self.assertEqual(validated['suffix'], ', limit')
+
+
+class RecoveryCancellationTests(unittest.TestCase):
+    """Hermetic recovery ownership, through the real build/pool/local executor."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="recovery-cancel-")
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name).resolve()
+        self.root = self.work / "project"
+        self.root.mkdir()
+        (self.root / "main.typ").write_text("Hello")
+        self.packages = self.work / "packages"
+        self.packages.mkdir()
+        self.processes = []
+        popen = subprocess.Popen
+
+        def spawn(*args, **kwargs):
+            # Keep cleanup safe even when the negative-control checkout uses
+            # subprocess.run without creating its own group. Assert the real
+            # executor supplies this option in the passing tests below.
+            kwargs.setdefault("start_new_session", True)
+            process = popen(*args, **kwargs)
+            self.processes.append(process)
+            return process
+
+        self.addCleanup(self.cleanup_children)
+        patcher = patch("flow_reader.compiler.execution.subprocess.Popen", side_effect=spawn)
+        self.spawn = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def poll(self, predicate, message, timeout=10):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            threading.Event().wait(0.02)
+        self.fail(message)
+
+    @staticmethod
+    def gone(pid):
+        try:
+            os.kill(pid, 0)
+            return False
+        except ProcessLookupError:
+            return True
+
+    def cleanup_children(self):
+        for process in self.processes:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+            finally:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            process.wait(timeout=5)
+        self.processes.clear()
+
+    def deferred_state(self, *, pause=False, timeout=False):
+        ready = self.work / "ready.json"
+        child_ready = self.work / "child.json"
+        child_code = (
+            "import os, time; from pathlib import Path; "
+            f"Path({str(child_ready)!r}).write_text(str(os.getpid())); time.sleep(300)"
+        )
+        # Compiler-parent directory entries participate in the source stamp.
+        # Keep readiness/output files outside that directory and the project.
+        (self.work / "bin").mkdir()
+        compiler = self.work / "bin/fake-compiler"
+        compiler.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, signal, subprocess, sys, time\n"
+            "from pathlib import Path\n"
+            f"child = subprocess.Popen([sys.executable, '-c', {child_code!r}])\n"
+            # The grandchild exits on group TERM and is reaped by its parent.
+            # The parent remains alive, forcing the bounded KILL escalation.
+            "def terminate(signum, frame):\n"
+            "    child.wait(timeout=5)\n"
+            "signal.signal(signal.SIGTERM, terminate)\n"
+            "deadline = time.monotonic() + 10\n"
+            f"while not Path({str(child_ready)!r}).exists():\n"
+            "    if time.monotonic() > deadline: raise RuntimeError('Grandchild did not become ready')\n"
+            "    time.sleep(0.02)\n"
+            f"ready = Path({str(ready)!r})\n"
+            "ready.with_suffix('.tmp').write_text(json.dumps([os.getpid(), child.pid]))\n"
+            "ready.with_suffix('.tmp').replace(ready)\n"
+            "time.sleep(300)\n"
+        )
+        compiler.chmod(0o755)
+        entered, release = threading.Event(), threading.Event()
+        requests = []
+        project = Project(self.root, Path("main.typ"), self.packages, compiler=str(compiler))
+        pool = BrowserCompilePool(project, lambda: state.dependencies, "fixture")
+
+        def execute(request):
+            if request.purpose == "source-map":
+                if state.compiling:
+                    self.assertIsNone(getattr(request, "cancellation", None))
+                    raise subprocess.TimeoutExpired("inline-fixture", request.timeout)
+                requests.append(request)
+                entered.set()
+                if pause and not release.wait(10):
+                    raise AssertionError("Recovery was not released before its bounded deadline")
+                if timeout is True:
+                    raise subprocess.TimeoutExpired("recovery-fixture", request.timeout)
+                if timeout == "process":
+                    request = replace(request, timeout=5)
+                return pool(request)
+            self.assertIsNone(getattr(request, "cancellation", None))
+            return CompileResult(0, "", b"<html><body><p>Hello</p></body></html>",
+                                 (str(self.root / "main.typ"),), 0.01)
+
+        execute.prepare_request = pool.prepare_request
+        state = ReaderState(replace(project, execute=execute), self.work / "output", "", False,
+                            source_map_retry_delay=0.01)
+        state.compiler_pool = pool
+
+        timer = None
+
+        def cleanup():
+            try:
+                state.close()
+            finally:
+                release.set()
+                # Also cleans up the intentionally unfixed negative-control run.
+                self.cleanup_children()
+                if timer:
+                    timer.join(10)
+
+        self.addCleanup(cleanup)
+        state.compile()
+        timer = state.source_map_timer
+        self.assertIsNotNone(timer)
+        self.assertTrue(entered.wait(10), "Recovery never reached the executor")
+        return state, timer, ready, release, requests
+
+    def assert_single_attempt(self, state, requests):
+        # Re-publication and explicit scheduling must not retry this same key.
+        if not state.closed:
+            state.load_result(state.source_stamp)
+        with state.lock:
+            state._schedule_source_map_recovery()
+        self.assertIsNone(state.source_map_timer)
+        self.assertEqual(len(requests), 1, "Cancelled/timed-out recovery was retried")
+        self.assertEqual(len(state.source_map_attempted), 1)
+        self.assertEqual(state.report["sourceMapStatus"], "unavailable")
+        self.assertTrue(state.report["contentGatePassed"], state.report)
+        self.assertIn(b"Hello", state.document)
+        self.assertEqual(gzip.decompress(state.compressed), state.document)
+        self.assertEqual(json.loads(state.manifest_json), state.bundle.manifest)
+
+    def cancel_running(self, owner):
+        state, timer, ready, release, requests = self.deferred_state()
+        self.poll(ready.exists, "Recovery child/grandchild never became ready")
+        pids = json.loads(ready.read_text())
+        revision, document = state.revision, state.document
+        if owner == "compile":
+            state.compile()
+        elif owner == "close":
+            state.close()
+        else:
+            state.load_result(state.source_stamp)
+        self.poll(lambda: all(self.gone(pid) for pid in pids),
+                  f"{owner} left recovery child/grandchild running: {pids}")
+        self.assertTrue(self.spawn.call_args.kwargs.get("start_new_session"),
+                        "Recovery executor did not create its own subprocess group")
+        timer.join(10)
+        self.assertFalse(timer.is_alive(), "Cancelled recovery thread did not finish")
+        self.assertEqual(state.revision, revision)
+        self.assertEqual(state.document, document)
+        event, = [event for event in state.compiler_pool.history if event["executor"] == "server"]
+        self.assertEqual(event["status"], "cancelled")
+        self.assertNotIn("failure", event)
+        self.assert_single_attempt(state, requests)
+
+    def test_compile_stops_running_recovery_process_group(self):
+        self.cancel_running("compile")
+
+    def test_close_stops_running_recovery_process_group(self):
+        self.cancel_running("close")
+
+    def test_publication_stops_running_recovery_process_group(self):
+        self.cancel_running("publication")
+
+    def test_cancel_before_start_never_spawns(self):
+        state, timer, ready, release, requests = self.deferred_state(pause=True)
+        state.close()
+        release.set()
+        timer.join(10)
+        self.assertFalse(timer.is_alive(), "Pre-start cancellation did not finish")
+        self.assertEqual(self.spawn.call_count, 0, "Cancelled recovery spawned a subprocess")
+        self.assertFalse(ready.exists())
+        self.assert_single_attempt(state, requests)
+
+    def test_genuine_timeout_without_cancel_has_exactly_one_attempt(self):
+        state, timer, ready, release, requests = self.deferred_state(timeout=True)
+        timer.join(10)
+        self.assertFalse(timer.is_alive(), "Timed-out recovery did not finish")
+        self.assertEqual(self.spawn.call_count, 0)
+        self.assert_single_attempt(state, requests)
+
+    def test_cancel_aware_local_execution_preserves_successful_output(self):
+        from flow_reader.compiler.execution import CompileCancellation, CompileRequest
+        compiler = self.work / "successful-compiler"
+        compiler.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\nfrom pathlib import Path\n"
+            "Path(sys.argv[-1]).write_text(sys.stdin.read())\n"
+            "Path(sys.argv[sys.argv.index('--deps') + 1]).write_text(\n"
+            "    json.dumps({'inputs': ['main.typ']}))\n"
+            "sys.stderr.write('fixture diagnostics')\n"
+        )
+        compiler.chmod(0o755)
+        cancellation = CompileCancellation()
+        content = '<html><body><p>Hello</p></body></html>'
+        result = local_compile(CompileRequest(str(compiler), self.root, self.packages,
+                               'html', source=content, timeout=180, cancellation=cancellation))
+        self.assertEqual((result.returncode, result.artifact, result.stderr, result.dependencies),
+                         (0, content.encode(), 'fixture diagnostics', ('main.typ',)))
+        self.assertIsNotNone(self.processes[0].poll())
+        cancellation.cancel()  # Completion already retired the process handle.
+
+    def test_process_timeout_kills_group_without_retry(self):
+        state, timer, ready, release, requests = self.deferred_state(timeout="process")
+        self.poll(ready.exists, "Timed recovery process did not become ready")
+        pids = json.loads(ready.read_text())
+        timer.join(10)
+        self.assertFalse(timer.is_alive(), "Local process timeout did not finish")
+        self.poll(lambda: all(self.gone(pid) for pid in pids),
+                  f"Timeout left recovery child/grandchild running: {pids}")
+        event, = [event for event in state.compiler_pool.history if event["executor"] == "server"]
+        self.assertEqual((event["status"], event["failure"]), ("failed", "timeout"))
+        self.assert_single_attempt(state, requests)
+
+    def test_cancel_during_start_terminates_before_cancel_returns(self):
+        starting, publish = threading.Event(), threading.Event()
+        spawn = self.spawn.side_effect
+
+        def starting_spawn(*args, **kwargs):
+            process = spawn(*args, **kwargs)
+            starting.set()
+            if not publish.wait(10):
+                raise AssertionError("Test did not release Popen registration")
+            return process
+
+        self.spawn.side_effect = starting_spawn
+        state, timer, ready, release, requests = self.deferred_state()
+        self.addCleanup(publish.set)
+        self.assertTrue(starting.wait(10), "Recovery did not start Popen")
+        self.poll(ready.exists, "Starting recovery process did not become ready")
+        pids = json.loads(ready.read_text())
+        closer = threading.Thread(target=state.close, daemon=True)
+        closer.start()
+        self.poll(requests[0].cancellation._cancelled.is_set,
+                  "Close never signalled cancellation during Popen")
+        publish.set()
+        closer.join(10)
+        self.assertFalse(closer.is_alive(), "Close blocked on recovery process registration")
+        self.poll(lambda: all(self.gone(pid) for pid in pids),
+                  f"Cancellation during start left recovery processes: {pids}")
+        timer.join(10)
+        self.assertFalse(timer.is_alive(), "Recovery survived cancellation during start")
+        self.assertEqual(self.spawn.call_count, 1)
+        self.assert_single_attempt(state, requests)
 
 
 class CompiledSourceMappingTests(unittest.TestCase):

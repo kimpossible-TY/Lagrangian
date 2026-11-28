@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 
-from flow_reader.compiler.execution import CompileResult, local_compile
+from flow_reader.compiler.execution import CompileCancelled, CompileResult, local_compile
 from flow_reader.compiler.snapshot import capture_snapshot, SnapshotUnavailable
 
 RELEASE_REASONS = {"page-hidden", "page-exit", "offline", "disabled", "disposed",
@@ -280,6 +280,8 @@ class BrowserCompilePool:
     def __call__(self, request):
         # All executors share this portable environment, including native fallback.
         request = self.prepare_request(request)
+        if request.cancellation is not None:
+            request.cancellation.check()
         with self.condition:
             if self.closed:
                 raise OSError("Browser compiler pool is closing")
@@ -288,6 +290,8 @@ class BrowserCompilePool:
             try:
                 snapshot = capture_snapshot(request, self.project, self.dependencies(), self.engine)
                 result = self.execute(snapshot, request.timeout, purpose=request.purpose)
+                if request.cancellation is not None:
+                    request.cancellation.check()
                 if result is not None:
                     return result
                 reason = "browser-unfinished"
@@ -314,6 +318,8 @@ class BrowserCompilePool:
         return self._execute_fallback(request, "browser-output-rejected")
 
     def _execute_fallback(self, request, reason):
+        if request.cancellation is not None:
+            request.cancellation.check()
         with self.condition:
             if self.closed:
                 raise OSError("Browser compiler pool is closing")
@@ -323,6 +329,9 @@ class BrowserCompilePool:
             result = self.fallback(request)
             event["status"] = "result-received" if result.returncode == 0 else "failed"
             return result
+        except CompileCancelled:
+            event["status"] = "cancelled"
+            raise
         except subprocess.TimeoutExpired:
             event.update(status="failed", failure="timeout")
             raise
