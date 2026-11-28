@@ -2949,6 +2949,42 @@
             "sha256": "daa126af3ee1b1b54f941def8bfe63b005c57c5663ce86f5e9236363db03e7d6"
           }
         ]
+      },
+      {
+        "revision": "d30b978e774c08cfc19ec4b70e01358153219639",
+        "baseRevision": "160eae957fa1413124e1668e9d73719e17092816",
+        "files": [
+          {
+            "path": "openspec/changes/add-responsive-reader/specs/responsive-reader/spec.md",
+            "baseSHA256": "3c5a6da1429db282a01bedbbf25c255bfa62ae2c06b0c62c1ba7e1554e6d69c5",
+            "sha256": "bc5dddea3574bd7369ff81d6323e4d42edc4396a36418e593e9060f80140bf54"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/compiler/build.py",
+            "baseSHA256": "0aaab08b144e2bdef7b386335d8314c6408da5200ad8d40b17fa5ec5e519847e",
+            "sha256": "3f4f3a9da203dd4748e5d4d1a5ab4b75ced567f6692b8f09535bd35794771047"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/compiler/execution.py",
+            "baseSHA256": "766078478ea9cf64dcbe7c28ff39b8152763ff2e40b26588444b39aeaaaed1df",
+            "sha256": "4f19f933306f50452aac9f662ec19ee12c8c2382fc650634ec39ff143fa0d7dd"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/compiler/pool.py",
+            "baseSHA256": "a0256cc6f79d61a864502b002d1ffa4e535554ea9981ab1df9d9a60c9432785e",
+            "sha256": "80c0258bce66de831051181331646a9cf727778dce82b6e484a6105d8d9191bc"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/server/state.py",
+            "baseSHA256": "a0cf23937d9d64de7291f8036ef07035ff294ca2d5f64738cdc0a5b920d6daf0",
+            "sha256": "870ba33099765f80b4d38e153a0b8acd6741b8108600847d292485957ed1d2a1"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_source_mapping.py",
+            "baseSHA256": "e41a764a19f58963ffd14b25115558b1262c85115ceca3b59b03e5250c32d381",
+            "sha256": "5a29c3f178ae6a3ff91cbb4440b5552f2fc828d4b0ea32064e8833d2188090ad"
+          }
+        ]
       }
     ]
   }

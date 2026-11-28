@@ -795,3 +795,14 @@ The updater launch-window signal owner correction registers the following 3 path
 `scripts/mac/auto-update-engine.sh`,
 `scripts/mac/test-auto-update-engine.sh`.
 Hashes are Git-derived.
+
+The source-map recovery cancellation owner correction registers the following 6 paths from
+`160eae957fa1413124e1668e9d73719e17092816` →
+`d30b978e774c08cfc19ec4b70e01358153219639`:
+`openspec/changes/add-responsive-reader/specs/responsive-reader/spec.md`,
+`tools/flow-reader/flow_reader/compiler/build.py`,
+`tools/flow-reader/flow_reader/compiler/execution.py`,
+`tools/flow-reader/flow_reader/compiler/pool.py`,
+`tools/flow-reader/flow_reader/server/state.py`,
+`tools/flow-reader/tests/test_source_mapping.py`.
+Hashes are Git-derived.
