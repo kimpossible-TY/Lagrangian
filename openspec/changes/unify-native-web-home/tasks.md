@@ -1,133 +1,71 @@
-## 1. Contract and presentation
+## 1. Unified implementation and contract alignment
 
-- [x] 1.1 Define native library/Settings delta and validate strict OpenSpec.
-- [x] 1.2 Register NativeHomeView and additive shape/typography helpers; preserve palette contracts.
-- [x] 1.3 Implement resizable safe-header Home, full-width scrolling, keyed cards, live search/count and distinct banners.
+- [x] 1.1 Preserve the native library, card-scoped actions, keyboard navigation, failure attribution, isolated appearance and asynchronous lifecycle contracts from H1–H11/S1–S4/R1–R3 in [design.md](design.md#verification-and-acceptance-mapping).
+- [x] 1.2 Align proposal scope to both `flow-macos-app` and `reader-architecture`, including Web `976cac58`, Native Home `e9c96387`, split Settings `e95246fa` and SRD02F `ef506e08`.
+- [x] 1.3 Keep every requirement summary strictly below 450 characters; move detailed dimensions, conditions and acceptance behavior into scenarios.
+- [x] 1.4 Document shared non-gear Orbital Dial identity and accessible `설정`; keep exact shared 24×24 geometry in design and geometry tests.
+- [x] 1.5 Specify Home header/count/search alignment, content-sized banners/cards, left refresh link and O(N) reconciliation using profile/match ID Sets and retained card dictionaries.
+- [x] 1.6 Specify separate top-origin flipped App/Project Settings sheets, immediate app preferences, single App Close, chevron service disclosure, project switching/H4, inline browse, port/URL columns and fixed Cancel/Save.
+- [x] 1.7 Specify immediate synchronous/asynchronous save-error visibility and accessibility-contrast card invalidation in both native sheets.
 
-## 2. Interaction and settings
+## 2. Prior EGM findings resolved in this revision
 
-- [x] 2.1 Bind card/context menus, failed-project logs, copy announcement and serialized project effects to explicit profiles.
-- [x] 2.2 Implement keyboard focus, asynchronous all-project refresh and Reduced Motion behavior.
-- [x] 2.3 Implement bounded scrollable Settings, nil-active support, immediate isolated appearance/login and save/discard project fields.
+- [x] 2.1 Remove stale Web-read-only/excluded scope and single-sheet descriptions across all five artifacts.
+- [x] 2.2 Resolve SRD01W's four Major findings and Nit: semantic dial identity/label without SVG coordinates in the requirement; authoritative selector/account/served-Home/contrast suites; initially collapsed native details/summary with keyboard/screen-reader semantics and three key-value rows; failure feedback outside the disclosure; measurable WCAG AA text ≥4.5:1 and control/focus ≥3:1 across Light/Dark.
+- [x] 2.3 Define H11 pre-Profile Add failure ownership: active Profile gets named banner/detail/card/exact log; no active Profile gets global detail/safe banner/no card/logRoot. Distinguish source-contract coverage from executed active-profile fixtures.
+- [x] 2.4 Define the Save-only Settings-local error exception versus Read through `saveProfile`; split H10 acceptance and cite each owning fixture without claiming dedicated coverage for foreign-failure Save or no-active Add.
+- [x] 2.5 Separate concise invariants, presentation attribution, controller ownership and threading paragraphs; omit duplicate private predicate bookkeeping.
+- [x] 2.6 Keep regression chronology, harness reproduction and checkout-artifact guidance here; consolidate the loaded-PDF/physical-delivery caveat below.
 
-## 3. Headless acceptance
+## 3. Regression chronology and historical evidence
 
-- [x] 3.1 Update layout/status/settings and identity tests; cover H1–H5/S1–S2/R1–R3 from design.
-- [x] 3.2 Run requested suites and arm64 macOS 13 warnings-as-errors builds; record actual exits.
-- [x] 3.3 Review allowed-path diff and artifact cleanliness; create a Conventional Commit.
+All results in this section are historical, not fresh verification of this Markdown revision. Prior path-count and byte-comparison claims applied to their own revisions only.
 
-### Baseline verification at b0691b83 (2026-11-28)
+| Revision / stage | Regression scope | Recorded sequential results |
+| --- | --- | --- |
+| `b0691b83` baseline | Native library, card operations, offline profile isolation and identity | Strict exit 0; ReadingUI/NativeShell 27 pass; ReadingSessions 29 pass; optional offline/identity integration 6 pass |
+| Review fixes on `b0691b83` | Reader Find sender tag, cancelled preparation, stale/coalesced inventory, B selection-save attribution, Reader appearance precedence, full H4 | Strict exit 0; UI 33 pass; sessions 29 pass |
+| Follow-up on `2c93f6c8` | Cross-mode Reader appearance S3, post-failure inventory H6, delayed inactive-selection snapshot isolation H7 | Strict exit 0; UI 36 pass (83.420s); sessions 29 pass (9.017s) |
+| Service observation on `9ccd1e28` | External stop/start after failure H8; retained failure/logs | Strict exit 0; UI 38 pass (103.005s); sessions 29 pass (8.629s) |
+| Passive-probe isolation on `2c318b9d` | H9 foreign-failure retention, prior-card reconciliation, S2 seven-field draft discard/selection rollback | Strict exit 0; UI 40 pass (75.957s); sessions 29 pass (9.963s) |
+| Explicit origin on `a7ce427c` | Explicit failures without busy transition; pre-mutation Read/Add H10/H11 with running/stopped B | Strict exit 0; UI 42 pass (75.835s); sessions 29 pass (7.986s) |
+| Web `976cac58` | Dial SVG, card-grouped dialog, preserved hooks/account states, interaction contrast | Existing implementation and contract suites are the reference; fresh selected Web execution is recorded below |
+| Native `e9c96387` / `e95246fa` / SRD02F `ef506e08` | Dial/Home refinements; split sheets; visible save errors and contrast invalidation | Current implementation baseline for this alignment; fresh execution is recorded below |
 
-The previous implementation recorded four sequential commands against its Swift sources (historical evidence; the review fixes below require fresh verification):
+Earlier attempts found a redundant Swift cast and an obsolete passive-sleep error-brand expectation; those were corrected in their implementation revisions. Elevated-load runs also encountered AppKit subprocess timeouts/refresh waits. Only the passing final runs in the table count as historical success; unchanged time limits and unchanged sources passed after those transient failures.
 
-- Strict OpenSpec validation: exit 0.
-- ReadingUI and NativeShell: exit 0; 27 tests, 0 failures, 0 errors.
-- ReadingSessions: exit 0; 29 tests, 0 failures, 0 errors.
-- Offline Home profile isolation and all five IdentityHomeFeedbackTests: exit 0; 6 tests, 0 failures, 0 errors. The actual saved-document menu entry enabled and restored the captured profile's snapshot; the other namespace remained empty, active selection stayed unchanged, activation remained prohibited and visible windows remained zero.
+## 4. Harness reproduction and checkout hygiene
 
-Integration used the shared Swift build lock, prebuilt offline compiler/runtime inputs and a self-cleaning DevSSD temporary directory. No interactive desktop checks, installed app changes or live service operations were performed. The baseline commit contained only its twelve authorized paths and recorded no remaining temporary files or error.log.
+Run from the repository root with macOS, Xcode command-line tools/AppKit/Foundation SDK, `/opt/homebrew/bin/python3`, Node, installed repository dependencies and `openspec`. Use the exact four sequential commands in [design.md](design.md#verification-and-acceptance-mapping). Always run Python with `-B`; also inherit `PYTHONDONTWRITEBYTECODE=1` into subprocesses. Repeated unittest filters `-k ReadingUI -k NativeShell` select either class. The module also expands the legacy single-expression filter; inspect actual test counts so empty selection is never accepted.
 
-## 4. Independent review fixes on b0691b83
+Swift fixtures compile current registered sources for arm64 macOS 13 with warnings as errors. They use hidden AppKit windows, prohibited activation, injected service/storage operations and self-cleaning temporary directories. Invisible windows cannot become key through `makeKey()`; `OffscreenApplication` overrides key-window lookup while retaining real Reader windows, first responder and responder-chain dispatch. The lock-protected Services fixture retains its Sendable contract for gated observations.
 
-- [x] 4.1 Dispatch Reader Cmd+F through the responder chain with a showFindInterface-tagged sender; cover live and offline key windows offscreen.
-- [x] 4.2 Clear cancelled preparation cards; invalidate old inventory generations on lifecycle/storage changes and coalesce refresh requests into one follow-up scan.
-- [x] 4.3 Capture B for inactive-card selection-save failures, retaining A as the persisted selection; preserve A's banner/log target across a subsequent successful switch to B (full H4).
-- [x] 4.4 Apply app appearance via Reader theme methods; synchronize selectedThemeIndex and retain explicit Aa choices until the next app Settings appearance action.
-- [x] 4.5 Add six ReadingUI regression scenarios, using injected failures and gated inventory observations rather than desktop automation.
-- [x] 4.6 Resolve the EGM audit's alternatives, ownership/precedence, ordering, state mapping, preserved controls, acceptance definitions and reproducibility findings in design.md.
-- [x] 4.7 Run the three specified verification commands sequentially; record actual exits/counts, check allowed paths and artifact cleanliness, then create one Conventional Commit.
+Historical optional recovery/identity integration used read-only prebuilt compiler/runtime inputs and a self-cleaning DevSSD temporary root with the shared Swift build lock. Recovery rejects symlink ancestors; Foundation may normalize `/private/var` back to `/var`, so use a non-symlink DevSSD temporary root for that optional fixture. This does not alter product recovery rules.
 
-### Review-fix verification (2026-11-28)
+No generated binaries, temporary fixtures, `__pycache__`, bytecode or `error.log` belong in this checkout. This documentation-only revision may write only proposal.md, design.md, tasks.md and the two delta specs. Tests use isolated temporary data; no app installation/restart, live launchd operation, interactive desktop automation or Rust compilation is part of verification.
 
-The three commands in design.md ran sequentially against the review-fix Swift sources:
+### Evidence limits
 
-- `openspec validate unify-native-web-home --strict`: exit 0.
-- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_flow_ui.py -k ReadingUI -k NativeShell -v`: exit 0; 33 tests, 0 failures, 0 errors, including all six new regression tests.
-- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_reading_session.py -v`: exit 0; 29 tests, 0 failures, 0 errors.
+Loaded-PDF rendering preservation and physical screen/VoiceOver delivery remain outside these headless fixtures; S3 verifies retained theme properties, chrome/view visibility and Reflow transitions using simulated offline status. Web contrast tests inspect declarations and resolved palettes, not pixels. Web native `<details>`/`<summary>` keyboard and screen-reader operation is specified from HTML semantics, without claiming a physical assistive-technology run. The rendered Web selector fixture is optional and skips unless `FLOW_READER_PLAYWRIGHT_MODULE` is configured. `test_homepage.py` is the authoritative served-structure/geometry suite but is not one of the four requested commands. Historical R2/R3 integration was not freshly rerun. No-active Add and foreign-failure Save clearing are source-contract checks without dedicated acceptance fixtures in this sequence. These limits do not represent new implementation work in this five-file alignment. The <16ms reconciliation budget is an unmeasured design target.
 
-Swift compilation treated warnings as errors. The final diff is limited to the five authorized review-fix paths and passes `git diff --check`; no untracked temporary fixtures, generated binaries or `error.log` remain. Verification used injected operations and offscreen AppKit only, with no desktop automation, installed app changes, live launchd operations or Rust build. Historical optional integration evidence above was not rerun for these fixes.
+## 5. Fresh sequential verification (2026-11-28)
 
-### Harness reproduction and troubleshooting
+Baseline: branch `feat/unify-native-web-home-20261128`, source HEAD `ef506e08` (SRD02F), clean working tree before this five-file Markdown edit.
 
-Use the prerequisites and exact three commands in [design.md](design.md#verification-and-acceptance-mapping). Repeated unittest filters `-k ReadingUI -k NativeShell` are OR selections. The module's `load_tests` also expands legacy single-expression `ReadingUI or NativeShell` filters; verify the reported test count so an empty selection cannot count as a pass. These suites compile current registered Swift sources with warnings as errors and use hidden AppKit windows with prohibited activation, injected service operations and self-cleaning temporary directories.
+- [x] 5.1 Run strict OpenSpec with exit 0 and zero warnings.
+- [x] 5.2 Run ReadingUI/NativeShell with zero failures/errors.
+- [x] 5.3 Run ReadingSessions with zero failures/errors.
+- [x] 5.4 Run the four selected Web Node suites with zero failures/errors; report any optional skip explicitly.
+- [x] 5.5 Inspect all five documents for cross-file consistency and listed EGM resolutions; verify diff/links/summary lengths and absence of checkout artifacts.
+- [x] 5.6 Create one Conventional Commit: `docs(openspec): align native and web home/settings specs and design`; confirm a clean working tree.
 
-Invisible windows cannot become AppKit's key window through `makeKey()`. The Find fixture's `OffscreenApplication` overrides only the key-window lookup, retaining the actual hidden Reader window, first responder and `NSApp.sendAction` dispatch. The synthetic layout state sequence expects a captured failure banner/log action to survive passive state changes. The lock-protected `Services` fixture declares its Sendable contract so gated inventory work compiles without concurrency warnings.
+The four requested commands ran sequentially against the unchanged implementation at `ef506e08`, with `PYTHONDONTWRITEBYTECODE=1` inherited for test subprocesses and `-B` on every Python invocation:
 
-Optional recovery/identity integration uses existing read-only compiler/runtime inputs and a self-cleaning temporary root on DevSSD. Recovery rejects symlink ancestors. Foundation may normalize an existing `/private/var` directory back to the `/var` symlink, so resolving that initial path alone is insufficient; use a non-symlink DevSSD temporary root for those integration fixtures. This troubleshooting is separate from product design and does not authorize changing recovery safety rules or live app data.
+| Order | Command | Actual result |
+| --- | --- | --- |
+| 1 | `openspec validate unify-native-web-home --strict` | Exit 0, valid, zero warnings |
+| 2 | `/opt/homebrew/bin/python3 -B -m unittest tests/flow-app/test_flow_ui.py -k ReadingUI -k NativeShell -v` | Exit 0; 43 tests, 0 failures, 0 errors, 0 skips (65.579s) |
+| 3 | `/opt/homebrew/bin/python3 -B -m unittest tests/flow-app/test_reading_session.py -v` | Exit 0; 29 tests, 0 failures, 0 errors, 0 skips (7.116s) |
+| 4 | `node --test tools/flow-reader/tests/test_home_assets.mjs tools/flow-reader/tests/test_home_hover_contrast.mjs tools/flow-reader/tests/test_home_account.mjs tools/flow-reader/tests/test_selector_contract.mjs` | Exit 0; 42 tests, 41 pass, 0 failures, 0 cancellations, 1 optional rendered-fixture skip (207.562ms); `FLOW_READER_PLAYWRIGHT_MODULE` unset |
 
-Disable Python bytecode writes (`PYTHONDONTWRITEBYTECODE=1`) when verifying checkout cleanliness. Do not retain generated binaries, temporary fixtures or `error.log` in the checkout. No command in this verification installs/restarts the app, resolves live launchd services, builds Rust or drives an interactive desktop.
-
-
-## 5. Remaining independent findings on 2c93f6c8
-
-- [x] 5.1 Add a Reader-owned app appearance operation covering Original Pages/offline PDF chrome and retained Reflow appearance without changing PDF rendering.
-- [x] 5.2 Preserve preparation failure, retry action, error brand and banner/log target through automatic and subsequent passive inventory refresh.
-- [x] 5.3 Record inactive B selection-save failures separately from controller-owned A snapshots; retain A PID/service controls through delayed observation.
-- [x] 5.4 Add three focused ReadingUI regressions for S3/H6/H7 using hidden AppKit windows and injected operations.
-- [x] 5.5 Resolve all remaining EGM findings: expand information architecture, define selected-project accent, consolidate offline/lifecycle sequence, remove private bookkeeping and document cross-mode appearance/acceptance.
-- [x] 5.6 Run strict OpenSpec, ReadingUI/NativeShell and ReadingSessions sequentially; record fresh results, confirm allowed-path/artifact cleanliness and create one Conventional Commit.
-
-### Follow-up verification (2026-11-28)
-
-The final verification ran the three commands in design.md sequentially against the follow-up sources, with `PYTHONDONTWRITEBYTECODE=1` for both Python commands:
-
-- `openspec validate unify-native-web-home --strict`: exit 0.
-- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_flow_ui.py -k ReadingUI -k NativeShell -v`: exit 0; 36 tests, 0 failures, 0 errors (83.420s), including S3/H6/H7.
-- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_reading_session.py -v`: exit 0; 29 tests, 0 failures, 0 errors (9.017s).
-
-Earlier attempts caught a redundant Swift cast (removed) and an old synthetic layout expectation that cleared the error brand on passive sleep (updated to retain failure and verify clearing on a new preparation). A subsequent run encountered five existing AppKit scenario timeouts during elevated system load; the final run above passed unchanged sources and unchanged time limits. None of those earlier attempts counts as passing verification.
-
-Swift compilation used warnings as errors. The final diff is restricted to the six authorized paths and passes `git diff --check`. Both prohibited files match 2c93f6c8 byte-for-byte; no untracked files, temporary checkout files or `error.log` remain. Tests used hidden windows, prohibited activation and isolated injected operations only. No desktop automation, installed app changes, live launchd operations or Rust compilation occurred.
-
-## 6. Service observation and final EGM findings on 9ccd1e28
-
-- [x] 6.1 Refresh session service observations on every accepted inventory while preserving separate failure display through passive updates.
-- [x] 6.2 Cover external stop after PID-present failure and external start after no-PID failure; retain inactive B failure isolation and clear it on a new operation.
-- [x] 6.3 Correct layout, popover, copy payload and refresh descriptions; calibrate S3 evidence and mark loaded-PDF rendering unverified offscreen.
-- [x] 6.4 Run the requested verification sequentially and inspect the allowed-path diff and checkout cleanliness.
-
-### Final verification (2026-11-28)
-
-The three requested commands ran sequentially against the final Swift and test sources, with `PYTHONDONTWRITEBYTECODE=1` for Python:
-
-- `openspec validate unify-native-web-home --strict`: exit 0.
-- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_flow_ui.py -k ReadingUI -k NativeShell -v`: exit 0; 38 tests, 0 failures, 0 errors (103.005s).
-- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_reading_session.py -v`: exit 0; 29 tests, 0 failures, 0 errors (8.629s).
-
-An earlier run under elevated system load had four AppKit subprocess timeouts and one refresh wait failure; the final run passed without changing time limits. The fixtures use injected services and hidden AppKit windows. Loaded-PDF rendering preservation remains unverified within the headless scope.
-
-## 7. Passive probe isolation and EGM findings on 2c318b9d
-
-- [x] 7.1 Preserve H4 while distinguishing passive foreign readiness failures from active operation failures; centralize failure replacement and reconcile the prior failed card to its observed PID state.
-- [x] 7.2 Add H9 regression coverage for A running, B selection-save failure, failing passive session/Home probes, retained B detail/banner/logs and both running/stopped prior-card reconciliation.
-- [x] 7.3 Add S2 coverage for valid and invalid pending seven-field edits on Settings picker switch, persisted target reload, unchanged prior profile and failed-selection rollback; discard fields immediately on switching.
-- [x] 7.4 Resolve four Major and three Nit findings: domain/reading modes, scale/response target and threshold, Settings draft semantics, presentation authority, separated menu actions/targeting, accepted identity/ticket definitions and accurate H4/passive refresh policy.
-- [x] 7.5 Run the three requested commands sequentially; record fresh results, inspect the five-path diff and artifact cleanliness, and create one Conventional Commit.
-
-### Passive-probe and EGM verification (2026-11-28)
-
-The requested commands ran sequentially against this revision, with `PYTHONDONTWRITEBYTECODE=1` for both Python commands:
-
-- `openspec validate unify-native-web-home --strict`: exit 0.
-- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_flow_ui.py -k ReadingUI -k NativeShell -v`: exit 0; 40 tests, 0 failures, 0 errors (75.957s). Includes the existing H4 selection/banner/log contract, H9 passive readiness failure isolation and prior-card reconciliation, and S2 valid/invalid pending-edit discard plus selection-persistence rollback.
-- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_reading_session.py -v`: exit 0; 29 tests, 0 failures, 0 errors (9.963s).
-
-Swift fixtures compiled with warnings as errors and ran offscreen with prohibited activation and injected operations. The diff is limited to the five authorized paths and passes `git diff --check`. `omb-common verify-files` confirms both prohibited files match 2c318b9d byte-for-byte. No untracked files, temporary checkout files or `error.log` remain. No interactive desktop/screen automation, installed-app changes, live launchd operations or Rust builds occurred. The <16ms scale budget is a design target, not a measured benchmark; loaded-PDF rendering and physical screen/VoiceOver delivery remain outside this headless verification scope.
-
-## 8. Explicit failure origin and operation boundaries on a7ce427c
-
-- [x] 8.1 Tag only passive refresh readiness failures in the session snapshot; retain explicit origin for all operation/reportFailure errors without inferring it from busy transitions.
-- [x] 8.2 Clear retained failures at explicit project-operation entry before validation/discovery; preserve Settings selection H4 and reconcile prior cards to observed state.
-- [x] 8.3 Cover nonnumeric-port Read via Save and Add-project discovery failures after foreign B failure, with both running/stopped B observations, exact detail/banner/card/log attribution and no service/storage effects; assert passive/explicit origin in H9 and explicit-start readiness.
-- [x] 8.4 Resolve the shared Major and three EGM Nits: state the failure-origin/operation-boundary invariant without presentation branching or duplicate scale policy; separate Settings persistence from Reader appearance; define held.
-- [x] 8.5 Run all three requested commands sequentially, record fresh results, confirm six-path scope and no temporary files/error.log, then create one Conventional Commit.
-
-### Explicit-origin review verification (2026-11-28)
-
-The three requested commands ran sequentially against the final Swift/test sources, with `PYTHONDONTWRITEBYTECODE=1` for both Python commands:
-
-- `openspec validate unify-native-web-home --strict`: exit 0.
-- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_flow_ui.py -k ReadingUI -k NativeShell -v`: exit 0; 42 tests, 0 failures, 0 errors (75.835s), including H4/H6/H7/H9, new H10/H11 and S2/S3. H10/H11 each exercise both running and stopped B; H9 also checks explicit reportFailure without a busy transition.
-- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_reading_session.py -v`: exit 0; 29 tests, 0 failures, 0 errors (7.986s).
-
-Swift fixtures compiled with warnings as errors and used offscreen AppKit, prohibited activation and isolated injected operations. The reviewed diff contains only the six authorized paths and passes `git diff --check`. Both prohibited files match a7ce427c byte-for-byte via `omb-common verify-files`; no untracked files, temporary checkout fixtures, generated binaries or `error.log` remain. No desktop/screen automation, installed-app changes, live launchd operations or Rust builds occurred. The existing loaded-PDF rendering, physical screen/VoiceOver and scale-budget limitations above remain outside this headless verification scope.
+Swift compilation used warnings as errors. All listed prior EGM findings are resolved in the five-document consistency review; this is an alignment review against implementation/contracts, not a newly executed independent Goldfish review. Requirement summaries range from 172 to 298 characters, local links resolve and `git diff --check` passes. The final strict validation is repeated after recording results and final wording. Only the five authorized Markdown files are changed; no Swift/Web/test source is edited and no checkout artifacts are retained.
