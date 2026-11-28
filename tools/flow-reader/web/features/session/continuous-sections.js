@@ -1,8 +1,65 @@
+import { mapConcurrent } from "./transport.js";
+
+export function latencyScale(rttMs) {
+  return Math.max(0, Math.min(1, ((rttMs ?? 100) - 100) / 200));
+}
+
+export function sectionCacheKey(manifest, section) {
+  const hash = manifest.sections.find((item) => item.id === section)?.contentHash;
+  return `${manifest.documentID}:${section}:${hash || manifest.revision}`;
+}
+
+export function sectionCacheLimit(rttMs) {
+  return Math.round(6 + 10 * latencyScale(rttMs));
+}
+
+export function cacheSection(cache, key, html, rttMs) {
+  cache.delete(key);
+  cache.set(key, html);
+  while (cache.size > sectionCacheLimit(rttMs)) cache.delete(cache.keys().next().value);
+}
+
+/** Only unchanged ready content in the same contiguous slice can keep its DOM. */
+export function reusableSectionSlice(previous, next, entries, loadedFootnoteSections = []) {
+  if (!previous || previous.documentID !== next.documentID || !entries.length) return false;
+  for (const id of loadedFootnoteSections) {
+    const before = previous.sections.find((item) => item.id === id);
+    const after = next.sections.find((item) => item.id === id);
+    if (!before?.contentHash || before.contentHash !== after?.contentHash) return false;
+  }
+  const ordered = [...entries].sort((a, b) => a.index - b.index);
+  const first = next.sections.findIndex(
+    (item) => item.id === previous.sections[ordered[0].index]?.id,
+  );
+  if (first < 0 || !ordered.some((entry) => entry.ready)) return false;
+  return ordered.every((entry, offset) => {
+    const before = previous.sections[entry.index];
+    const after = next.sections[first + offset];
+    return (
+      entry.index === ordered[0].index + offset &&
+      before?.id === after?.id &&
+      (!entry.ready || Boolean(before.contentHash && before.contentHash === after.contentHash))
+    );
+  });
+}
+
 // Transport sections form one reading flow. Only distant, unselected sections
 // are parked; their measured height preserves the surrounding scroll geometry.
 export class ContinuousSections {
-  constructor(article, { fetchSection, prepare, changed, anchor, restore }) {
-    Object.assign(this, { article, fetchSection, prepare, changed, anchor, restore });
+  constructor(
+    article,
+    { fetchSection, prepare, changed, anchor, restore, getRttMs = () => null, concurrency = 4 },
+  ) {
+    Object.assign(this, {
+      article,
+      fetchSection,
+      prepare,
+      changed,
+      anchor,
+      restore,
+      getRttMs,
+      concurrency,
+    });
     this.generation = 0;
     this.entries = new Map();
     this.listeners = [];
@@ -44,12 +101,40 @@ export class ContinuousSections {
     const entry = this.create(this.first, html);
     this.article.replaceChildren(this.before, entry.node, this.after);
     this.observer = new IntersectionObserver(() => this.schedule(), {
-      rootMargin: "1200px 0px",
+      rootMargin: `${this.prefetchMargin()}px 0px`,
     });
     this.observer.observe(this.before);
     this.observer.observe(this.after);
     this.observer.observe(entry.node);
     this.updateBoundaries();
+  }
+
+  adoptManifest(manifest) {
+    this.pause();
+    this.controller = new AbortController();
+    const previous = this.manifest;
+    this.manifest = manifest;
+    this.entries = new Map(
+      [...this.entries.values()].map((entry) => {
+        entry.index = manifest.sections.findIndex(
+          (item) => item.id === previous.sections[entry.index].id,
+        );
+        entry.retryAt = 0;
+        return [entry.index, entry];
+      }),
+    );
+    this.first = Math.min(...this.entries.keys());
+    this.last = Math.max(...this.entries.keys());
+    this.retry = {};
+    this.updateBoundaries();
+  }
+
+  prefetchMargin() {
+    return 1200 + 1200 * latencyScale(this.getRttMs?.());
+  }
+
+  retentionLimit() {
+    return Math.round(6 + 6 * latencyScale(this.getRttMs?.()));
   }
 
   boundary(direction) {
@@ -117,7 +202,7 @@ export class ContinuousSections {
     for (const remove of this.listeners) remove();
   }
 
-  near(node, margin = 1200) {
+  near(node, margin = this.prefetchMargin()) {
     if (node.hidden) return false;
     const rect = node.getBoundingClientRect();
     return rect.bottom >= -margin && rect.top <= window.innerHeight + margin;
@@ -132,6 +217,11 @@ export class ContinuousSections {
   }
 
   async extend(direction, generation) {
+    const apply = await this.prepareExtension(direction, generation);
+    return apply ? apply() : false;
+  }
+
+  async prepareExtension(direction, generation) {
     const index = direction === "before" ? this.first - 1 : this.last + 1;
     if (index < 0 || index >= this.manifest.sections.length) return false;
     const boundary = this[direction];
@@ -144,29 +234,49 @@ export class ContinuousSections {
       );
       if (this.generation !== generation) return false;
       this.retry[direction] = 0;
-      this.mutate(() => {
-        const entry = this.create(index, html);
-        if (direction === "before") {
-          this.before.after(entry.node);
-          this.first = index;
-        } else {
-          this.after.before(entry.node);
-          this.last = index;
+      return () => {
+        if (
+          this.generation !== generation ||
+          index !== (direction === "before" ? this.first - 1 : this.last + 1)
+        )
+          return false;
+        try {
+          this.mutate(() => {
+            const entry = this.create(index, html);
+            if (direction === "before") {
+              this.before.after(entry.node);
+              this.first = index;
+            } else {
+              this.after.before(entry.node);
+              this.last = index;
+            }
+            this.observer.observe(entry.node);
+            this.updateBoundaries();
+          });
+          return true;
+        } catch (error) {
+          return this.extensionFailed(error, direction, generation);
         }
-        this.observer.observe(entry.node);
-        this.updateBoundaries();
-      });
-      return true;
+      };
     } catch (error) {
-      if (this.generation === generation && error.name !== "AbortError") {
-        boundary.textContent = "내용을 불러오지 못했습니다. 연결 후 자동으로 다시 시도합니다.";
-        this.retry[direction] = Date.now() + 5000;
-      }
-      return false;
+      return this.extensionFailed(error, direction, generation);
     }
   }
 
+  extensionFailed(error, direction, generation) {
+    if (this.generation === generation && error.name !== "AbortError") {
+      this[direction].textContent = "내용을 불러오지 못했습니다. 연결 후 자동으로 다시 시도합니다.";
+      this.retry[direction] = Date.now() + 5000;
+    }
+    return false;
+  }
+
   async restoreEntry(entry, generation) {
+    const apply = await this.prepareRestoration(entry, generation);
+    return apply ? apply() : false;
+  }
+
+  async prepareRestoration(entry, generation) {
     if (entry.ready || !this.near(entry.node) || entry.retryAt > Date.now()) return false;
     try {
       const html = await this.fetchSection(
@@ -175,23 +285,34 @@ export class ContinuousSections {
         this.controller.signal,
       );
       if (this.generation !== generation) return false;
-      this.mutate(() => {
-        entry.node.replaceChildren(this.prepare(html, entry.node.dataset.readerSection));
-        entry.node.style.removeProperty("height");
-        entry.node.removeAttribute("aria-busy");
-        entry.node.dataset.sectionState = "ready";
-        entry.ready = true;
-        entry.retryAt = 0;
-      });
-      return true;
+      return () => {
+        if (this.generation !== generation) return false;
+        try {
+          this.mutate(() => {
+            entry.node.replaceChildren(this.prepare(html, entry.node.dataset.readerSection));
+            entry.node.style.removeProperty("height");
+            entry.node.removeAttribute("aria-busy");
+            entry.node.dataset.sectionState = "ready";
+            entry.ready = true;
+            entry.retryAt = 0;
+          });
+          return true;
+        } catch (error) {
+          return this.restorationFailed(error, entry, generation);
+        }
+      };
     } catch (error) {
-      if (this.generation === generation && error.name !== "AbortError") {
-        entry.node.firstElementChild.textContent =
-          "내용을 불러오지 못했습니다. 연결 후 자동으로 다시 시도합니다.";
-        entry.retryAt = Date.now() + 5000;
-      }
-      return false;
+      return this.restorationFailed(error, entry, generation);
     }
+  }
+
+  restorationFailed(error, entry, generation) {
+    if (this.generation === generation && error.name !== "AbortError") {
+      entry.node.firstElementChild.textContent =
+        "내용을 불러오지 못했습니다. 연결 후 자동으로 다시 시도합니다.";
+      entry.retryAt = Date.now() + 5000;
+    }
+    return false;
   }
 
   protected(node) {
@@ -211,13 +332,16 @@ export class ContinuousSections {
   park() {
     const ready = [...this.entries.values()].filter((entry) => entry.ready);
     const candidates = ready
-      .filter((entry) => !this.near(entry.node, 1800) && !this.protected(entry.node))
+      .filter(
+        (entry) =>
+          !this.near(entry.node, this.prefetchMargin() * 1.5) && !this.protected(entry.node),
+      )
       .sort((a, b) => {
         const distance = (entry) =>
           Math.abs(entry.node.getBoundingClientRect().top - innerHeight / 2);
         return distance(b) - distance(a);
       });
-    const remove = candidates.slice(0, Math.max(0, ready.length - 6));
+    const remove = candidates.slice(0, Math.max(0, ready.length - this.retentionLimit()));
     if (!remove.length) return;
     this.mutate(() => {
       for (const entry of remove) {
@@ -240,15 +364,21 @@ export class ContinuousSections {
     this.running = generation;
     let changed = false;
     try {
-      // Restore visible parked content before extending either edge.
-      for (const entry of this.entries.values()) {
-        changed = (await this.restoreEntry(entry, generation)) || changed;
+      // Download together, then restore in document order before either edge.
+      const jobs = [
+        ...[...this.entries.values()]
+          .sort((a, b) => a.index - b.index)
+          .map((entry) => () => this.prepareRestoration(entry, generation)),
+        () => this.prepareExtension("before", generation),
+        () => this.prepareExtension("after", generation),
+      ];
+      const applications = await mapConcurrent(jobs, this.concurrency ?? 4, (job) =>
+        this.generation === generation ? job() : false,
+      );
+      for (const apply of applications) {
         if (this.generation !== generation) return;
+        if (apply) changed = apply() || changed;
       }
-      changed = (await this.extend("before", generation)) || changed;
-      if (this.generation !== generation) return;
-      changed = (await this.extend("after", generation)) || changed;
-      if (this.generation !== generation) return;
       this.park();
     } finally {
       if (this.generation === generation) {

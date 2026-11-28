@@ -14,7 +14,12 @@ import { MathDecorations } from "./rendering/math/decorations.js";
 import { GraphicalAnnotations } from "./rendering/graphics/annotations.js";
 import { TextAnnotations } from "./rendering/annotations.js";
 import { AdaptiveCanvases } from "./rendering/graphics/canvases.js";
-import { ContinuousSections } from "./features/session/continuous-sections.js";
+import {
+  ContinuousSections,
+  sectionCacheKey,
+  cacheSection,
+  reusableSectionSlice,
+} from "./features/session/continuous-sections.js";
 import { logicalTextIndex } from "./rendering/math/identity.js";
 import { ResponsiveMath } from "./rendering/math/renderer.js";
 import { prepareResponsiveTables } from "./rendering/tables.js";
@@ -227,6 +232,7 @@ const graphics = new GraphicalAnnotations(
     restoreAnchor(anchor);
   },
   textSelectionActive,
+  { getRttMs: () => transport.rttMs },
 );
 const canvases = new AdaptiveCanvases(
   article,
@@ -248,9 +254,11 @@ const decorations = new MathDecorations(
     restoreAnchor(anchor);
   },
   textSelectionActive,
+  { getRttMs: () => transport.rttMs },
 );
 const sections = new ContinuousSections(article, {
   fetchSection,
+  getRttMs: () => transport.rttMs,
   prepare: prepareSection,
   changed: mountedSectionsChanged,
   anchor: readingAnchor,
@@ -294,6 +302,7 @@ const annotations = new TextAnnotations(article, {
     if (manifest !== document) return null;
     const note = parsed.getElementById(target);
     if (!note?.closest('[role="doc-endnotes"]')) return null;
+    (annotations.loadedFootnoteSections ??= new Set()).add(section);
     const copy = note.cloneNode(true);
     setLanguage(copy, languageOf(note) ?? "");
     return copy;
@@ -511,6 +520,7 @@ function renderDocument(html, nextManifest, section, options) {
   activity.state.mounting(sequence);
   activity.refresh();
   annotations.clear();
+  annotations.loadedFootnoteSections?.clear();
   mathematics.clear();
   graphics.clear();
   decorations.clear();
@@ -607,9 +617,9 @@ function fragment() {
 }
 
 async function fetchSection(nextManifest, section, signal) {
-  const key = `${nextManifest.documentID}:${nextManifest.revision}:${section}`;
+  const key = sectionCacheKey(nextManifest, section);
   let html = sectionCache.get(key);
-  if (!html) {
+  if (html === undefined) {
     html = await transport.get(
       `api/sections/${encodeURIComponent(section)}?revision=${nextManifest.revision}`,
       { signal, format: "text" },
@@ -617,9 +627,7 @@ async function fetchSection(nextManifest, section, signal) {
   }
   if (signal?.aborted || !sameSnapshot(nextManifest, serverState))
     throw new DOMException("Document changed", "AbortError");
-  sectionCache.delete(key);
-  sectionCache.set(key, html);
-  while (sectionCache.size > 6) sectionCache.delete(sectionCache.keys().next().value);
+  cacheSection(sectionCache, key, html, transport.rttMs);
   return html;
 }
 
@@ -642,7 +650,20 @@ async function loadSection(nextManifest, section, options = {}) {
   activity.refresh();
   article.setAttribute("aria-busy", "true");
   try {
-    const html = await fetchSection(nextManifest, section, options.signal);
+    const reuse =
+      options.update &&
+      !options.crossProjectReturn &&
+      !options.target &&
+      !options.history &&
+      !options.referenceReturn &&
+      section === currentSection &&
+      reusableSectionSlice(
+        manifest,
+        nextManifest,
+        [...sections.entries.values()],
+        annotations.loadedFootnoteSections,
+      );
+    const html = reuse ? null : await fetchSection(nextManifest, section, options.signal);
     if (
       disposed ||
       options.signal?.aborted ||
@@ -679,7 +700,22 @@ async function loadSection(nextManifest, section, options = {}) {
       if (destination !== section) return loadSection(nextManifest, destination, options);
     }
     if (options.history) navigationHistory(section, options.target);
-    renderDocument(html, nextManifest, section, options);
+    if (reuse) {
+      activity.state.mounting(sequence);
+      manifest = nextManifest;
+      revision = nextManifest.revision;
+      pending = null;
+      shellRevision = `${manifest.documentID}:${revision}`;
+      sections.adoptManifest(manifest);
+      outlineNavigation.index(manifest);
+      selectionActions?.onDocument(manifest, currentSection);
+      decorations.schedule();
+      graphics.schedule();
+      canvases.schedule();
+      activity.state.rendered(sequence);
+      changes.afterRender();
+      sections.schedule();
+    } else renderDocument(html, nextManifest, section, options);
   } catch (error) {
     if (disposed || sequence !== loadSequence) return;
     if (error.name === "AbortError") {
@@ -894,14 +930,63 @@ function requestRefresh() {
   recovery.request();
 }
 
-async function refresh(signal, current) {
-  const state = await transport.get("api/state", { signal });
+async function fetchManifest(state, signal, bypass = false) {
+  const path = `api/manifest?revision=${encodeURIComponent(state.revision)}`;
+  const options = { signal, headers: { "X-Flow-Cache": "bypass" } };
+  let candidate = await transport.get(path, bypass ? options : { signal });
+  if (
+    !bypass &&
+    !state.offline &&
+    (!sameSession(candidate, state) ||
+      (state.changeToken !== undefined &&
+        state.changeToken !== (candidate.lastChange?.token ?? null)))
+  )
+    candidate = await transport.get(path, options);
+  if (!sameSession(candidate, state)) throw new Error("Reader session changed");
+  // A bypass can still return the offline cache on network failure. Reject stale
+  // online metadata so Recovery retries even when the SSE stream was healthy.
+  if (
+    !state.offline &&
+    state.changeToken !== undefined &&
+    state.changeToken !== (candidate.lastChange?.token ?? null)
+  )
+    throw new Error("Reader change token changed");
+  return candidate;
+}
+
+// Keep only the latest request while OfflineReader owns snapshot deduplication.
+let savingOffline = null;
+let queuedOfflineSnapshot = null;
+function saveOfflineSnapshot(snapshot) {
+  queuedOfflineSnapshot = {
+    documentID: snapshot.documentID,
+    revision: snapshot.revision,
+    service: [snapshot.service, snapshot.lastChange?.token ?? null],
+  };
+  if (!savingOffline) {
+    savingOffline = Promise.resolve().then(async () => {
+      try {
+        while (queuedOfflineSnapshot) {
+          const next = queuedOfflineSnapshot;
+          queuedOfflineSnapshot = null;
+          await offline.save(next);
+        }
+      } finally {
+        savingOffline = null;
+      }
+    });
+  }
+  return savingOffline;
+}
+
+async function refresh(signal, current, pushedState) {
+  const state = pushedState ?? (await transport.get("api/state", { signal }));
   if (!current()) return;
   if (!sameSession(serverState, state)) {
     activity.state.cancel(loadSequence);
     loadSequence++;
     if (!sameSnapshot(serverState, state)) {
-      sectionCache.clear();
+      if (serverState?.documentID !== state.documentID) sectionCache.clear();
       footnoteSections.clear();
     }
     if (pending && !sameSession(pending, state)) pending = null;
@@ -926,12 +1011,8 @@ async function refresh(signal, current) {
     state.changeToken !== undefined &&
     state.changeToken !== (manifest.lastChange?.token ?? null)
   ) {
-    const candidate = await transport.get(
-      `api/manifest?revision=${encodeURIComponent(state.revision)}`,
-      { signal },
-    );
+    const candidate = await fetchManifest(state, signal, !state.offline);
     if (!current()) return;
-    if (!sameSession(candidate, state)) throw new Error("Reader session changed");
     manifest.lastChange = candidate.lastChange;
     changes.queue(manifest, awaitingEntryChange);
     if (candidate.lastChange) awaitingEntryChange = false;
@@ -946,13 +1027,19 @@ async function refresh(signal, current) {
     : state.development
       ? "개발 중인 읽기 화면입니다. 일부 그림·주석은 원본 확인이 필요합니다."
       : "";
-  if (state.revision && !sameSnapshot(state, manifest) && !sameSession(state, pending)) {
-    const candidate = await transport.get(
-      `api/manifest?revision=${encodeURIComponent(state.revision)}`,
-      { signal },
+  if (
+    state.revision &&
+    !sameSnapshot(state, manifest) &&
+    (!sameSession(state, pending) ||
+      (state.changeToken !== undefined &&
+        state.changeToken !== (pending.lastChange?.token ?? null)))
+  ) {
+    const candidate = await fetchManifest(
+      state,
+      signal,
+      sameSnapshot(state, pending) && !state.offline,
     );
     if (!current()) return;
-    if (!sameSession(candidate, state)) throw new Error("Reader session changed");
     pending = candidate;
   }
   if (pending && !selectionActive()) {
@@ -999,13 +1086,15 @@ async function refresh(signal, current) {
       update: true,
       signal,
     });
+    if (current() && pending && !selectionActive()) return { retry: true };
   }
-  if (manifest && !state.offline) void offline.save(manifest);
+  if (manifest && !state.offline) void saveOfflineSnapshot(manifest);
   selectionActions?.connectionChanged(!state.offline);
   activity.refresh();
 }
 const recovery = new ReaderRecovery({
   refresh,
+  eventsPath: "api/events",
   disconnected() {
     activity.state.connected = false;
     activity.refresh();
