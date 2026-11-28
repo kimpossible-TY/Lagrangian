@@ -852,9 +852,8 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.cardStates[profile.id] = running.contains(profile.id) ? .running : .stopped
           }
         }
-        // A failed preparation remains retryable until an explicit operation.
-        // A passive no-PID observation would otherwise publish .stopped.
-        if self.snapshot?.phase != .failed { self.session.refresh() }
+        // Service observation is independent of the retained failure display.
+        self.session.refresh()
         self.updateLibrary()
         if self.pendingInventoryRefresh {
           self.pendingInventoryRefresh = false
@@ -1055,7 +1054,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
       (id != snapshot.profileID || (!snapshot.isBusy && snapshot.phase != .running)) {
       cardStates[id] = runningProfileIDs.contains(id) ? .running : .stopped
     }
-    if snapshot.isBusy && !mutating && !selectingProfile { failedProfile = nil; failureDetail = nil }
+    if snapshot.isBusy && !mutating && !selectingProfile { clearFailureDisplay() }
     if let id = snapshot.profileID {
       if snapshot.pid != nil { runningProfileIDs.insert(id) } else { runningProfileIDs.remove(id) }
       cardStates[id] = snapshot.phase == .failed || failedProfile?.id == id ? .failed : (snapshot.isBusy || snapshot.phase == .running ? .preparing : (snapshot.pid != nil ? .running : .stopped))
@@ -1064,7 +1063,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
       failedProfile = settings.profiles.first { $0.id == snapshot.profileID }
       failureDetail = snapshot.detail
     }
-    let retry = snapshot.phase == .failed
+    let retry = failedProfile?.id == active?.id && active != nil
     let read = controls[#selector(openPreview)] as? NativeDesignButton
     read?.title = retry ? "다시 읽기" : "읽기"
     read?.setSymbol(retry ? "arrow.clockwise" : "book", label: retry ? "다시 읽기" : "읽기")
@@ -1192,11 +1191,19 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     fields["root"]?.stringValue = url.path
   }
   func validateMenuItem(_ menuItem: NSMenuItem) -> Bool { enabled(menuItem.action) }
+  private func clearFailureDisplay() {
+    if let id = failedProfile?.id, cardStates[id] == .failed {
+      cardStates[id] = runningProfileIDs.contains(id) ? .running : .stopped
+    }
+    failedProfile = nil
+    failureDetail = nil
+  }
   func mutate<T>(
     _ message: String, reportFailureToSession: Bool = true, failureProfile: Profile? = nil, onFailure: ((Error) -> Void)? = nil,
     work: @escaping () throws -> T, success: @escaping (T) -> Void
   ) {
     guard !mutating else { return }
+    if !selectingProfile { clearFailureDisplay() }
     inventoryGeneration += 1
     mutating = true
     updateControls()
@@ -1417,8 +1424,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   func perform(_ action: String) {
     guard !mutating, (!isolated || devIsolatedServicePreview) else { return }
     readingIntent += 1
-    failedProfile = nil
-    failureDetail = nil
+    clearFailureDisplay()
     inventoryGeneration += 1
     session.control(action)
   }

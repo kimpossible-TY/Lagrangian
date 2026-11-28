@@ -78,3 +78,20 @@ The final verification ran the three commands in design.md sequentially against 
 Earlier attempts caught a redundant Swift cast (removed) and an old synthetic layout expectation that cleared the error brand on passive sleep (updated to retain failure and verify clearing on a new preparation). A subsequent run encountered five existing AppKit scenario timeouts during elevated system load; the final run above passed unchanged sources and unchanged time limits. None of those earlier attempts counts as passing verification.
 
 Swift compilation used warnings as errors. The final diff is restricted to the six authorized paths and passes `git diff --check`. Both prohibited files match 2c93f6c8 byte-for-byte; no untracked files, temporary checkout files or `error.log` remain. Tests used hidden windows, prohibited activation and isolated injected operations only. No desktop automation, installed app changes, live launchd operations or Rust compilation occurred.
+
+## 6. Service observation and final EGM findings on 9ccd1e28
+
+- [x] 6.1 Refresh session service observations on every accepted inventory while preserving separate failure display through passive updates.
+- [x] 6.2 Cover external stop after PID-present failure and external start after no-PID failure; retain inactive B failure isolation and clear it on a new operation.
+- [x] 6.3 Correct layout, popover, copy payload and refresh descriptions; calibrate S3 evidence and mark loaded-PDF rendering unverified offscreen.
+- [x] 6.4 Run the requested verification sequentially and inspect the allowed-path diff and checkout cleanliness.
+
+### Final verification (2026-11-28)
+
+The three requested commands ran sequentially against the final Swift and test sources, with `PYTHONDONTWRITEBYTECODE=1` for Python:
+
+- `openspec validate unify-native-web-home --strict`: exit 0.
+- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_flow_ui.py -k ReadingUI -k NativeShell -v`: exit 0; 38 tests, 0 failures, 0 errors (103.005s).
+- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_reading_session.py -v`: exit 0; 29 tests, 0 failures, 0 errors (8.629s).
+
+An earlier run under elevated system load had four AppKit subprocess timeouts and one refresh wait failure; the final run passed without changing time limits. The fixtures use injected services and hidden AppKit windows. Loaded-PDF rendering preservation remains unverified within the headless scope.

@@ -61,6 +61,8 @@ class ReadingUI(unittest.TestCase):
     def test_failure_then_selection_change_preserves_banner_log_target(self): self.scenario('library-failure-selection-logs')
     def test_original_pdf_settings_appearance_survives_reflow_round_trip(self): self.scenario('library-original-reader-appearance')
     def test_preparation_failure_survives_automatic_inventory_until_retry(self): self.scenario('library-preparation-failure-refresh')
+    def test_failure_observes_external_stop(self): self.scenario('library-failure-external-stop')
+    def test_failure_observes_external_start(self): self.scenario('library-failure-external-start')
     def test_inactive_selection_failure_preserves_running_session_and_delayed_observation(self): self.scenario('library-selection-failure-session-isolation')
 
     def test_library_live_search_and_empty_states(self): self.scenario('library-search')

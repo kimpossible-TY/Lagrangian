@@ -101,6 +101,10 @@ private final class Services: ProjectControlling, @unchecked Sendable {
     commands.append(action)
     running[profile.label] = action == "stop" ? nil : 712
   }
+  func setRunningExternally(_ profile: Profile, running isRunning: Bool) {
+    lock.lock(); defer { lock.unlock() }
+    running[profile.label] = isRunning ? 712 : nil
+  }
   var actions: [String] {
     lock.lock()
     defer { lock.unlock() }
@@ -825,7 +829,7 @@ struct FlowAppTests {
       // Also cover another passive refresh after the automatic completion.
       delegate.refreshHomeStatus()
       waitUntil("subsequent passive inventory completed") { !delegate.refreshingStatus }
-      check(delegate.snapshot?.phase == .failed && delegate.homeView.cards[profile.id]?.state == .failed, "inventory erased preparation failure")
+      check(delegate.homeView.cards[profile.id]?.state == .failed, "inventory erased preparation failure")
       check(delegate.controls[#selector(FlowApp.openPreview)]?.title == "다시 읽기", "inventory erased retry button")
       check(delegate.homeBrandPhase == .error && delegate.homeView.banner.isError && !delegate.homeView.banner.isHidden, "inventory erased error chrome")
       check(delegate.failedProfile?.id == profile.id && delegate.failureDetail == "injected native preparation failure" && delegate.status.stringValue.contains(profile.name), "inventory erased failure target/detail")
@@ -838,6 +842,60 @@ struct FlowAppTests {
       waitUntil("manual retry starts new preparation") { progress != nil && delegate.snapshot?.isBusy == true }
       check(delegate.failedProfile == nil && delegate.homeView.cards[profile.id]?.state == .preparing && !delegate.homeView.banner.isError, "manual retry retained obsolete failure")
       check(NSApp.activationPolicy() == .prohibited && NSApp.windows.allSatisfy { !$0.isVisible }, "preparation fixture remains headless")
+    case "library-failure-external-stop", "library-failure-external-start":
+      let initiallyRunning = CommandLine.arguments[1] == "library-failure-external-stop"
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      if initiallyRunning {
+        delegate.start()
+        waitUntil("readiness probe after start") { !probes.isEmpty }
+        let inventory = services.holdNextPID(profile.label)
+        probes.last?(.failed("injected readiness failure"))
+        waitUntil("failure and automatic inventory") {
+          delegate.failedProfile?.id == profile.id && inventory.entered.count == 1
+        }
+        check(delegate.snapshot?.phase == .failed && delegate.snapshot?.pid != nil, "readiness failure lost observed PID")
+        services.setRunningExternally(profile, running: false)
+        inventory.release.signal()
+      } else {
+        delegate.session.dispose()
+        delegate.session = ReadingSessionController(launchAgents: services,
+          onChange: { delegate.render($0) }, openBrowser: { _ in true },
+          probe: { _, completion in probes.append(completion); return {} },
+          validate: { _ in throw FlowError(message: "injected no-PID failure") })
+        delegate.session.select(profile)
+        waitUntil("replacement session stopped") { delegate.snapshot?.phase == .stopped }
+        let inventory = services.holdNextPID(profile.label)
+        delegate.openPreview()
+        waitUntil("failure and automatic inventory") {
+          delegate.failedProfile?.id == profile.id && inventory.entered.count == 1
+        }
+        check(delegate.snapshot?.phase == .failed && delegate.snapshot?.pid == nil, "expected no-PID failure")
+        services.setRunningExternally(profile, running: true)
+        inventory.release.signal()
+      }
+      waitUntil("automatic inventory settles") { !delegate.refreshingStatus }
+      delegate.refreshHomeStatus()
+      waitUntil("external service observation") {
+        !delegate.refreshingStatus && delegate.snapshot?.pid == (initiallyRunning ? nil : 712)
+      }
+      let expectedAction: Selector = initiallyRunning ? #selector(FlowApp.start) : #selector(FlowApp.stop)
+      let expectedLabel = initiallyRunning ? "미리보기 시작" : "미리보기 중지"
+      check(delegate.brandMark.showsRunningIndicator == !initiallyRunning &&
+        delegate.serviceToggleButton.showsRunningIndicator == !initiallyRunning &&
+        delegate.serviceToggleButton.action == expectedAction && delegate.serviceToggleButton.toolTip == expectedLabel,
+        "service controls did not reflect external change")
+      check(delegate.homeView.cards[profile.id]?.state == .failed &&
+        delegate.controls[#selector(FlowApp.openPreview)]?.title == "다시 읽기" && delegate.homeBrandPhase == .error,
+        "passive observation erased failure presentation")
+      check(delegate.failedProfile?.id == profile.id && delegate.failureDetail != nil &&
+        delegate.homeView.banner.isError && delegate.status.stringValue.contains(profile.name), "failure target lost")
+      var effects: [URL] = []
+      delegate.openExternalURL = { effects.append($0); return true }
+      delegate.openFailedLogs()
+      check(effects == [environment.logRoot.appendingPathComponent("test.err.log")], "failure logs lost profile")
+      delegate.openPreview()
+      check(delegate.failedProfile == nil && delegate.controls[#selector(FlowApp.openPreview)]?.title == "읽기", "retry did not clear failure")
+      check(NSApp.activationPolicy() == .prohibited && NSApp.windows.allSatisfy { !$0.isVisible }, "fixture remains headless")
     case "library-selection-failure-session-isolation":
       waitUntil("initial inventory") { !delegate.refreshingStatus }
       delegate.start()
@@ -874,10 +932,14 @@ struct FlowAppTests {
       probes.last?(.ready)
       waitUntil("delayed A ready and inventory settled") { delegate.snapshot?.phase == .ready && !delegate.refreshingStatus }
       try verifyIsolation()
+      check(delegate.homeView.cards[profile.id]?.state == .running &&
+        delegate.controls[#selector(FlowApp.openPreview)]?.title == "읽기", "B failure changed A card or read button")
       var effects: [URL] = []
       delegate.openExternalURL = { effects.append($0); return true }
       delegate.openFailedLogs()
       check(effects == [environment.logRoot.appendingPathComponent("other.err.log")] && services.actions == ["start"], "B failure logs/continuation changed service A")
+      delegate.stop()
+      check(delegate.failedProfile == nil && delegate.homeView.cards[other.id]?.state == .stopped, "new operation retained B failure")
       check(NSApp.activationPolicy() == .prohibited && NSApp.windows.allSatisfy { !$0.isVisible }, "selection fixture remains headless")
     case "library-original-reader-appearance":
       let identity = NativeDocumentIdentity(documentID: "original-theme", serviceID: "fixture", revision: "rev", scope: .fixture)
