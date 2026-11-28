@@ -1,4 +1,38 @@
 /** Foreground capacity only. Server leases own tasks and accepted publication. */
+export const MAX_POLL_DIGESTS = 3500;
+
+export async function compressGzip(bytes) {
+  if (typeof globalThis.CompressionStream !== "function") return null;
+  try {
+    const stream = new globalThis.CompressionStream("gzip");
+    const reader = stream.readable.getReader();
+    const writer = stream.writable.getWriter();
+    const [chunks] = await Promise.all([
+      (async () => {
+        const chunks = [];
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) return chunks;
+          chunks.push(value);
+        }
+      })(),
+      (async () => {
+        await writer.write(bytes);
+        await writer.close();
+      })(),
+    ]);
+    const result = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));
+    let offset = 0;
+    for (const chunk of chunks) {
+      result.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return result;
+  } catch {
+    return null;
+  }
+}
+
 export class BrowserCompilerClient {
   constructor({ changed = () => {} } = {}) {
     this.state = "idle";
@@ -44,15 +78,35 @@ export class BrowserCompilerClient {
     this.update();
   }
 
-  async post(session, action, body = {}) {
+  async post(session, action, body = {}, { compress = false } = {}) {
     const started = performance.now();
-    const response = await fetch(new URL(`../api/compiler/${action}`, import.meta.url), {
+    const headers = { "Content-Type": "application/json" };
+    const json = JSON.stringify({ worker: session.token, ...body });
+    let payload = json;
+    if (compress && session.gzipSupported !== false) {
+      const compressed = await compressGzip(new TextEncoder().encode(json));
+      if (compressed !== null) {
+        payload = compressed;
+        headers["Content-Encoding"] = "gzip";
+      }
+    }
+    const url = new URL(`../api/compiler/${action}`, import.meta.url);
+    const options = {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ worker: session.token, ...body }),
+      headers,
+      body: payload,
       signal: AbortSignal.any([session.controller.signal, AbortSignal.timeout(15000)]),
       cache: "no-store",
-    });
+    };
+    let response = await fetch(url, options);
+    if (headers["Content-Encoding"] === "gzip" && [400, 415].includes(response.status)) {
+      session.gzipSupported = false;
+      response = await fetch(url, {
+        ...options,
+        headers: { "Content-Type": "application/json" },
+        body: json,
+      });
+    }
     session.roundTripMs = Math.min(300000, Math.round(performance.now() - started));
     if (!response.ok) {
       const detail = await response.json().catch(() => null);
@@ -115,7 +169,7 @@ export class BrowserCompilerClient {
   }
 
   async start() {
-    const session = { controller: new AbortController(), sequence: 0, pending: null };
+    const session = { controller: new AbortController(), sequence: 0, pending: null, knownDigests: [] };
     this.session = session;
     try {
       this.changed("loading");
@@ -144,10 +198,16 @@ export class BrowserCompilerClient {
         }
         const pending = session.pending;
         session.pending = null;
-        if (pending)
-          data.error
-            ? pending.reject(Object.assign(new Error(data.error), { termination: "compile-error" }))
-            : pending.resolve(data);
+        if (Array.isArray(data.knownDigests)) session.knownDigests = data.knownDigests;
+        if (pending) {
+          if (data.cacheMiss)
+            pending.reject(Object.assign(new Error(data.error || "Compiler input cache miss"), {
+              cacheMiss: true, knownDigests: data.knownDigests,
+            }));
+          else if (data.error)
+            pending.reject(Object.assign(new Error(data.error), { termination: "compile-error" }));
+          else pending.resolve(data);
+        }
       };
       session.worker.onerror = (error) => {
         session.pending?.reject(new Error(error.message));
@@ -194,7 +254,10 @@ export class BrowserCompilerClient {
       void this.heartbeat(session, registration.heartbeatSeconds);
       while (this.session === session) {
         this.changed("ready");
-        const { task } = await this.post(session, "poll");
+        const hadKnownDigests = session.knownDigests.length > 0;
+        const { task } = await this.post(session, "poll", {
+          knownDigests: session.knownDigests.slice(-MAX_POLL_DIGESTS),
+        });
         if (this.session !== session) return;
         if (!task) {
           await this.wait(session, 1000);
@@ -210,6 +273,24 @@ export class BrowserCompilerClient {
             task.timeoutMs,
           );
         } catch (error) {
+          if (error.cacheMiss && this.session === session) {
+            session.knownDigests = [];
+            await this.post(session, "result", {
+              job: task.job,
+              lease: task.lease,
+              result: {
+                identity: task.snapshot.identity,
+                returncode: 1,
+                stderr: error.message,
+                artifact: "",
+                dependencies: [],
+              },
+            }, { compress: true });
+            this.setProgress(session, { phase: "ready" });
+            if (!hadKnownDigests)
+              throw Object.assign(error, { termination: "compile-error" });
+            continue;
+          }
           if (this.session === session && error.termination) {
             this.fail(session, error);
             throw error;
@@ -235,11 +316,13 @@ export class BrowserCompilerClient {
         const chunks = [];
         for (let index = 0; index < result.artifact.length; index += 32768)
           chunks.push(String.fromCharCode(...result.artifact.subarray(index, index + 32768)));
+        delete result.knownDigests;
+        delete result.id;
         await this.post(session, "result", {
           job: task.job,
           lease: task.lease,
           result: { ...result, artifact: btoa(chunks.join("")) },
-        });
+        }, { compress: true });
         this.setProgress(session, { ...session.progress, phase: "ready" });
       }
     } catch (error) {
