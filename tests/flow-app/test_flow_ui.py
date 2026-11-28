@@ -69,6 +69,7 @@ class ReadingUI(unittest.TestCase):
     def test_project_add_discovery_failure_replaces_foreign_failure_before_mutation(self): self.scenario('library-add-discovery-replaces-foreign-failure')
     def test_settings_project_switch_discards_valid_and_invalid_unsaved_fields(self): self.scenario('library-settings-switch-discards-edits')
 
+    def test_library_visual_refinements(self): self.scenario('library-visual-refinements')
     def test_library_live_search_and_empty_states(self): self.scenario('library-search')
     def test_library_card_scoped_actions_and_keyboard(self): self.scenario('library-cards')
     def test_library_refresh_preserves_focus_and_scroll(self): self.scenario('library-refresh')

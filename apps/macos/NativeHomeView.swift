@@ -14,7 +14,11 @@ final class NativeHomeView: NSView, NSSearchFieldDelegate {
   private(set) var cards: [String: NativeDocumentCardView] = [:]
   private(set) var visibleIDs: [String] = []
   private var profiles: [Profile] = []
-  var preferencesOverride: NativeAppDesign.Preferences?
+  private let settingsButton: NSButton
+  private var observation: NativeDesignObservation?
+  private var headerLeading: NSLayoutConstraint!
+  private var headerTrailing: NSLayoutConstraint!
+  var preferencesOverride: NativeAppDesign.Preferences? { didSet { updateSettingsImage(); needsLayout = true } }
   var preferences: NativeAppDesign.Preferences { preferencesOverride ?? .current(appearance: effectiveAppearance) }
   var announce: (NSView, String) -> Void = { element, message in
     NSAccessibility.post(element: element, notification: .announcementRequested,
@@ -27,6 +31,7 @@ final class NativeHomeView: NSView, NSSearchFieldDelegate {
   override var isFlipped: Bool { true }
   init(brandMark: NativeBrandMarkView, add: NSButton, settings: NSButton, status: NSTextField,
        activity: NSProgressIndicator, logs: NSButton, emptyAdd: NSButton, clearSearch: NSButton) {
+    self.settingsButton = settings
     super.init(frame: NSRect(x: 0, y: 0, width: 760, height: 620))
     identifier = .init("home.library")
     header.identifier = .init("home.header")
@@ -35,11 +40,19 @@ final class NativeHomeView: NSView, NSSearchFieldDelegate {
     let identity = NSStackView(views: [brandMark, brand]); identity.spacing = 8; identity.alignment = .centerY
     brandMark.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([brandMark.widthAnchor.constraint(equalToConstant: 32), brandMark.heightAnchor.constraint(equalToConstant: 30)])
+    settings.title = ""; settings.imagePosition = .imageOnly; settings.toolTip = "설정"
+    settings.setAccessibilityLabel("설정"); settings.identifier = .init("home.settings")
+    settings.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([settings.widthAnchor.constraint(equalToConstant: 36), settings.heightAnchor.constraint(equalToConstant: 36)])
+    updateSettingsImage()
+    observation = NativeDesignObservation(view: self, onChange: { [weak self] in self?.updateSettingsImage() })
     let actions = NSStackView(views: [add, settings]); actions.spacing = 8
     [identity, actions].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; header.addSubview($0) }
+    headerLeading = identity.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 20)
+    headerTrailing = actions.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -20)
     NSLayoutConstraint.activate([
-      identity.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 20), identity.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-      actions.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -20), actions.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+      headerLeading, identity.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+      headerTrailing, actions.centerYAnchor.constraint(equalTo: header.centerYAnchor),
       identity.trailingAnchor.constraint(lessThanOrEqualTo: actions.leadingAnchor, constant: -12)])
     addSubview(header)
     heading.identifier = .init("home.sectionHeading"); heading.font = NativeAppDesign.Typography.font(.sectionHeading)
@@ -49,7 +62,7 @@ final class NativeHomeView: NSView, NSSearchFieldDelegate {
     searchField.sendsWholeSearchString = false
     searchField.setAccessibilityLabel("문서 제목으로 검색하기")
     documentList.identifier = .init("home.documentList")
-    refreshButton.identifier = .init("home.refreshStatus"); refreshButton.designRole = .ghost
+    refreshButton.identifier = .init("home.refreshStatus"); refreshButton.designRole = .accentGhost; refreshButton.alignment = .left
     refreshButton.attributedTitle = NSAttributedString(string: refreshButton.title, attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue])
     scrollView.identifier = .init("home.scrollView"); scrollView.hasVerticalScroller = true
     scrollView.drawsBackground = false; scrollView.autohidesScrollers = true
@@ -76,6 +89,8 @@ final class NativeHomeView: NSView, NSSearchFieldDelegate {
   func reconcile(_ profiles: [Profile], activeID: String?, states: [String: NativeDocumentCardView.State], busy: Bool) {
     self.profiles = profiles
     let matches = profiles.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+    let profileIDs = Set(profiles.map(\.id))
+    let matchedIDs = Set(matches.map(\.id))
     let duplicates = Dictionary(grouping: profiles, by: \.name)
     for profile in profiles {
       let card: NativeDocumentCardView
@@ -89,9 +104,9 @@ final class NativeHomeView: NSView, NSSearchFieldDelegate {
       }
       card.update(profile: profile, state: states[profile.id] ?? .stopped, active: profile.id == activeID,
                   disambiguate: (duplicates[profile.name]?.count ?? 0) > 1, enabled: !busy)
-      card.isHidden = !matches.contains { $0.id == profile.id }
+      card.isHidden = !matchedIDs.contains(profile.id)
     }
-    let removed = cards.keys.filter { id in !profiles.contains { $0.id == id } }
+    let removed = cards.keys.filter { id in !profileIDs.contains(id) }
     for id in removed { cards.removeValue(forKey: id)?.removeFromSuperview() }
     visibleIDs = matches.map(\.id)
     documentCount.stringValue = query.isEmpty ? "\(profiles.count)" : "\(matches.count) / \(profiles.count)"
@@ -138,13 +153,15 @@ final class NativeHomeView: NSView, NSSearchFieldDelegate {
     let width = scrollView.contentSize.width
     let padding: CGFloat = width < 600 ? 20 : 24
     let columnWidth = max(0, min(880, width - padding * 2)), x = (width - columnWidth) / 2
-    let compact = columnWidth < 570
-    heading.frame = NSRect(x: x, y: 24, width: 100, height: 30)
-    documentCount.frame = NSRect(x: x + 104, y: 31, width: 90, height: 20)
+    let compact = bounds.width <= 580
+    headerLeading.constant = x; headerTrailing.constant = -x
+    let headingWidth = ceil(heading.intrinsicContentSize.width)
+    heading.frame = NSRect(x: x, y: 24, width: headingWidth, height: 30)
+    documentCount.frame = NSRect(x: x + headingWidth + 8, y: 31, width: 90, height: 20)
     searchField.frame = NSRect(x: compact ? x : x + columnWidth - 320, y: compact ? 66 : 25,
-      width: compact ? min(320, columnWidth) : 320, height: 28)
+      width: compact ? columnWidth : 320, height: 28)
     var y: CGFloat = compact ? 114 : 82
-    if !banner.isHidden { banner.frame = NSRect(x: x, y: y, width: columnWidth, height: banner.preferredHeight); y += banner.frame.height + 20 }
+    if !banner.isHidden { banner.frame = NSRect(x: x, y: y, width: columnWidth, height: banner.preferredHeight(width: columnWidth)); y += banner.frame.height + 20 }
     var cardY: CGFloat = 0
     for id in visibleIDs {
       guard let card = cards[id] else { continue }
@@ -154,14 +171,15 @@ final class NativeHomeView: NSView, NSSearchFieldDelegate {
     }
     documentList.frame = NSRect(x: x, y: y, width: columnWidth, height: max(0, cardY - 12))
     y += documentList.frame.height + 24
-    refreshButton.frame = NSRect(x: x + max(0, (columnWidth - 180) / 2), y: y, width: 180, height: 32)
+    refreshButton.frame = NSRect(x: x, y: y, width: 180, height: 32)
     library.frame = NSRect(x: 0, y: 0, width: width, height: max(scrollView.contentSize.height, y + 56))
     scrollView.contentView.scroll(to: offset); scrollView.reflectScrolledClipView(scrollView.contentView)
     let p = NativeAppDesign.palette(.current(appearance: effectiveAppearance))
     documentCount.textColor = p.secondaryInk
     header.needsDisplay = true
   }
-  override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsLayout = true }
+  private func updateSettingsImage() { settingsButton.image = NativeBrandMark.orbitalDialImage(preferences: preferences) }
+  override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateSettingsImage(); needsLayout = true }
 }
 
 final class NativeHomeHeader: NSView {
@@ -186,24 +204,43 @@ final class NativeHomeBanner: NSView {
   private var activity: NSProgressIndicator!
   private var actions: [NSButton] = []
   var isError = false { didSet { needsDisplay = true } }
-  var preferredHeight: CGFloat { 92 }
+  private func statusHeight(width: CGFloat) -> CGFloat {
+    let textWidth = max(1, width - (activity.isHidden ? 32 : 56))
+    let font = status.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+    let rect = (status.stringValue as NSString).boundingRect(with: NSSize(width: textWidth, height: .greatestFiniteMagnitude),
+      options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
+    return max(ceil(font.ascender - font.descender + font.leading), ceil(rect.height))
+  }
+  func preferredHeight(width: CGFloat) -> CGFloat {
+    32 + statusHeight(width: width) + (actions.contains { !$0.isHidden } ? 40 : 0)
+  }
   override var isFlipped: Bool { true }
   func configure(status: NSTextField, activity: NSProgressIndicator, actions: [NSButton]) {
     self.status = status; self.activity = activity; self.actions = actions
-    status.maximumNumberOfLines = 3; status.usesSingleLineMode = false; status.lineBreakMode = .byWordWrapping
+    status.maximumNumberOfLines = 0; status.usesSingleLineMode = false; status.lineBreakMode = .byWordWrapping
     activity.style = .spinning; activity.controlSize = .small
     ([status, activity] + actions).forEach { addSubview($0) }
     isHidden = true
   }
   override func layout() {
     super.layout()
-    activity.frame = NSRect(x: 12, y: 16, width: 16, height: 16)
-    status.frame = NSRect(x: activity.isHidden ? 12 : 36, y: 12, width: max(0, bounds.width - 48), height: 44)
-    var x: CGFloat = 12
-    for action in actions where !action.isHidden { action.frame = NSRect(x: x, y: 56, width: max(110, action.intrinsicContentSize.width), height: 32); x += action.frame.width + 8 }
+    activity.frame = NSRect(x: 16, y: 16, width: 16, height: 16)
+    let textX: CGFloat = activity.isHidden ? 16 : 40
+    status.frame = NSRect(x: textX, y: 16, width: max(0, bounds.width - textX - 16), height: statusHeight(width: bounds.width))
+    var x: CGFloat = 16
+    for action in actions where !action.isHidden { action.frame = NSRect(x: x, y: status.frame.maxY + 8, width: max(110, action.intrinsicContentSize.width), height: 32); x += action.frame.width + 8 }
   }
   override func draw(_ dirtyRect: NSRect) {
-    if isError { NativeAppDesign.palette(.current(appearance: effectiveAppearance)).error.setFill(); NSRect(x: 0, y: 0, width: 3, height: bounds.height).fill() }
+    let p = NativeAppDesign.palette(.current(appearance: effectiveAppearance))
+    let lineWidth = 1 / (window?.backingScaleFactor ?? 2)
+    let path = NSBezierPath(roundedRect: bounds.insetBy(dx: lineWidth / 2, dy: lineWidth / 2), xRadius: 12, yRadius: 12)
+    p.panel.setFill(); path.fill()
+    p.rule.setStroke(); path.lineWidth = lineWidth; path.stroke()
+    if isError {
+      NSGraphicsContext.saveGraphicsState(); path.addClip()
+      p.error.setFill(); NSRect(x: 0, y: 0, width: 3, height: bounds.height).fill()
+      NSGraphicsContext.restoreGraphicsState()
+    }
   }
 }
 
@@ -273,7 +310,7 @@ final class NativeDocumentCardView: NSView, NSMenuDelegate {
   func preferredHeight(width: CGFloat) -> CGFloat {
     let textWidth = max(40, width - 96)
     let size = titleLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: textWidth, height: 70)) ?? .zero
-    return max(100, min(64, size.height) + (detailLabel.isHidden ? 60 : 82))
+    return max(22, min(64, ceil(size.height))) + (detailLabel.isHidden ? 60 : 82)
   }
   override func layout() {
     super.layout()

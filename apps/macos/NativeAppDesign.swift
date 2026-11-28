@@ -92,7 +92,7 @@ enum NativeAppDesign {
             glassTintCapsule: panel.withAlphaComponent(solid ? 1 : (dark ? 0.90 : 0.88)))
     }
     static func sage(_ preferences: Preferences) -> NSColor { palette(preferences).sage }
-    enum ButtonRole { case standard, primary, ghost }
+    enum ButtonRole { case standard, primary, ghost, accentGhost }
     struct ButtonPaint {
         let fill, ink, edge: NSColor
         let lineWidth: CGFloat
@@ -101,9 +101,9 @@ enum NativeAppDesign {
                             enabled: Bool, hovered: Bool, pressed: Bool) -> ButtonPaint {
         let p = palette(preferences)
         let dark = preferences.theme == .dark
-        if role == .ghost {
+        if role == .ghost || role == .accentGhost {
             return ButtonPaint(fill: enabled && pressed ? p.pressed : (enabled && hovered ? p.hover : .clear),
-                               ink: enabled ? (hovered ? p.accent : p.ink) : p.disabledInk,
+                               ink: enabled ? (role == .accentGhost || hovered ? p.accent : p.ink) : p.disabledInk,
                                edge: preferences.increasedContrast ? p.boundary : .clear,
                                lineWidth: 1)
         }

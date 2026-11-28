@@ -170,7 +170,7 @@ private func verifyMinimalHome(_ app: FlowApp, profile: Profile) {
   check(home.header.frame.height == 56 && home.header.frame.minY >= root.bounds.height - app.window.contentLayoutRect.height, "traffic-light-safe header")
   check(app.brandMark.frame.size == NSSize(width: 32, height: 30), "brand size")
   let headerButtons = allDescendants(of: home.header).compactMap { $0 as? NativeDesignButton }
-  check(headerButtons.map(\.title) == ["프로젝트 추가", "설정"], "header actions only")
+  check(headerButtons.map(\.title) == ["프로젝트 추가", ""], "header actions only")
   check(headerButtons.allSatisfy { $0.designRole == .standard }, "standard header roles")
   check(!allDescendants(of: home.header).contains { $0.identifier?.rawValue.contains("appearance") == true }, "header theme toggle")
   check(home.heading.stringValue == "내 문서" && home.heading.font?.pointSize == 22, "section typography")
@@ -1212,6 +1212,50 @@ struct FlowAppTests {
       logs.performClick(nil)
       check(effects == [environment.logRoot.appendingPathComponent("test.err.log")] && delegate.active?.id == other.id, "H4 banner logs did not open A")
       delegate.closeSettings()
+    case "library-visual-refinements":
+      let home = delegate.homeView!
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      delegate.window.contentView!.layoutSubtreeIfNeeded()
+      let settings = allDescendants(of: home.header).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "home.settings" }!
+      check(settings.frame.size == NSSize(width: 36, height: 36) && settings.title.isEmpty && settings.imagePosition == .imageOnly, "settings icon geometry")
+      check(settings.accessibilityLabel() == "설정" && settings.toolTip == "설정" && settings.image?.size == NSSize(width: 20, height: 20), "settings icon accessibility")
+      check(abs(home.documentCount.frame.minX - home.heading.frame.maxX - 8) < 0.1, "heading count gap")
+      let card = home.cards[profile.id]!
+      let shortHeight = card.preferredHeight(width: 300)
+      var longProfile = profile; longProfile.name = String(repeating: "긴 문서 이름 ", count: 12)
+      card.update(profile: longProfile, state: .stopped, active: false, disambiguate: false, enabled: true)
+      check(shortHeight < 94 && card.preferredHeight(width: 300) > shortHeight, "card measured height")
+      card.update(profile: profile, state: .stopped, active: false, disambiguate: true, enabled: true)
+      check(card.preferredHeight(width: 300) > shortHeight, "duplicate subtitle height")
+      home.frame.size.width = 520; home.layout()
+      check(abs(home.searchField.frame.width - home.documentList.frame.width) < 0.1, "compact search width")
+      check(home.refreshButton.frame.minX == home.documentList.frame.minX && home.refreshButton.designRole == .accentGhost, "refresh alignment")
+      home.searchField.stringValue = "no matching document"
+      home.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+      home.layout(); home.banner.layoutSubtreeIfNeeded()
+      let banner = home.banner
+      check(!banner.isHidden && banner.frame.height == banner.preferredHeight(width: banner.frame.width), "banner measured height")
+      let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(banner.bounds.width), pixelsHigh: Int(banner.bounds.height),
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+      NSGraphicsContext.saveGraphicsState()
+      NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+      banner.draw(banner.bounds)
+      NSGraphicsContext.restoreGraphicsState()
+      let fill = bitmap.colorAt(x: Int(banner.bounds.width / 2), y: 5)!.usingColorSpace(.deviceRGB)!
+      let expectedFill = NativeAppDesign.palette(.current(appearance: banner.effectiveAppearance)).panel.usingColorSpace(.deviceRGB)!
+      check(abs(fill.redComponent - expectedFill.redComponent) < 0.02 && abs(fill.greenComponent - expectedFill.greenComponent) < 0.02, "banner surface fill")
+      check(bitmap.colorAt(x: 0, y: 0)!.alphaComponent < 0.1, "banner rounded corners")
+      let shortBannerHeight = banner.preferredHeight(width: banner.frame.width)
+      delegate.status.stringValue = String(repeating: "긴 상태 메시지 ", count: 30)
+      check(banner.preferredHeight(width: banner.frame.width) > shortBannerHeight, "banner expands for text")
+      let light = NativeAppDesign.Preferences(theme: .light), dark = NativeAppDesign.Preferences(theme: .dark)
+      home.preferencesOverride = light
+      let lightImage = settings.image!.tiffRepresentation!
+      home.preferencesOverride = dark
+      check(settings.image!.tiffRepresentation! != lightImage, "orbital image retints")
+      home.preferencesOverride = NativeAppDesign.Preferences(theme: .dark, increasedContrast: true)
+      check(settings.image!.tiffRepresentation! != NativeBrandMark.orbitalDialImage(preferences: dark).tiffRepresentation!, "orbital high contrast retints")
+      check(!delegate.window.isVisible, "offscreen visual review")
     case "library-search":
       let home = delegate.homeView!
       waitUntil("initial inventory") { !delegate.refreshingStatus }
