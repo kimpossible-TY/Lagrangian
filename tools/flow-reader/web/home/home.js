@@ -64,7 +64,9 @@ function resetCrossProjectReturn() {
   try {
     sessionStorage.removeItem("lagrangian:cross-project-return:v1");
     sessionStorage.removeItem("lagrangian:cross-project-pending:v1");
-  } catch { /* Storage can be unavailable in private/embedded contexts. */ }
+  } catch {
+    /* Storage can be unavailable in private/embedded contexts. */
+  }
 }
 
 // Leave already ordered nodes in place: removing/reinserting a focused link

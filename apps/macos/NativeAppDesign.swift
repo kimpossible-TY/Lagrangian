@@ -31,18 +31,21 @@ enum NativeAppDesign {
         static let section: CGFloat = 20, page: CGFloat = 28
     }
     enum Shape {
+        static let cardRadius: CGFloat = 14
         static let controlRadius: CGFloat = 6, panelRadius: CGFloat = 10
         static let floatingRadius: CGFloat = 16, minimumControlHeight: CGFloat = 32
         static let stroke: CGFloat = 1, strongStroke: CGFloat = 2, focusStroke: CGFloat = 3
     }
     enum Typography {
-        enum Role: CaseIterable { case brandTitle, heading, control, caption }
+        enum Role: CaseIterable { case brandTitle, heading, control, caption, headerBrand, sectionHeading, cardTitle }
         static func font(_ role: Role, scale: CGFloat = 1) -> NSFont {
             let scale = scale.isFinite ? max(1, scale) : 1
             switch role {
             case .brandTitle:
                 let base = NSFont.systemFont(ofSize: 23 * scale, weight: .light)
                 return base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: base.pointSize) } ?? base
+            case .headerBrand, .cardTitle: return .systemFont(ofSize: 17 * scale, weight: .semibold)
+            case .sectionHeading: return .systemFont(ofSize: 22 * scale, weight: .semibold)
             case .heading: return .systemFont(ofSize: 17 * scale, weight: .semibold)
             case .control: return .systemFont(ofSize: 13 * scale, weight: .medium)
             case .caption: return .systemFont(ofSize: 12 * scale)
@@ -89,7 +92,7 @@ enum NativeAppDesign {
             glassTintCapsule: panel.withAlphaComponent(solid ? 1 : (dark ? 0.90 : 0.88)))
     }
     static func sage(_ preferences: Preferences) -> NSColor { palette(preferences).sage }
-    enum ButtonRole { case standard, primary, ghost }
+    enum ButtonRole { case standard, primary, ghost, accentGhost }
     struct ButtonPaint {
         let fill, ink, edge: NSColor
         let lineWidth: CGFloat
@@ -98,9 +101,9 @@ enum NativeAppDesign {
                             enabled: Bool, hovered: Bool, pressed: Bool) -> ButtonPaint {
         let p = palette(preferences)
         let dark = preferences.theme == .dark
-        if role == .ghost {
+        if role == .ghost || role == .accentGhost {
             return ButtonPaint(fill: enabled && pressed ? p.pressed : (enabled && hovered ? p.hover : .clear),
-                               ink: enabled ? (hovered ? p.accent : p.ink) : p.disabledInk,
+                               ink: enabled ? (role == .accentGhost || hovered ? p.accent : p.ink) : p.disabledInk,
                                edge: preferences.increasedContrast ? p.boundary : .clear,
                                lineWidth: 1)
         }

@@ -447,7 +447,7 @@ struct NativeReaderOfflineProvider: NativeReaderDocumentProviding {
     hostWindow.installOriginal(originalPageView)
     observeScrollViewReplacements()
     hostWindow.prepareForOpen()
-    try? hostWindow.resolveAutomaticAppearance()
+    try? hostWindow.resolveSelectedAppearance()
     hostWindow.changeMode = { [weak self] in
       do { try self?.setMode($0) } catch { self?.report(error) }
     }
@@ -712,7 +712,7 @@ struct NativeReaderOfflineProvider: NativeReaderDocumentProviding {
     hostWindow.requestMode(mode)
     guard !session.hasSelection else { throw NativeOriginalPageError.heldSelection }
     guard self.mode != mode else { return }
-    if mode == .nativeReflow { try hostWindow.resolveAutomaticAppearance() }
+    if mode == .nativeReflow { try hostWindow.resolveSelectedAppearance() }
     reflowTask?.cancel(); reflowTask = nil
     textView.cancelLazyPreparation()
     self.mode = mode; session.refresh()
@@ -2538,6 +2538,10 @@ private final class NativeDesignSearchFieldCell: NSSearchFieldCell {
     findExpandedAtNarrowWidth = false
     currentMode = mode
     syncWindowAppearance()
+    if mode == .nativeReflow {
+      do { try resolveSelectedAppearance(); refreshLocalControls() }
+      catch { setNotice("화면 표시 설정을 적용할 수 없습니다.") }
+    }
     retainedFailure = false
     if requestedMode == mode { requestedMode = nil; requestWasHeld = false }
     for (index, button) in modeButtons.enumerated() { button.state = (index == 0 ? mode == .nativeReflow : mode == .originalPages) ? .on : .off }
@@ -3425,19 +3429,15 @@ private final class NativeDesignSearchFieldCell: NSSearchFieldCell {
     updateNavigation()
   }
   private func syncWindowAppearance() {
-    if currentMode == .originalPages && !allowsModeSwitch {
-      if window?.appearance != nil { window?.appearance = nil }
-    } else {
-      switch selectedThemeIndex {
-      case 1:
-        if window?.appearance?.name != .darkAqua { window?.appearance = NSAppearance(named: .darkAqua) }
-      case 2:
-        // Automatic mode already clears window?.appearance in applyTheme(index: 2);
-        // preserve any explicit window.appearance while Automatic is active.
-        break
-      default:
-        if window?.appearance?.name != .aqua { window?.appearance = NSAppearance(named: .aqua) }
-      }
+    switch selectedThemeIndex {
+    case 1:
+      if window?.appearance?.name != .darkAqua { window?.appearance = NSAppearance(named: .darkAqua) }
+    case 2:
+      // App/Reader theme actions clear the override; passive status updates
+      // preserve any explicit window appearance while Automatic is active.
+      break
+    default:
+      if window?.appearance?.name != .aqua { window?.appearance = NSAppearance(named: .aqua) }
     }
     refreshChromeForAppearance()
   }
@@ -3465,11 +3465,31 @@ private final class NativeDesignSearchFieldCell: NSSearchFieldCell {
   /// Called before a new Reflow preparation too: Original PDF deliberately
   /// ignores color events, so its retained text key is not the current theme.
   func resolveAutomaticAppearance() throws {
-    guard selectedThemeIndex == 2, let window else { return }
+    guard selectedThemeIndex == 2 else { return }
+    try resolveSelectedAppearance()
+  }
+  /// Resolve the retained choice before preparing Reflow, even when Original
+  /// Pages is still visible. PDF page colors remain owned by the PDF renderer.
+  func resolveSelectedAppearance() throws {
+    guard let window else { return }
     var value = reader.textAppearance
-    value.theme = window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light
+    switch selectedThemeIndex {
+    case 1: value.theme = .dark
+    case 2: value.theme = window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light
+    default: value.theme = .light
+    }
     guard value != reader.textAppearance else { return }
     try reader.setAppearance(value)
+  }
+  /// App Settings controls chrome in every mode. Original PDF rendering is
+  /// unchanged; its retained text choice takes effect on returning to Reflow.
+  func applyAppAppearanceMode(_ mode: String) {
+    let index = mode == "dark" ? 1 : (mode == "light" ? 0 : 2)
+    if currentMode == .nativeReflow { applyTheme(index: index); return }
+    selectedThemeIndex = index
+    if index == 2 { window?.appearance = nil }
+    syncWindowAppearance()
+    refreshLocalControls()
   }
   @objc func selectLightTheme() { applyTheme(index: 0) }
   @objc func selectDarkTheme() { applyTheme(index: 1) }
