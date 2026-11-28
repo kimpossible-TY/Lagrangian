@@ -13,7 +13,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   let noActivate: Bool
   let showNativeWindow: Bool
   let nativeRuntime: NativeReaderRuntime?
-  let copyText: (String) -> Bool
+  var copyText: (String) -> Bool
   static func extractDevIsolatedServicePreview(from arguments: [String]) -> (enabled: Bool, remaining: [String]) {
     let enabled = arguments.contains("--dev-isolated-service-preview")
     let remaining = arguments.filter { $0 != "--dev-isolated-service-preview" }
@@ -126,6 +126,8 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         offlineStorage: NativeReaderOfflineStorage(owner: NativeReaderRecoveryStore(root: environment.nativeRecoveryRoot(for: profile))))
     }
     configureNativeWindowController(controller, for: profile)
+    let mode = appearanceDefaults.string(forKey: "LagrangianAppearanceMode")
+    controller.hostWindow.window?.appearance = mode == "dark" ? NSAppearance(named: .darkAqua) : (mode == "light" ? NSAppearance(named: .aqua) : nil)
     return controller
   }
 
@@ -306,7 +308,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
   init(environment: AppEnvironment, projectService: ProjectService? = nil,
        isolated: Bool = false, devIsolatedServicePreview: Bool = false, fixture: URL? = nil,
-       noActivate: Bool = false, startupTimeline: NativeStartupTimeline? = nil, nativeRuntime: NativeReaderRuntime? = nil, nativeManager: URL? = nil, showNativeWindow: Bool = true) {
+       noActivate: Bool = false, startupTimeline: NativeStartupTimeline? = nil, nativeRuntime: NativeReaderRuntime? = nil, nativeManager: URL? = nil, showNativeWindow: Bool = true, appearanceDefaults: UserDefaults? = nil) {
     self.startupTimeline = startupTimeline
     self.noActivate = noActivate
     self.showNativeWindow = showNativeWindow
@@ -316,6 +318,9 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     let previewService = isolated && fixture == nil && devIsolatedServicePreview
     self.devIsolatedServicePreview = previewService
     self.environment = environment
+    let defaultsID = SHA256.hash(data: Data(environment.userHome.path.utf8)).map { String(format: "%02x", $0) }.joined()
+    self.appearanceDefaults = appearanceDefaults ?? (isolated
+      ? UserDefaults(suiteName: "Lagrangian.isolated." + defaultsID)! : .standard)
     let privateBoard = isolated ? NSPasteboard(name: Self.isolatedCopyBoard(home: environment.userHome)) : nil
     copyText = { text in
       let board = privateBoard ?? NSPasteboard.general
@@ -344,6 +349,19 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
       }, network: .urlSession())
     }
   }
+  let appearanceDefaults: UserDefaults
+  let appearanceMode = NSPopUpButton()
+  private let serviceDetails = NSStackView()
+  private let serviceSummary = NSTextField(labelWithString: "")
+  private let loginCheckbox = NSButton(checkboxWithTitle: "로그인 시 자동 실행", target: nil, action: nil)
+  private(set) var homeView: NativeHomeView!
+  private var cardStates: [String: NativeDocumentCardView.State] = [:]
+  private var runningProfileIDs = Set<String>()
+  private(set) var failedProfile: Profile?
+  private(set) var refreshingStatus = false
+  private(set) var lastStatusCheck: Date?
+  private var copyNotice = false
+  private let inventoryWorker = DispatchQueue(label: "lagrangian.home.inventory", qos: .utility)
   var settingsWindow: NSWindow?
   private(set) var isSettingsPresented = false
   private var settingsSaved = false
@@ -404,6 +422,9 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   /// resolve a manager. Keep the current live document/service independent.
   @MainActor @objc func openOffline() {
     guard let profile = active else { return }
+    openOfflineLibrary(for: profile)
+  }
+  @MainActor private func openOfflineLibrary(for profile: Profile) {
     offlineWindow?.dispose()
     let window = NativeReaderWindowController(provider: NativeReaderOfflineProvider(), target: { _ in throw NativeReaderOperationFailure.unavailable },
       runtime: nativeRuntime, show: showNativeWindow, avoidActivation: noActivate, fixtureMode: fixtureMode,
@@ -412,6 +433,9 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     window.copyText = copyText
     offlineWindow = window
     window.openOfflineLibrary(profile)
+    // Opening initializes the Reader's chrome. Apply the app preference after
+    // that reset, before its queued saved-document listing can run.
+    applyAppearanceMode()
   }
   private func syncFieldsFromActive() {
     if let p = active {
@@ -434,7 +458,11 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     clearSettingsStatus()
   }
   @objc func showSettings() {
-    guard active != nil, !isSettingsPresented, window?.attachedSheet == nil else { return }
+    guard !isSettingsPresented, window?.attachedSheet == nil else { return }
+    if let sheet = settingsWindow, let window {
+      sheet.setContentSize(NSSize(width: min(580, window.contentView!.bounds.width - 16),
+        height: min(580, window.contentView!.bounds.height - 32)))
+    }
     showWindow()
     settingsSaved = false
     discardUnsavedSettingsEdits()
@@ -475,9 +503,6 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   let brandMark = NativeBrandMarkView()
   let serviceToggleButton = NativeDesignButton(title: "", target: nil, action: nil)
   let overflowButton = NativeDesignButton(title: "", target: nil, action: nil)
-  private let feedbackStack = NSStackView()
-  private let feedbackIcon = NSImageView()
-  private var feedbackHeight: NSLayoutConstraint?
   private var copyConfirmation: DispatchWorkItem?
   private let settingsProjectLabel = NSTextField(labelWithString: "")
   private let settingsEntryLabel = NSTextField(labelWithString: "")
@@ -567,11 +592,11 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     ] {
       let item = NSMenuItem(
         title: title,
-        action: #selector(NSResponder.performTextFinderAction(_:)),
+        action: key == "f" ? #selector(focusHomeSearch) : #selector(NSResponder.performTextFinderAction(_:)),
         keyEquivalent: key)
       item.keyEquivalentModifierMask = modifiers
       item.tag = action.rawValue
-      item.target = nil
+      item.target = key == "f" ? self : nil
       findMenu.addItem(item)
     }
     findItem.submenu = findMenu
@@ -614,115 +639,46 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
   func buildWindow() {
     window = NativeReaderEditingWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 452, height: 228),
-      styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
+      contentRect: NSRect(x: 0, y: 0, width: 760, height: 620),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
     NativeChrome.install(on: window)
     window.title = LagrangianIdentity.appName
-    window.titleVisibility = .hidden
-    window.titlebarAppearsTransparent = true
-    // contentRect includes a title-bar conversion; Home's compact size is the
-    // outer window frame, including before the first session snapshot arrives.
-    window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 452, height: 228)), display: false)
+    window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true; window.titlebarSeparatorStyle = .none
+    window.minSize = NSSize(width: 520, height: 440)
+    window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 760, height: 620)), display: false)
     (window as? NativeReaderEditingWindow)?.fixtureMode = fixtureMode
-    window.isReleasedWhenClosed = false
-    window.center()
-
-    let content = window.contentView!
-    let header = NSView()
-    header.translatesAutoresizingMaskIntoConstraints = false
-    content.addSubview(header)
-    brandMark.identifier = NSUserInterfaceItemIdentifier("home.brandMark")
-    brandMark.translatesAutoresizingMaskIntoConstraints = false
-    header.addSubview(brandMark)
-    let add = iconButton(symbol: "plus", label: "프로젝트 추가", identifier: "home.addProject", selector: #selector(addProject), size: 28)
-    let gear = iconButton(symbol: "gearshape", label: "프로젝트 설정 (⌘,)", identifier: "home.openSettings", selector: #selector(showSettings), size: 28)
-    let actions = NSStackView(views: [add, gear])
-    actions.spacing = 4; actions.translatesAutoresizingMaskIntoConstraints = false
-    header.addSubview(actions)
-
-    let card = NativeDesignSurface()
-    card.identifier = NSUserInterfaceItemIdentifier("home.noteCard")
-    card.translatesAutoresizingMaskIntoConstraints = false
-    content.addSubview(card)
-    picker.target = self; picker.action = #selector(selectProfile)
-    picker.identifier = NSUserInterfaceItemIdentifier("home.projectPicker")
-    picker.setAccessibilityLabel("프로젝트 선택")
-    (picker.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingTail
-    picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    let read = button("읽기", #selector(openPreview)) as! NativeDesignButton
-    read.identifier = NSUserInterfaceItemIdentifier("home.read")
-    read.setSymbol("book", label: "읽기")
-    read.imagePosition = .imageLeading
-    read.keyEquivalent = "\r"
-    read.widthAnchor.constraint(equalToConstant: 104).isActive = true
-    let firstRow = NSStackView(views: [picker, read])
-    firstRow.alignment = .centerY; firstRow.spacing = 12
-    firstRow.translatesAutoresizingMaskIntoConstraints = false
-    card.addSubview(firstRow)
-
-    let divider = NSBox()
-    divider.boxType = .separator
-    divider.identifier = NSUserInterfaceItemIdentifier("home.divider")
-    divider.translatesAutoresizingMaskIntoConstraints = false
-    card.addSubview(divider)
+    window.isReleasedWhenClosed = false; window.center()
+    brandMark.identifier = .init("home.brandMark")
+    let add = button("프로젝트 추가", #selector(addProject)) as! NativeDesignButton
+    add.identifier = .init("home.addProject"); add.setSymbol("plus", label: "프로젝트 추가"); add.imagePosition = .imageLeading
+    let settingsButton = button("설정", #selector(showSettings)); settingsButton.identifier = .init("home.settings")
+    status.identifier = .init("home.status"); status.font = NativeAppDesign.Typography.font(.caption)
+    let logs = button("로그 보기", #selector(openFailedLogs)); logs.identifier = .init("home.errorLogs"); logs.toolTip = "로그 보기"
+    // Retain the public selector map for existing menu/reader clients.
+    controls[#selector(openLogs)] = logs
+    let emptyAdd = NativeDesignButton(title: "프로젝트 추가…", target: self, action: #selector(addProject))
+    emptyAdd.identifier = .init("home.emptyAdd"); emptyAdd.designRole = .primary
+    let clearSearch = NativeDesignButton(title: "검색 지우기", target: self, action: #selector(clearHomeSearch))
+    clearSearch.identifier = .init("home.clearSearch")
+    homeView = NativeHomeView(brandMark: brandMark, add: add, settings: settingsButton, status: status,
+      activity: activity, logs: logs, emptyAdd: emptyAdd, clearSearch: clearSearch)
+    window.contentView = homeView
+    homeView.onSearch = { [weak self] in self?.updateLibrary() }
+    homeView.onOpen = { [weak self] profile in self?.performCardAction(.native, profile: profile) }
+    homeView.menuForProfile = { [weak self] profile in self?.cardMenu(for: profile) ?? NSMenu() }
+    homeView.refreshButton.target = self; homeView.refreshButton.action = #selector(refreshHomeStatus)
+    add.nextKeyView = settingsButton; settingsButton.nextKeyView = homeView.searchField
+    homeView.refreshButton.nextKeyView = add
+    window.initialFirstResponder = add
+    // Existing public command controls remain available without adding a second Home dock.
+    for (title, action) in [("읽기", #selector(openPreview)), ("웹 뷰어에서 열기", #selector(openExternalPreview)),
+      ("미리보기 주소 복사", #selector(copyPreviewAddress)), ("오프라인 문서 열기", #selector(openOffline))] {
+      _ = button(title, action)
+    }
     configureIcon(serviceToggleButton, symbol: "play.fill", label: "미리보기 시작", identifier: "home.serviceToggle", selector: #selector(start))
-    let external = iconButton(symbol: "globe", label: "웹 브라우저에서 열기", identifier: "home.external", selector: #selector(openExternalPreview))
-    let copy = iconButton(symbol: "link", label: "미리보기 주소 복사", identifier: "home.copyAddress", selector: #selector(copyPreviewAddress))
-    let offline = iconButton(symbol: "doc.text", label: "오프라인 문서 열기", identifier: "home.offline", selector: #selector(openOffline))
-    let dock = NSStackView(views: [serviceToggleButton, external, copy, offline])
-    dock.spacing = 8; dock.translatesAutoresizingMaskIntoConstraints = false
-    dock.identifier = NSUserInterfaceItemIdentifier("home.iconDock")
-    card.addSubview(dock)
     configureIcon(overflowButton, symbol: "ellipsis", label: "더 보기", identifier: "home.overflow", selector: #selector(showOverflowMenu(_:)))
-    card.addSubview(overflowButton)
-
-    activity.style = .spinning; activity.controlSize = .small
-    activity.translatesAutoresizingMaskIntoConstraints = false
-    activity.widthAnchor.constraint(equalToConstant: 16).isActive = true
-    activity.heightAnchor.constraint(equalToConstant: 16).isActive = true
-    feedbackIcon.image = NSImage(systemSymbolName: "exclamationmark.circle.fill", accessibilityDescription: "오류")
-    feedbackIcon.translatesAutoresizingMaskIntoConstraints = false
-    feedbackIcon.widthAnchor.constraint(equalToConstant: 16).isActive = true
-    feedbackIcon.heightAnchor.constraint(equalToConstant: 16).isActive = true
-    status.identifier = NSUserInterfaceItemIdentifier("home.status")
-    status.font = NativeAppDesign.Typography.font(.caption)
-    status.maximumNumberOfLines = 1; status.usesSingleLineMode = true
-    status.lineBreakMode = .byTruncatingTail
-    status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    let logs = iconButton(symbol: "doc.plaintext", label: "로그 보기", identifier: "home.errorLogs", selector: #selector(openLogs))
-    [activity, feedbackIcon, status, logs].forEach { feedbackStack.addArrangedSubview($0) }
-    feedbackStack.orientation = .horizontal; feedbackStack.alignment = .centerY; feedbackStack.spacing = 8
-    feedbackStack.identifier = NSUserInterfaceItemIdentifier("home.banner")
-    feedbackStack.isHidden = true
-    feedbackStack.translatesAutoresizingMaskIntoConstraints = false
-    content.addSubview(feedbackStack)
-    let bannerHeight = feedbackStack.heightAnchor.constraint(equalToConstant: 0)
-    feedbackHeight = bannerHeight
-    NSLayoutConstraint.activate([
-      header.topAnchor.constraint(equalTo: content.topAnchor, constant: 42),
-      header.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
-      header.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
-      header.heightAnchor.constraint(equalToConstant: 44),
-      brandMark.centerXAnchor.constraint(equalTo: header.centerXAnchor),
-      brandMark.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-      brandMark.widthAnchor.constraint(equalToConstant: 44), brandMark.heightAnchor.constraint(equalToConstant: 41),
-      actions.trailingAnchor.constraint(equalTo: header.trailingAnchor), actions.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-      card.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 16),
-      card.leadingAnchor.constraint(equalTo: header.leadingAnchor), card.trailingAnchor.constraint(equalTo: header.trailingAnchor),
-      card.heightAnchor.constraint(equalToConstant: 108),
-      firstRow.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
-      firstRow.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
-      firstRow.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16), firstRow.heightAnchor.constraint(equalToConstant: 36),
-      divider.topAnchor.constraint(equalTo: firstRow.bottomAnchor, constant: 7),
-      divider.leadingAnchor.constraint(equalTo: firstRow.leadingAnchor), divider.trailingAnchor.constraint(equalTo: firstRow.trailingAnchor),
-      divider.heightAnchor.constraint(equalToConstant: 1),
-      dock.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 8), dock.leadingAnchor.constraint(equalTo: firstRow.leadingAnchor),
-      overflowButton.trailingAnchor.constraint(equalTo: firstRow.trailingAnchor), overflowButton.centerYAnchor.constraint(equalTo: dock.centerYAnchor),
-      feedbackStack.topAnchor.constraint(equalTo: card.bottomAnchor, constant: 12),
-      feedbackStack.leadingAnchor.constraint(equalTo: card.leadingAnchor), feedbackStack.trailingAnchor.constraint(equalTo: card.trailingAnchor), bannerHeight,
-    ])
     buildSettingsWindow()
-    NativeChrome.apply(to: content)
+    NativeChrome.apply(to: homeView)
     appearanceObservation?.invalidate()
     appearanceObservation = window.observe(\.effectiveAppearance, options: []) { [weak self] _, _ in
       if Thread.isMainThread { self?.refreshAppearanceColors() }
@@ -731,146 +687,273 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     if accessibilityObservation == nil {
       accessibilityObservation = NSWorkspace.shared.notificationCenter.addObserver(
         forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
-      ) { [weak self] _ in self?.refreshAppearanceColors() }
+      ) { [weak self] _ in self?.refreshAppearanceColors(); self?.updateLibrary() }
     }
-    refreshAppearanceColors()
-    updateControls()
+    applyAppearanceMode()
+    refreshAppearanceColors(); updateControls()
   }
   private func buildSettingsWindow() {
-    let sheet = NativeReaderEditingWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 580, height: 480),
+    let sheet = NativeReaderEditingWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 520),
       styleMask: [.titled, .closable], backing: .buffered, defer: false)
-    sheet.minSize = NSSize(width: 500, height: 440)
-    NativeChrome.install(on: sheet)
-    sheet.title = "프로젝트 설정"
-    sheet.identifier = NSUserInterfaceItemIdentifier("settings.window")
-    sheet.fixtureMode = fixtureMode
-    sheet.isReleasedWhenClosed = false
+    NativeChrome.install(on: sheet); sheet.title = "설정"; sheet.titleVisibility = .hidden
+    sheet.identifier = .init("settings.window"); sheet.fixtureMode = fixtureMode; sheet.isReleasedWhenClosed = false
     settingsWindow = sheet
-
-    let container = NSStackView()
-    container.orientation = .vertical
-    container.alignment = .leading
-    container.spacing = 14
-    container.edgeInsets = NSEdgeInsets(top: 22, left: 24, bottom: 20, right: 24)
-    container.translatesAutoresizingMaskIntoConstraints = false
-    sheet.contentView!.addSubview(container)
-    NSLayoutConstraint.activate([
-      container.leadingAnchor.constraint(equalTo: sheet.contentView!.leadingAnchor),
-      container.trailingAnchor.constraint(equalTo: sheet.contentView!.trailingAnchor),
-      container.topAnchor.constraint(equalTo: sheet.contentView!.topAnchor),
-      container.bottomAnchor.constraint(lessThanOrEqualTo: sheet.contentView!.bottomAnchor),
-    ])
-
-    let heading = NSTextField(labelWithString: "프로젝트 설정")
-    heading.font = NativeAppDesign.Typography.font(.heading)
-    settingsProjectLabel.font = NativeAppDesign.Typography.font(.caption)
-    settingsProjectLabel.lineBreakMode = .byTruncatingMiddle
-    settingsProjectLabel.maximumNumberOfLines = 1
-    settingsProjectLabel.usesSingleLineMode = true
-    settingsProjectLabel.cell?.truncatesLastVisibleLine = true
-    settingsProjectLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    settingsEntryLabel.font = NativeAppDesign.Typography.font(.caption)
-    settingsEntryLabel.lineBreakMode = .byTruncatingHead
-    settingsEntryLabel.maximumNumberOfLines = 1
-    settingsEntryLabel.usesSingleLineMode = true
-    settingsEntryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    settingsProjectLabel.identifier = NSUserInterfaceItemIdentifier("settings.projectName")
-    settingsEntryLabel.identifier = NSUserInterfaceItemIdentifier("settings.entryPath")
-    let headerStack = NSStackView(views: [heading, settingsProjectLabel, settingsEntryLabel])
-    headerStack.orientation = .vertical
-    headerStack.alignment = .leading
-    headerStack.spacing = 4
-    container.addArrangedSubview(headerStack)
-    headerStack.widthAnchor.constraint(equalTo: container.widthAnchor, constant: -48).isActive = true
-    settingsProjectLabel.widthAnchor.constraint(equalTo: headerStack.widthAnchor).isActive = true
-    settingsEntryLabel.widthAnchor.constraint(equalTo: headerStack.widthAnchor).isActive = true
-
-    let definitions = [
-      ("name", "프로젝트 이름"), ("root", "프로젝트 폴더"), ("entry", "진입 파일"), ("fonts", "글꼴 폴더 ( ; 구분)"),
-      ("packages", "로컬 패키지 폴더"), ("port", "로컬 포트"), ("publicURL", "HTTPS 주소 (선택)"),
-    ]
-    let browseButton = button("찾아보기…", #selector(browseRoot))
-    browseButton.identifier = NSUserInterfaceItemIdentifier("settings.browseRoot")
-    browseButton.setAccessibilityLabel("프로젝트 폴더 찾아보기")
-    browseButton.setContentHuggingPriority(.required, for: .horizontal)
-    browseButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-    let grid = NSGridView(
-      views: definitions.map { key, label in
-        let field = NSTextField()
-        field.setAccessibilityLabel(label)
-        field.identifier = NSUserInterfaceItemIdentifier("settings.field.\(key)")
-        field.font = NativeAppDesign.Typography.font(.control)
-        field.maximumNumberOfLines = 1
-        field.cell?.usesSingleLineMode = true
-        field.cell?.wraps = false
-        if key == "root" || key == "packages" {
-          field.lineBreakMode = .byTruncatingMiddle
-        }
-        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        fields[key] = field
-        let titleLabel = NSTextField(labelWithString: label)
-        titleLabel.font = NativeAppDesign.Typography.font(.control)
-        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        if key == "root" {
-          let row = NSStackView(views: [field, browseButton])
-          row.orientation = .horizontal
-          row.alignment = .centerY
-          row.spacing = NativeAppDesign.Spacing.small
-          field.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
-          return [titleLabel, row]
-        }
-        field.widthAnchor.constraint(greaterThanOrEqualToConstant: 330).isActive = true
-        return [titleLabel, field]
-      })
-    grid.rowSpacing = 10
-    grid.columnSpacing = 12
-    grid.xPlacement = .leading
-    for row in 0..<grid.numberOfRows {
-      grid.cell(atColumnIndex: 1, rowIndex: row).xPlacement = .fill
+    let root = sheet.contentView!
+    func stack(_ views: [NSView], vertical: Bool = true) -> NSStackView {
+      let result = NSStackView(views: views); result.orientation = vertical ? .vertical : .horizontal
+      result.alignment = vertical ? .leading : .centerY; result.spacing = 12
+      result.translatesAutoresizingMaskIntoConstraints = false; return result
     }
-    container.addArrangedSubview(grid)
-    grid.widthAnchor.constraint(equalTo: container.widthAnchor, constant: -48).isActive = true
-
+    func heading(_ title: String) -> NSTextField {
+      let label = NSTextField(labelWithString: title); label.font = NativeAppDesign.Typography.font(.heading)
+      label.maximumNumberOfLines = 1; label.lineBreakMode = .byTruncatingTail
+      label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal); return label
+    }
+    func closeButton(_ identifier: String) -> NSButton {
+      let result = button("닫기", #selector(closeSettings)); result.identifier = .init(identifier); return result
+    }
+    let topClose = closeButton("settings.headerClose")
+    let top = stack([heading("설정"), NSView(), topClose], vertical: false)
+    let close = closeButton("settings.close"); close.keyEquivalent = "\u{1b}"
+    let save = button("설정 저장", #selector(save)); save.identifier = .init("settings.save"); save.keyEquivalent = "\r"
+    let bottom = stack([NSView(), save, close], vertical: false)
+    let scroll = NSScrollView(); scroll.identifier = .init("settings.scrollView"); scroll.hasVerticalScroller = true
+    scroll.drawsBackground = false; scroll.translatesAutoresizingMaskIntoConstraints = false
+    [top, scroll, bottom].forEach { root.addSubview($0) }
+    NSLayoutConstraint.activate([
+      top.topAnchor.constraint(equalTo: root.topAnchor, constant: 12), top.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+      top.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20), top.heightAnchor.constraint(equalToConstant: 36),
+      bottom.leadingAnchor.constraint(equalTo: top.leadingAnchor), bottom.trailingAnchor.constraint(equalTo: top.trailingAnchor),
+      bottom.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12), bottom.heightAnchor.constraint(equalToConstant: 36),
+      scroll.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 12), scroll.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -12),
+      scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor)])
+    let body = stack([]); body.spacing = 18; body.edgeInsets = NSEdgeInsets(top: 8, left: 20, bottom: 20, right: 20)
+    let document = NSView(); document.translatesAutoresizingMaskIntoConstraints = false
+    scroll.documentView = document; document.addSubview(body)
+    NSLayoutConstraint.activate([
+      document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+      body.leadingAnchor.constraint(equalTo: document.leadingAnchor), body.trailingAnchor.constraint(equalTo: document.trailingAnchor),
+      body.topAnchor.constraint(equalTo: document.topAnchor), body.bottomAnchor.constraint(equalTo: document.bottomAnchor)])
+    func section(_ views: [NSView]) {
+      let group = stack(views); group.spacing = 10; body.addArrangedSubview(group)
+      group.widthAnchor.constraint(equalTo: body.widthAnchor, constant: -40).isActive = true
+      let divider = NSBox(); divider.boxType = .separator; body.addArrangedSubview(divider)
+      divider.widthAnchor.constraint(equalTo: group.widthAnchor).isActive = true
+    }
+    appearanceMode.addItems(withTitles: ["기기 설정 따름", "라이트", "다크"])
+    appearanceMode.identifier = .init("settings.appearanceMode"); appearanceMode.target = self; appearanceMode.action = #selector(changeAppearanceMode)
+    appearanceMode.setAccessibilityLabel("화면 모드")
+    let mode = appearanceDefaults.string(forKey: "LagrangianAppearanceMode") ?? "system"
+    appearanceMode.selectItem(at: ["system", "light", "dark"].firstIndex(of: mode) ?? 0)
+    loginCheckbox.identifier = .init("settings.launchAtLogin"); loginCheckbox.target = self; loginCheckbox.action = #selector(toggleLogin)
+    controls[#selector(toggleLogin)] = loginCheckbox
+    let modeLabel = NSTextField(labelWithString: "화면 모드")
+    modeLabel.maximumNumberOfLines = 1; modeLabel.lineBreakMode = .byTruncatingTail
+    modeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    section([heading("앱 설정"), stack([modeLabel, appearanceMode], vertical: false), loginCheckbox])
+    picker.identifier = .init("settings.projectPicker"); picker.target = self; picker.action = #selector(selectProfile)
+    picker.setAccessibilityLabel("프로젝트 선택"); (picker.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingTail
+    picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    settingsProjectLabel.identifier = .init("settings.projectName"); settingsEntryLabel.identifier = .init("settings.entryPath")
+    for label in [settingsProjectLabel, settingsEntryLabel] {
+      label.font = NativeAppDesign.Typography.font(.caption); label.maximumNumberOfLines = 1
+      label.usesSingleLineMode = true; label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    }
+    settingsProjectLabel.lineBreakMode = .byTruncatingMiddle; settingsEntryLabel.lineBreakMode = .byTruncatingHead
+    let project = stack([heading("프로젝트 설정"), picker, settingsProjectLabel, settingsEntryLabel])
+    for view in [picker, settingsProjectLabel, settingsEntryLabel] { view.widthAnchor.constraint(equalTo: project.widthAnchor).isActive = true }
+    let browse = button("찾아보기…", #selector(browseRoot)); browse.identifier = .init("settings.browseRoot")
+    for (key, title) in [("name", "프로젝트 이름"), ("root", "프로젝트 폴더"), ("entry", "진입 파일"),
+      ("fonts", "글꼴 폴더 ( ; 구분)"), ("packages", "로컬 패키지 폴더"), ("port", "로컬 포트"), ("publicURL", "HTTPS 주소 (선택)")] {
+      let field = NSTextField(); field.identifier = .init("settings.field.\(key)"); field.setAccessibilityLabel(title)
+      field.font = NativeAppDesign.Typography.font(.control); field.maximumNumberOfLines = 1; field.cell?.wraps = false
+      field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal); fields[key] = field
+      let label = NSTextField(labelWithString: title)
+      label.maximumNumberOfLines = 1; label.lineBreakMode = .byTruncatingTail
+      label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+      project.addArrangedSubview(label); project.addArrangedSubview(field)
+      field.widthAnchor.constraint(equalTo: project.widthAnchor).isActive = true
+      if key == "root" { project.addArrangedSubview(browse) }
+    }
+    for label in [settingsHintLabel, settingsStatus] {
+      label.maximumNumberOfLines = 3; label.lineBreakMode = .byWordWrapping
+      label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    }
     settingsHintLabel.font = NativeAppDesign.Typography.font(.caption)
-    settingsHintLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    container.addArrangedSubview(settingsHintLabel)
-    settingsHintLabel.widthAnchor.constraint(equalTo: container.widthAnchor, constant: -48).isActive = true
-
-    settingsStatus.font = NativeAppDesign.Typography.font(.caption)
-    settingsStatus.maximumNumberOfLines = 3
-    settingsStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    settingsStatus.identifier = NSUserInterfaceItemIdentifier("settings.status")
-    settingsStatus.setAccessibilityLabel("설정 저장 상태")
-    settingsStatus.isHidden = true
-    container.addArrangedSubview(settingsStatus)
-    settingsStatus.widthAnchor.constraint(equalTo: container.widthAnchor, constant: -48).isActive = true
-
-    let revealButton = button("설정 파일 보기", #selector(revealSettings))
-    revealButton.identifier = NSUserInterfaceItemIdentifier("settings.revealFile")
-    revealButton.setAccessibilityLabel("설정 파일 보기")
-    let actionSpacer = NSView()
-    actionSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-    actionSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    let closeButton = button("닫기", #selector(closeSettings))
-    closeButton.keyEquivalent = "\u{1b}"
-    closeButton.identifier = NSUserInterfaceItemIdentifier("settings.close")
-    closeButton.setAccessibilityLabel("닫기")
-    let saveButton = button("설정 저장", #selector(save))
-    saveButton.keyEquivalent = "\r"
-    saveButton.identifier = NSUserInterfaceItemIdentifier("settings.save")
-    saveButton.setAccessibilityLabel("설정 저장")
-
-    let buttonsRow = NSStackView(views: [revealButton, actionSpacer, closeButton, saveButton])
-    buttonsRow.orientation = .horizontal
-    buttonsRow.alignment = .centerY
-    buttonsRow.spacing = NativeAppDesign.Spacing.small
-    container.addArrangedSubview(buttonsRow)
-    buttonsRow.widthAnchor.constraint(equalTo: container.widthAnchor, constant: -48).isActive = true
-
-    NativeChrome.apply(to: sheet.contentView!)
-    refreshSettingsHeader()
+    settingsStatus.font = NativeAppDesign.Typography.font(.caption); settingsStatus.maximumNumberOfLines = 3
+    settingsStatus.identifier = .init("settings.status"); settingsStatus.isHidden = true
+    [settingsHintLabel, settingsStatus].forEach { project.addArrangedSubview($0); $0.widthAnchor.constraint(equalTo: project.widthAnchor).isActive = true }
+    section([project])
+    project.widthAnchor.constraint(equalTo: body.widthAnchor, constant: -40).isActive = true
+    let disclosure = NSButton(checkboxWithTitle: "서비스 상태", target: self, action: #selector(toggleServiceDetails(_:)))
+    disclosure.setButtonType(.onOff); disclosure.bezelStyle = .disclosure; disclosure.identifier = .init("settings.serviceDetails")
+    let reveal = button("설정 파일 보기", #selector(revealSettings)); reveal.identifier = .init("settings.revealSettings")
+    let guideButton = button("사용·업데이트·복구 안내", #selector(guide)); guideButton.identifier = .init("settings.guide")
+    serviceSummary.font = NativeAppDesign.Typography.font(.caption)
+    serviceDetails.orientation = .vertical; serviceDetails.alignment = .leading; serviceDetails.spacing = 8
+    [serviceSummary, reveal, guideButton].forEach { serviceDetails.addArrangedSubview($0) }; serviceDetails.isHidden = true
+    section([disclosure, serviceDetails])
+    NativeChrome.apply(to: root); refreshSettingsHeader()
+  }
+  @objc func toggleServiceDetails(_ sender: NSButton) { serviceDetails.isHidden = sender.state != .on }
+  @objc func changeAppearanceMode() {
+    appearanceDefaults.set(["system", "light", "dark"][max(0, appearanceMode.indexOfSelectedItem)], forKey: "LagrangianAppearanceMode")
+    applyAppearanceMode()
+  }
+  private func applyAppearanceMode() {
+    let mode = appearanceDefaults.string(forKey: "LagrangianAppearanceMode") ?? "system"
+    let appearance = mode == "light" ? NSAppearance(named: .aqua) : (mode == "dark" ? NSAppearance(named: .darkAqua) : nil)
+    NSApp.appearance = appearance
+    MainActor.assumeIsolated {
+      for target in [window, settingsWindow, nativeWindow?.hostWindow.window, offlineWindow?.hostWindow.window].compactMap({ $0 }) { target.appearance = appearance }
+    }
+    refreshAppearanceColors()
+  }
+  @objc func focusHomeSearch() {
+    MainActor.assumeIsolated {
+      if let keyWindow = NSApp.keyWindow,
+        keyWindow === nativeWindow?.hostWindow.window || keyWindow === offlineWindow?.hostWindow.window {
+        keyWindow.firstResponder?.performTextFinderAction(nil)
+      } else { homeView.focusSearchField() }
+    }
+  }
+  @objc func clearHomeSearch() { homeView.clearSearch() }
+  @objc func refreshHomeStatus() {
+    guard !refreshingStatus else { return }
+    refreshingStatus = true; updateLibrary()
+    let profiles = settings.profiles
+    let agents = isolated ? serviceController : projectService.launchAgents
+    inventoryWorker.async { [weak self] in
+      let running = Set(profiles.filter { agents.jobPID($0.label) != nil }.map(\.id))
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.refreshingStatus = false; self.lastStatusCheck = Date()
+        let knownIDs = Set(self.settings.profiles.map(\.id))
+        self.runningProfileIDs = running.intersection(knownIDs)
+        for profile in profiles where knownIDs.contains(profile.id) {
+          if self.cardStates[profile.id] != .failed && self.cardStates[profile.id] != .preparing {
+            self.cardStates[profile.id] = running.contains(profile.id) ? .running : .stopped
+          }
+        }
+        self.session.refresh(); self.updateLibrary()
+      }
+    }
+  }
+  private func updateLibrary() {
+    guard let homeView else { return }
+    homeView.reconcile(settings.profiles, activeID: active?.id, states: cardStates,
+      busy: mutating || snapshot?.isBusy == true)
+    let failed = snapshot?.phase == .failed
+    let busy = snapshot?.isBusy == true
+    let empty = settings.profiles.isEmpty
+    let searchEmpty = !homeView.query.isEmpty && !empty && homeView.visibleIDs.isEmpty
+    let message: String
+    if failed {
+      message = failedProfile.map { "「\($0.name)」 작업을 완료하지 못했습니다. 로그를 확인해 주세요." }
+        ?? "작업을 완료하지 못했습니다. 로그를 확인해 주세요."
+    } else if busy {
+      message = snapshot?.message == "프로젝트 설정을 불러오는 중…" ? "프로젝트 설정을 불러오는 중…" :
+        (mutating ? "프로젝트 설정을 적용하는 중…" : "문서를 준비하는 중…")
+    } else if copyNotice { message = "미리보기 주소를 복사했습니다" }
+    else if empty { message = "아직 등록된 문서가 없습니다. 프로젝트를 추가해 시작하세요." }
+    else if searchEmpty { message = "검색 결과가 없습니다." }
+    else { message = "" }
+    status.stringValue = message; homeView.banner.isHidden = message.isEmpty; homeView.banner.isError = failed
+    let reduced = homeView.preferences.reduceMotion
+    activity.isHidden = !busy || reduced
+    if busy && !reduced { activity.startAnimation(nil) } else { activity.stopAnimation(nil) }
+    for view in homeView.banner.subviews {
+      switch view.identifier?.rawValue {
+      case "home.errorLogs": view.isHidden = !failed
+      case "home.emptyAdd": view.isHidden = !empty || busy || failed; (view as? NSButton)?.isEnabled = enabled(#selector(addProject))
+      case "home.clearSearch": view.isHidden = !searchEmpty || busy || failed
+      default: break
+      }
+    }
+    homeView.banner.needsLayout = true
+    homeView.refreshButton.isEnabled = !refreshingStatus
+    homeView.refreshButton.attributedTitle = NSAttributedString(string: refreshingStatus ? "상태 확인 중…" : "상태 새로고침",
+      attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue])
+    loginCheckbox.state = loginEnabled ? .on : .off
+    serviceSummary.stringValue = "실행 중 \(runningProfileIDs.count) / 전체 \(settings.profiles.count)개 · " +
+      (lastStatusCheck.map { "최근 확인 " + DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .short) } ?? "아직 확인하지 않음")
+    homeView.needsLayout = true
+  }
+  enum CardAction: String { case native, web, offline, start, stop, restart, copy, connect, disconnect, settings, logs }
+  private final class CardCommand: NSObject {
+    let profile: Profile
+    let action: CardAction
+    init(_ profile: Profile, _ action: CardAction) { self.profile = profile; self.action = action }
+  }
+  func cardMenu(for profile: Profile) -> NSMenu {
+    let menu = NSMenu(title: profile.name); menu.autoenablesItems = false
+    let running = runningProfileIDs.contains(profile.id)
+    let consent = consentedEditors[profile.id] != nil || readerEditorConsent?.profileID == profile.id
+    let allowed = !mutating && snapshot?.isBusy != true
+    func add(_ title: String, _ action: CardAction, _ enabled: Bool = true) {
+      let item = NSMenuItem(title: title, action: #selector(invokeCardMenu(_:)), keyEquivalent: "")
+      item.target = self; item.representedObject = CardCommand(profile, action); item.isEnabled = enabled
+      menu.addItem(item)
+    }
+    add("네이티브 리더에서 열기", .native, allowed)
+    add("웹 뷰어에서 열기", .web, running && allowed && !fixtureMode && (!isolated || devIsolatedServicePreview))
+    add("오프라인 문서 열기", .offline, allowed)
+    menu.addItem(.separator())
+    add(running ? "미리보기 중지" : "미리보기 시작", running ? .stop : .start, allowed && (!isolated || devIsolatedServicePreview))
+    add("미리보기 재시작", .restart, running && allowed && (!isolated || devIsolatedServicePreview))
+    add("미리보기 주소 복사", .copy)
+    add(consent ? "에디터 연결 해제" : "에디터 연결…", consent ? .disconnect : .connect, allowed && !fixtureMode)
+    menu.addItem(.separator())
+    add("프로젝트 설정…", .settings, allowed)
+    add("로그 보기", .logs, !fixtureMode)
+    return menu
+  }
+  @objc func invokeCardMenu(_ item: NSMenuItem) {
+    guard item.isEnabled, let command = item.representedObject as? CardCommand else { return }
+    performCardAction(command.action, profile: command.profile)
+  }
+  func performCardAction(_ action: CardAction, profile: Profile) {
+    guard let current = settings.profiles.first(where: { $0.id == profile.id }) else { return }
+    // Nonmutating operations bind directly to the card without changing selection.
+    if action == .copy { copyProjectAddress(for: current); return }
+    if action == .logs { openProjectLogs(for: current); return }
+    guard !mutating, snapshot?.isBusy != true else { return }
+    if action == .offline {
+      MainActor.assumeIsolated { openOfflineLibrary(for: current) }
+      return
+    }
+    if action == .web {
+      guard runningProfileIDs.contains(current.id), !fixtureMode, !isolated || devIsolatedServicePreview,
+        let url = URL(string: current.url) else { return }
+      _ = openExternalURL(url); return
+    }
+    let execute: () -> Void = { [weak self] in
+      guard let self, self.active?.id == current.id else { return }
+      MainActor.assumeIsolated {
+      switch action {
+      case .native: self.openSelectedPreview()
+      case .start: self.start()
+      case .stop: self.stop()
+      case .restart: self.restart()
+      case .settings: self.showSettings()
+      case .connect: self.connectEditor()
+      case .disconnect: self.disconnectEditor()
+      default: break
+      }
+      }
+    }
+    if active?.id == current.id { execute(); return }
+    // Selection/persistence is serialized by the existing session worker. A second
+    // click is rejected until this captured profile's continuation is committed.
+    readingIntent += 1
+    MainActor.assumeIsolated { cancelPendingCrossProjectTransition() }; crossProjectNavigationStack = CrossProjectNavigationStack()
+    nativeSessionOriginProfileID = nil
+    let previous = settings, service = projectService
+    session.select(nil)
+    mutate("프로젝트 설정을 적용하는 중…", work: { try service.selectProfile(current.id, in: previous) }, success: { [weak self] next in
+      guard let self else { return }
+      self.settings = next; self.populate(); execute()
+    })
   }
   private func refreshSettingsHeader() {
     settingsProjectLabel.stringValue = active?.name ?? "프로젝트를 추가해 시작하세요"
@@ -892,9 +975,10 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
       picker.selectItem(at: 0)
     }
     session.select(active)
+    refreshHomeStatus()
     picker.toolTip = active.map { "\($0.name)\n\($0.path($0.entry))" } ?? "프로젝트 추가 버튼으로 시작하세요"
     if active == nil { picker.addItem(withTitle: "프로젝트를 추가하세요") }
-    copyConfirmation?.cancel(); copyConfirmation = nil
+    copyConfirmation?.cancel(); copyConfirmation = nil; copyNotice = false
     (controls[#selector(copyPreviewAddress)] as? NativeDesignButton)?.setSymbol("link", label: "미리보기 주소 복사")
     syncFieldsFromActive()
     updateControls()
@@ -939,24 +1023,12 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   func render(_ snapshot: ReadingSessionSnapshot) {
     let previousMessage = status.stringValue
     self.snapshot = snapshot
-    // Only controlled Korean copy reaches Home. Diagnostic details remain in the session/logs.
-    status.stringValue = snapshot.phase == .failed ? "작업을 완료하지 못했습니다. 로그를 확인해 주세요." :
-      (snapshot.isBusy ? (snapshot.message == "프로젝트 설정을 불러오는 중…" ? "프로젝트 설정을 불러오는 중…" :
-        (mutating ? "프로젝트 설정을 적용하는 중…" : "문서를 준비하는 중…")) : "")
-    let showFeedback = snapshot.isBusy || snapshot.phase == .failed
-    feedbackStack.isHidden = !showFeedback
-    feedbackHeight?.constant = showFeedback ? 32 : 0
-    feedbackIcon.isHidden = snapshot.phase != .failed
-    activity.isHidden = !snapshot.isBusy
-    controls[#selector(openLogs)]?.isHidden = snapshot.phase != .failed
-    if snapshot.isBusy { activity.startAnimation(nil) } else { activity.stopAnimation(nil) }
-    if let window {
-      let height: CGFloat = showFeedback ? 272 : 228
-      if window.frame.height != height {
-        var frame = window.frame
-        frame.origin.y += frame.height - height; frame.size = NSSize(width: 452, height: height)
-        window.setFrame(frame, display: false)
-      }
+    if let id = snapshot.profileID {
+      if snapshot.pid != nil { runningProfileIDs.insert(id) } else { runningProfileIDs.remove(id) }
+      cardStates[id] = snapshot.phase == .failed ? .failed : (snapshot.isBusy || snapshot.phase == .running ? .preparing : (snapshot.pid != nil ? .running : .stopped))
+    }
+    if snapshot.phase == .failed {
+      failedProfile = settings.profiles.first { $0.id == snapshot.profileID }
     }
     let retry = snapshot.phase == .failed
     let read = controls[#selector(openPreview)] as? NativeDesignButton
@@ -975,7 +1047,8 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     if [#selector(addProject), #selector(toggleLogin)].contains(action) {
       return !mutating && snapshot?.isBusy != true
     }
-    if [#selector(openExternalPreview), #selector(copyPreviewAddress)].contains(action) {
+    if action == #selector(copyPreviewAddress) { return active != nil }
+    if action == #selector(openExternalPreview) {
       return isServiceRunning && !mutating && snapshot?.isBusy != true
     }
     if [#selector(openPreview), #selector(start), #selector(restart), #selector(save)].contains(
@@ -986,7 +1059,8 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     if action == #selector(browseRoot) { return active != nil && !mutating }
     if action == #selector(stop) { return active != nil && !mutating }
     if action == #selector(closeSettings) { return !mutating }
-    if [#selector(openOffline), #selector(showSettings), #selector(connectEditor), #selector(disconnectEditor)].contains(action) { return active != nil }
+    if action == #selector(showSettings) { return true }
+    if [#selector(openOffline), #selector(connectEditor), #selector(disconnectEditor)].contains(action) { return active != nil }
     if action == #selector(revealSettings) { return !mutating }
     return true
   }
@@ -994,7 +1068,6 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     let appearance = window?.effectiveAppearance ?? status.effectiveAppearance
     let palette = NativeAppDesign.palette(.current(appearance: appearance))
     status.textColor = snapshot?.phase == .failed ? palette.error : palette.secondaryInk
-    feedbackIcon.contentTintColor = palette.error
     settingsProjectLabel.textColor = palette.ink
     settingsEntryLabel.textColor = palette.secondaryInk
     settingsHintLabel.textColor = palette.secondaryInk
@@ -1014,6 +1087,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     overflowButton.isEnabled = !mutating
     refreshStatusColor()
     refreshMenu()
+    updateLibrary()
   }
   private var editorMenuAction: Selector {
     guard let profile = active else { return #selector(connectEditor) }
@@ -1055,7 +1129,8 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     addMenuItem(menu, "미리보기 주소 복사", #selector(copyPreviewAddress))
     addMenuItem(menu, "로그 보기", #selector(openLogs))
     menu.addItem(.separator())
-    addMenuItem(menu, "프로젝트 설정…", #selector(showSettings), key: ",")
+    addMenuItem(menu, "설정…", #selector(showSettings), key: ",")
+    addMenuItem(menu, "상태 새로고침", #selector(refreshHomeStatus), key: "r")
     addMenuItem(menu, "로그인 시 자동 실행", #selector(toggleLogin))
     addMenuItem(menu, "사용·업데이트·복구 안내", #selector(guide))
     addMenuItem(menu, "Lagrangian 정보", #selector(about))
@@ -1300,6 +1375,12 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   @objc func stop() { perform("stop") }
   @objc func restart() { perform("restart") }
   @objc func openPreview() {
+    if !isSettingsPresented, let focused = homeView?.focusedProfile, focused.id != active?.id {
+      performCardAction(.native, profile: focused); return
+    }
+    openSelectedPreview()
+  }
+  private func openSelectedPreview() {
     guard enabled(#selector(openPreview)) else { return }
     readingIntent += 1
     saveProfile(readAfterSaving: true)
@@ -1310,26 +1391,31 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     saveProfile(readAfterSaving: true, external: true)
   }
   @objc func copyPreviewAddress() {
-    guard enabled(#selector(copyPreviewAddress)), let p = active, copyText(p.url) else { return }
-    copyConfirmation?.cancel()
+    guard let profile = active else { return }
+    copyProjectAddress(for: profile)
+  }
+  func copyProjectAddress(for profile: Profile) {
+    guard copyText(profile.url) else { return }
+    copyConfirmation?.cancel(); copyNotice = true
     let control = controls[#selector(copyPreviewAddress)] as? NativeDesignButton
     control?.setSymbol("checkmark", label: "미리보기 주소 복사됨")
-    let reset = DispatchWorkItem { [weak control] in control?.setSymbol("link", label: "미리보기 주소 복사") }
-    copyConfirmation = reset
-    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: reset)
+    updateLibrary()
+    homeView?.announce(status, "미리보기 주소를 복사했습니다")
+    let reset = DispatchWorkItem { [weak self, weak control] in
+      self?.copyNotice = false; self?.updateLibrary(); control?.setSymbol("link", label: "미리보기 주소 복사")
+    }
+    copyConfirmation = reset; DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: reset)
   }
   @objc func copyURL() {
     guard let profile = active else { return }
     _ = copyText(profile.url)
   }
-  @objc func openLogs() {
+  @objc func openLogs() { openProjectLogs(for: active) }
+  @objc func openFailedLogs() { openProjectLogs(for: failedProfile) }
+  func openProjectLogs(for profile: Profile?) {
     guard !fixtureMode else { return }
-    let file = active.map { environment.logRoot.appendingPathComponent("\($0.id).err.log") } ?? environment.logRoot
-    if FileManager.default.fileExists(atPath: file.path) {
-      _ = openExternalURL(file)
-    } else {
-      _ = openExternalURL(environment.logRoot)
-    }
+    let file = profile.map { environment.logRoot.appendingPathComponent("\($0.id).err.log") } ?? environment.logRoot
+    _ = openExternalURL(file)
   }
   @objc func revealSettings() {
     guard !fixtureMode else { return }

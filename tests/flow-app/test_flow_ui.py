@@ -53,6 +53,12 @@ class ReadingUI(unittest.TestCase):
         result = subprocess.run([self.executable, name], capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_library_live_search_and_empty_states(self): self.scenario('library-search')
+    def test_library_card_scoped_actions_and_keyboard(self): self.scenario('library-cards')
+    def test_library_refresh_preserves_focus_and_scroll(self): self.scenario('library-refresh')
+    def test_library_settings_without_profile_and_appearance(self): self.scenario('library-settings')
+    def test_library_failed_project_logs_and_reduced_motion(self): self.scenario('library-failure')
+
     def test_cross_project_navigation(self):
         self.scenario('cross-project-navigation')
 
@@ -197,6 +203,22 @@ class OptimizedStartup(unittest.TestCase):
             serialized=json.dumps(rows)
             self.assertNotIn(str(project),serialized);self.assertNotIn('Startup',serialized)
             self.assertTrue(next(r for r in rows if r['event']=='completion-owner')['weakOwnerPresent'])
+
+
+def load_tests(loader, tests, pattern):
+    """Allow the documented CLI's OR-separated -k names to select real tests."""
+    patterns = loader.testNamePatterns
+    if not patterns or not any(' or ' in name for name in patterns):
+        return tests
+    loader.testNamePatterns = [
+        '*' + name.strip().strip('*') + '*'
+        for expression in patterns for name in expression.split(' or ')
+    ]
+    try:
+        return unittest.TestSuite(loader.loadTestsFromTestCase(case) for case in
+                                  (ReadingUI, NativeShell, OptimizedStartup))
+    finally:
+        loader.testNamePatterns = patterns
 
 
 if __name__ == '__main__':

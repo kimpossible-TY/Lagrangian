@@ -24,9 +24,9 @@ import ObjectiveC
   assertions += 1
   if !value() { throw FlowError(message: message) }
 }
-@MainActor func until(_ condition: () -> Bool) async throws {
+@MainActor func until(line: Int = #line, _ condition: () -> Bool) async throws {
   for _ in 0..<3000 { if condition() { return }; try await Task.sleep(nanoseconds: 10_000_000) }
-  throw FlowError(message: "host wait timed out")
+  throw FlowError(message: "host wait timed out at line \(line)")
 }
 actor MutableFixture: NativeReaderDocumentProviding {
   let fixture: NativeReaderFixtureProvider
@@ -1381,24 +1381,40 @@ FEATURE_SWIFT = SWIFT.split('@main struct HostIntegration')[0] + r'''
       let one=NativeReaderRecoveryStore(root:environment.nativeRecoveryRoot(for:profile));var other=profile;other.id="other";let two=NativeReaderRecoveryStore(root:environment.nativeRecoveryRoot(for:other))
       try check(one.root != two.root,"profile/target namespace isolation")
       try await host.saveRecovery(to:one)
-      let delegate=FlowApp(environment:environment,isolated:true,noActivate:true,nativeRuntime:runtime)
-      delegate.settings.profiles=[profile];delegate.settings.selectedID=profile.id;delegate.buildWindow()
+      let savedEntries = try await one.list()
+      try check(savedEntries.count == 1 && savedEntries[0].identity == document.identity,"saved fixture is listable before Home opens")
+      let defaultsDomain="nhu.offline.tests."+UUID().uuidString,defaults=UserDefaults(suiteName:defaultsDomain)!
+      defer{defaults.removePersistentDomain(forName:defaultsDomain)}
+      let delegate=FlowApp(environment:environment,isolated:true,noActivate:true,nativeRuntime:runtime,showNativeWindow:false,appearanceDefaults:defaults)
+      delegate.settings.profiles=[profile,other];delegate.settings.selectedID=other.id;delegate.buildWindow();delegate.populate()
+      delegate.appearanceMode.selectItem(at:2);delegate.changeAppearanceMode()
       defer{delegate.offlineWindow?.dispose();delegate.window.close()}
-      try featureButton(delegate.window.contentView!,"오프라인 문서").performClick(nil)
+      let firstOffline = delegate.cardMenu(for: profile).items.first { $0.title == "오프라인 문서 열기" }!
+      try check(firstOffline.isEnabled,"non-active profile offline menu enabled")
+      delegate.invokeCardMenu(firstOffline)
       try await until{delegate.offlineWindow != nil}
+      try check(delegate.active?.id==other.id,"offline card action preserves unrelated active selection")
       try check(delegate.nativeWindow==nil,"Home offline entry avoids live Read/provider")
-      let offline=delegate.offlineWindow!,localRoot=offline.hostWindow.window!.contentView!
-      try await until{(try? featureButton(localRoot,"Open Saved").isEnabled)==true}
-      try featureButton(localRoot,"Open Saved").performClick(nil);try await until{offline.store.document != nil && offline.session.state == .offline};try await ready(offline)
+      let offline=delegate.offlineWindow!
+      try check(offline.hostWindow.window?.appearance?.name == .darkAqua,"offline chrome preserves app appearance after initialization")
+      try await until{featureMenuItem(offline.hostWindow.moreMenu,"openSavedMenuEntry:")?.isEnabled == true || offline.hostWindow.notice.stringValue.contains("실패") || offline.hostWindow.notice.stringValue.contains("저장된 문서가 없습니다")}
+      try check(featureMenuItem(offline.hostWindow.moreMenu,"openSavedMenuEntry:")?.isEnabled == true,"saved menu available: \(offline.hostWindow.notice.stringValue)")
+      let savedItem=featureMenuItem(offline.hostWindow.moreMenu,"openSavedMenuEntry:")!
+      try check(NSApp.sendAction(savedItem.action!,to:savedItem.target,from:savedItem),"open saved menu action")
+      try await until{offline.store.document != nil && offline.session.state == .offline};try await ready(offline)
       try check(offline.store.document?.identity==document.identity,"Home action opens saved profile snapshot")
-      delegate.settings.profiles.append(other);delegate.settings.selectedID=other.id
-      try featureButton(delegate.window.contentView!,"오프라인 문서").performClick(nil)
-      let different=delegate.offlineWindow!;try await until{different.hostWindow.notice.stringValue.contains("저장된 문서가 없습니다") || different.hostWindow.notice.stringValue.contains("No saved")}
+      delegate.settings.selectedID=profile.id;delegate.populate()
+      let secondOffline = delegate.cardMenu(for: other).items.first { $0.title == "오프라인 문서 열기" }!
+      delegate.invokeCardMenu(secondOffline)
+      try await until{delegate.offlineWindow !== offline}
+      let different=delegate.offlineWindow!;try await until{different.hostWindow.notice.stringValue.contains("저장된 문서가 없습니다")}
+      try check(delegate.active?.id==profile.id,"empty offline namespace preserves active selection")
+      try check(featureMenuItem(different.hostWindow.moreMenu,"openSavedMenuEntry:")==nil,"other profile has no saved menu entries")
       try check(different.store.document==nil,"other profile Home action cannot open prior namespace")
       let empty=try await two.list();try check(empty.isEmpty,"other profile cannot enumerate saved namespace")
     default:throw FlowError(message:"unknown feature")
     }
-    try check(NSApp.windows.allSatisfy{!$0.isVisible && !$0.isKeyWindow && !$0.isMainWindow},"activation prohibited and visibleWindows0")
+    try check(NSApp.activationPolicy() == .prohibited && NSApp.windows.allSatisfy{!$0.isVisible && !$0.isKeyWindow && !$0.isMainWindow},"activation prohibited and visibleWindows0")
     try JSONSerialization.data(withJSONObject:["case":mode,"assertions":assertions,"visibleWindows":0,"actualControls":true,"GUIAcceptance":false],options:.prettyPrinted).write(to:out.appendingPathComponent("result.json"))
     print("feature pass "+mode+" assertions=\(assertions)")
   }
@@ -1410,7 +1426,7 @@ FEATURE_SWIFT = SWIFT.split('@main struct HostIntegration')[0] + r'''
 class FeatureWiringUI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.output=Path(os.environ['NA06_PREP_OUTPUT'])/('features-'+str(time.time_ns()));cls.output.mkdir()
+        cls.output=Path(os.environ['NA06_PREP_OUTPUT']).resolve()/('features-'+str(time.time_ns()));cls.output.mkdir()
         cls.commands=[];swift=cls.output/'FeatureWiringTests.swift';swift.write_text(FEATURE_SWIFT)
         cls.binary=cls.output/'FeatureWiringTests'
         sys.path.insert(0,str(ROOT/'tools/flow-reader'))
@@ -1527,134 +1543,96 @@ class IdentityHomeFeedbackTests(unittest.TestCase):
     case "identity-loading", "identity-empty", "identity-services", "identity-isolated":
       delegate.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
       defer { NSStatusBar.system.removeStatusItem(delegate.statusItem) }
-      delegate.buildMenu();delegate.render(delegate.snapshot!)
-      verifyMinimalHome(delegate, profile: profile)
-      verifyStatusMenu(delegate)
-      var observations: [[String: Any]] = []
-      func homeText() -> String {
-        allDescendants(of: delegate.window.contentView!).filter { !$0.isHiddenOrHasHiddenAncestor }.compactMap {
-          if let field = $0 as? NSTextField { return field.stringValue }
-          return ($0 as? NSButton)?.title
-        }.joined(separator: "\n")
+      delegate.buildMenu(); delegate.render(delegate.snapshot!)
+      verifyMinimalHome(delegate, profile: profile); verifyStatusMenu(delegate)
+      func card(_ app: FlowApp) -> NativeDocumentCardView { app.homeView.cards[profile.id]! }
+      func menuItem(_ app: FlowApp, _ title: String) -> NSMenuItem {
+        card(app).cardMenu().items.first { $0.title == title }!
+      }
+      func invoke(_ item: NSMenuItem) {
+        check(item.isEnabled && item.target === delegate, "card menu action enabled and targeted")
+        check(NSApp.sendAction(item.action!, to: item.target, from: item), "card menu action dispatched")
+      }
+      func header(_ id: String) -> NSButton {
+        allDescendants(of: delegate.homeView).first { $0.identifier?.rawValue == id } as! NSButton
       }
       func capture(_ name: String) {
-        let text = homeText()
-        check(!text.contains(profile.root) && !text.contains(profile.url) && !text.contains("owned load failure"), "Home leaked raw path, URL or English exception")
-        check(delegate.statusItem.button?.title == "" && delegate.statusItem.button?.image?.isTemplate == true, "icon-only template menubar")
-        check(delegate.overflowButton.toolTip == "더 보기" && !delegate.overflowButton.isHidden, "unified overflow must remain available")
-        verifyOverflow(delegate)
-        let controls: [NativeDesignButton] = [delegate.serviceToggleButton,
-          delegate.controls[#selector(FlowApp.openExternalPreview)] as! NativeDesignButton,
-          delegate.controls[#selector(FlowApp.copyPreviewAddress)] as! NativeDesignButton]
-        observations.append(["state":name,"home":text,"status":delegate.status.stringValue,
-          "brand":delegate.brandMark.phase.rawValue,"brandTooltip":delegate.brandMark.toolTip!,
-          "windowHeight":delegate.window.frame.height,"services":services.actions,"probes":probes.count,
-          "buttons":controls.map { ["symbol":$0.symbolName!,"enabled":$0.isEnabled,"targetMatches":$0.target === delegate,"action":NSStringFromSelector($0.action!)] },
-          "mainWindowVisible":delegate.window.isVisible,"activationProhibited":NSApp.activationPolicy() == .prohibited])
-        try! JSONSerialization.data(withJSONObject:observations,options:[.prettyPrinted,.sortedKeys]).write(to:URL(fileURLWithPath:CommandLine.arguments[2]))
+        let text = allDescendants(of: delegate.homeView).filter { !$0.isHiddenOrHasHiddenAncestor }.compactMap {
+          ($0 as? NSTextField)?.stringValue ?? ($0 as? NSButton)?.title
+        }.joined(separator: "\n")
+        check(!text.contains(profile.root) && !text.contains(profile.url) && !text.contains("owned load failure"), "Home leaked diagnostic")
+        check(delegate.statusItem.button?.title == "" && delegate.statusItem.button?.image?.isTemplate == true, "icon-only menubar")
+        check(header("home.addProject").isEnabled && header("home.settings").isEnabled, "header controls")
+        let data = try! JSONSerialization.data(withJSONObject: ["state": name, "home": text], options: [.prettyPrinted])
+        try! data.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
       }
       if CommandLine.arguments[1] == "identity-loading" {
-        let entered=DispatchSemaphore(value:0);let releaseLoad=DispatchSemaphore(value:0)
-        delegate.settings=Settings();delegate.populate()
-        delegate.mutate("프로젝트 설정을 불러오는 중…",work:{
-          entered.signal();_ = releaseLoad.wait(timeout:.now()+5)
-          return Settings(selectedID:profile.id,profiles:[profile,other])
-        },success:{ delegate.settings=$0;delegate.populate() })
-        var didEnter=false
-        waitUntil("storage load entered") { if !didEnter { didEnter=entered.wait(timeout:.now()) == .success };return didEnter }
-        capture("loading")
-        check(!delegate.picker.isEnabled && !delegate.controls[#selector(FlowApp.openPreview)]!.isEnabled,"loading controls")
-        check(homeText().contains("불러오는") && delegate.brandMark.phase == .busy && delegate.window.frame.height == 272,"loading banner")
-        check(services.actions.isEmpty && probes.isEmpty,"loading must not start services")
-        releaseLoad.signal();waitUntil("ready after load") { !delegate.mutating && delegate.snapshot?.phase == .stopped }
-        capture("ready-after-load")
-        check(delegate.picker.isEnabled && delegate.controls[#selector(FlowApp.openPreview)]!.isEnabled,"ready controls")
-        check(delegate.status.isHiddenOrHasHiddenAncestor && delegate.window.frame.height == 228,"ready banner collapse")
-        let failedLoad=DispatchSemaphore(value:0);let failRelease=DispatchSemaphore(value:0)
-        delegate.mutate("프로젝트 설정을 불러오는 중…",work:{ () throws -> Bool in
-          failedLoad.signal();_ = failRelease.wait(timeout:.now()+5);throw FlowError(message:"owned load failure")
-        },success:{ _ in fatalError("failed load adopted") })
-        var didFailEnter=false
-        waitUntil("failing load entered") { if !didFailEnter { didFailEnter=failedLoad.wait(timeout:.now()) == .success };return didFailEnter }
-        capture("loading-existing-profile");failRelease.signal()
-        waitUntil("load error") { !delegate.mutating && delegate.snapshot?.phase == .failed }
-        capture("error-after-load")
-        check(delegate.status.stringValue == "작업을 완료하지 못했습니다. 로그를 확인해 주세요.","Korean error summary")
-        check(delegate.snapshot!.detail.contains("owned load failure"),"diagnostic remains available to session")
-        check(delegate.controls[#selector(FlowApp.openPreview)]!.title == "다시 읽기" && delegate.controls[#selector(FlowApp.openPreview)]!.isEnabled,"retry action")
-        check(delegate.brandMark.phase == .error && delegate.serviceToggleButton.symbolName == "exclamationmark.triangle.fill","error icon transitions")
-        let logs=delegate.controls[#selector(FlowApp.openLogs)]!
-        check(!logs.isHiddenOrHasHiddenAncestor && logs.action == #selector(FlowApp.openLogs) && logs.toolTip == "로그 보기","inline logs action")
-        check(services.actions.isEmpty && probes.isEmpty,"load error emitted service effect")
+        let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        delegate.settings = Settings(); delegate.populate()
+        delegate.mutate("프로젝트 설정을 불러오는 중…", work: {
+          entered.signal(); _ = release.wait(timeout: .now() + 5)
+          return Settings(selectedID: profile.id, profiles: [profile, other])
+        }, success: { delegate.settings = $0; delegate.populate() })
+        var didEnter = false
+        waitUntil("load entered") { if !didEnter { didEnter = entered.wait(timeout: .now()) == .success }; return didEnter }
+        check(delegate.status.stringValue.contains("불러오는") && delegate.brandMark.phase == .busy, "loading feedback")
+        release.signal(); waitUntil("ready") { !delegate.mutating && delegate.snapshot?.phase == .stopped }
+        check(card(delegate).openButton.isEnabled && card(delegate).overflowButton.isEnabled, "ready card controls")
+        let failed = DispatchSemaphore(value: 0), failRelease = DispatchSemaphore(value: 0)
+        delegate.mutate("프로젝트 설정을 불러오는 중…", work: { () throws -> Bool in
+          failed.signal(); _ = failRelease.wait(timeout: .now() + 5); throw FlowError(message: "owned load failure")
+        }, success: { _ in fatalError("failed load adopted") })
+        var didFail = false
+        waitUntil("failure entered") { if !didFail { didFail = failed.wait(timeout: .now()) == .success }; return didFail }
+        failRelease.signal(); waitUntil("failure") { !delegate.mutating && delegate.snapshot?.phase == .failed }
+        check(delegate.status.stringValue == "「\(profile.name)」 작업을 완료하지 못했습니다. 로그를 확인해 주세요.", "error banner")
+        check(delegate.snapshot!.detail.contains("owned load failure") && delegate.brandMark.phase == .error, "diagnostic and identity")
+        let logs = delegate.homeView.banner.subviews.first { $0.identifier?.rawValue == "home.errorLogs" } as! NSButton
+        check(!logs.isHidden && logs.action == #selector(FlowApp.openFailedLogs), "failed project logs")
+        check(card(delegate).openButton.isEnabled && services.actions.isEmpty && probes.isEmpty, "error retry without effects")
+        capture("error")
       } else if CommandLine.arguments[1] == "identity-empty" {
-        delegate.settings=Settings();delegate.populate();capture("empty")
-        check(!delegate.controls[#selector(FlowApp.openPreview)]!.isEnabled && delegate.controls[#selector(FlowApp.addProject)]!.isEnabled,"empty controls")
-        check(delegate.brandMark.phase == .idle && delegate.brandMark.toolTip == "Lagrangian · 프로젝트 없음","empty identity")
-        check(delegate.picker.title.contains("추가") && delegate.window.frame.height == 228,"empty next step")
-        verifyStatusMenu(delegate)
-        delegate.session.reportFailure(FlowError(message:"owned load failure"));capture("empty-error")
-        check(!delegate.controls[#selector(FlowApp.openPreview)]!.isEnabled,"empty retry disabled")
-        check(!delegate.status.isHiddenOrHasHiddenAncestor && delegate.window.frame.height == 272 && delegate.brandMark.phase == .error,"empty error banner")
-        check(services.actions.isEmpty && probes.isEmpty,"empty error emitted effect")
+        delegate.settings = Settings(); delegate.populate()
+        check(delegate.homeView.cards.isEmpty && delegate.status.stringValue.contains("아직 등록된 문서"), "empty library")
+        check(delegate.brandMark.phase == .idle, "empty identity")
+        delegate.session.reportFailure(FlowError(message: "owned load failure"))
+        check(!delegate.status.isHiddenOrHasHiddenAncestor && delegate.brandMark.phase == .error, "empty error feedback")
+        check(services.actions.isEmpty && probes.isEmpty, "empty error effects")
+        capture("empty-error")
       } else if CommandLine.arguments[1] == "identity-isolated" {
-        let isolated=FlowApp(environment:environment,projectService:ProjectService(store:storage,launchAgents:services),isolated:true,showNativeWindow:false)
-        var progress:((NativeReadProgress)->Void)?
-        isolated.session=ReadingSessionController(launchAgents:services,onChange:{ [weak isolated] in isolated?.render($0) },openBrowser:{ _ in fatalError("isolated browser") },nativeRead:{ _,callback in progress=callback;return {} },probe:{ _,_ in fatalError("native legacy probe") })
-        isolated.settings=Settings(selectedID:profile.id,profiles:[profile]);isolated.buildWindow();isolated.populate()
-        defer { isolated.session.dispose();isolated.settingsWindow?.close();isolated.window.close() }
-        let read=isolated.controls[#selector(FlowApp.openPreview)]!
-        read.performClick(nil);waitUntil("native preparation") { progress != nil }
-        check(!read.isEnabled && !isolated.serviceToggleButton.isEnabled && isolated.picker.isEnabled,"isolated busy controls")
-        check(isolated.brandMark.phase == .busy && !isolated.status.isHiddenOrHasHiddenAncestor && isolated.status.stringValue.contains("준비"),"native progress banner")
-        let login=delegate.statusItem.menu!.items.first { $0.action == #selector(FlowApp.toggleLogin) }!
-        check(!isolated.validateMenuItem(login),"isolated login must remain disabled")
-        check(services.actions.isEmpty && !isolated.window.isVisible,"isolated service/window effect")
-        progress?(.accepted);progress?(.windowInitialized);progress?(.painted)
+        let isolated = FlowApp(environment: environment, projectService: ProjectService(store: storage, launchAgents: services), isolated: true, showNativeWindow: false)
+        var progress: ((NativeReadProgress) -> Void)?
+        isolated.session = ReadingSessionController(launchAgents: services, onChange: { [weak isolated] in isolated?.render($0) }, openBrowser: { _ in fatalError("isolated browser") }, nativeRead: { _, callback in progress = callback; return {} }, probe: { _, _ in fatalError("legacy probe") })
+        isolated.settings = Settings(selectedID: profile.id, profiles: [profile]); isolated.buildWindow(); isolated.populate()
+        defer { isolated.session.dispose(); isolated.settingsWindow?.close(); isolated.window.close() }
+        card(isolated).openButton.performClick(nil); waitUntil("native preparation") { progress != nil }
+        check(!card(isolated).openButton.isEnabled && !isolated.status.isHiddenOrHasHiddenAncestor && isolated.brandMark.phase == .busy, "isolated busy feedback")
+        let login = delegate.statusItem.menu!.items.first { $0.action == #selector(FlowApp.toggleLogin) }!
+        check(!isolated.validateMenuItem(login) && services.actions.isEmpty && !isolated.window.isVisible, "isolated effects")
+        progress?(.accepted); progress?(.windowInitialized); progress?(.painted)
         waitUntil("native paint") { isolated.snapshot?.phase == .painted }
-        check(isolated.window.frame.height == 228 && isolated.status.isHiddenOrHasHiddenAncestor,"paint collapses progress")
-        capture("isolated-completed")
+        check(isolated.status.isHiddenOrHasHiddenAncestor && card(isolated).openButton.isEnabled, "paint clears progress")
+        capture("isolated")
       } else {
-        capture("ready")
-        let slot=delegate.serviceToggleButton
-        let external=delegate.controls[#selector(FlowApp.openExternalPreview)]!
-        let copy=delegate.controls[#selector(FlowApp.copyPreviewAddress)]!
-        check(slot.symbolName == "play.fill" && slot.action == #selector(FlowApp.start),"stopped slot")
-        check(!external.isEnabled && !copy.isEnabled,"stopped dock permission")
-        var commandCount=0
-        for selector in [#selector(FlowApp.start),#selector(FlowApp.stop),#selector(FlowApp.restart)] {
-          if selector == #selector(FlowApp.restart) {
-            let item=delegate.overflowMenu().items.first { $0.action == selector }!
-            check(item.title == "미리보기 재시작" && delegate.validateMenuItem(item),"restart menu")
-            check(NSApp.sendAction(selector,to:item.target,from:item),"restart target/action")
-          } else {
-            check(slot.action == selector && slot.isEnabled && slot.target === delegate,"dynamic service slot wiring")
-            slot.performClick(nil)
-          }
-          check(!slot.isEnabled && slot.symbolName == "arrow.triangle.2.circlepath","busy slot transition")
-          commandCount += 1
+        check(!menuItem(delegate, "웹 뷰어에서 열기").isEnabled && menuItem(delegate, "미리보기 주소 복사").isEnabled, "stopped menu")
+        var commandCount = 0
+        for title in ["미리보기 시작", "미리보기 재시작", "미리보기 중지"] {
+          invoke(menuItem(delegate, title)); commandCount += 1
           waitUntil("service effect") { services.actions.count == commandCount }
-          if selector != #selector(FlowApp.stop) {
-            let expectedProbes=commandCount == 1 ? 1 : 2
-            waitUntil("readiness probe") { probes.count == expectedProbes };probes.last?(.ready)
+          if title != "미리보기 중지" {
+            let expected = commandCount == 1 ? 1 : 2
+            waitUntil("readiness probe") { probes.count == expected }; probes.last?(.ready)
           }
-          waitUntil("service settled") { delegate.snapshot?.isBusy == false && delegate.snapshot?.phase == (selector == #selector(FlowApp.stop) ? .stopped : .ready) }
-          let running=selector != #selector(FlowApp.stop)
-          check(slot.symbolName == (running ? "stop.fill" : "play.fill") && slot.showsRunningIndicator == running,"service icon/dot")
-          check(external.isEnabled == running && copy.isEnabled == running,"dynamic dock availability")
-          check(delegate.brandMark.phase == (running ? .completed : .offline),"dynamic header")
-          capture(NSStringFromSelector(selector)+"-settled")
+          waitUntil("service settled") { delegate.snapshot?.isBusy == false && delegate.snapshot?.phase == (title == "미리보기 중지" ? .stopped : .ready) }
+          check(!card(delegate).statusLabel.stringValue.isEmpty, "card status")
         }
-        check(services.actions == ["start","stop","restart"] && opens.isEmpty && delegate.readingIntent == 3,"service effects")
-        let read=delegate.controls[#selector(FlowApp.openPreview)]!
-        read.performClick(nil);waitUntil("explicit Read probe") { probes.count == 3 }
-        capture("reading-busy")
-        check(!read.isEnabled && !slot.isEnabled && delegate.picker.isEnabled,"reading control policy")
-        check(!delegate.status.isHiddenOrHasHiddenAncestor && delegate.window.frame.height == 272,"reading banner")
-        probes.last?(.ready);waitUntil("Read completes") { opens.count == 1 }
+        check(services.actions == ["start", "restart", "stop"], "service actions")
+        card(delegate).openButton.performClick(nil); waitUntil("read probe") { probes.count == 3 }
+        check(!card(delegate).openButton.isEnabled && !delegate.status.isHiddenOrHasHiddenAncestor, "reading busy")
+        probes.last?(.ready); waitUntil("read completes") { opens.count == 1 }
         capture("read-ready")
-        check(services.actions == ["start","stop","restart","start"] && delegate.readingIntent == 4,"explicit Read lifecycle")
       }
-      check(!delegate.window.isVisible && NSApp.activationPolicy() == .prohibited,"offscreen policy")
+      check(!delegate.window.isVisible && NSApp.activationPolicy() == .prohibited, "offscreen policy")
 '''
         text=text.replace('    case "timeline-owner":',cases+'\n    case "timeline-owner":',1)
         if text==original.read_text():raise RuntimeError('Existing fixture instrumentation point changed')
@@ -1682,6 +1660,23 @@ class IdentityHomeFeedbackTests(unittest.TestCase):
     def test_editor_consent_close_paths(self):
         result=subprocess.run([str(self.binary),'editor-consent-menu'],cwd=ROOT,capture_output=True,text=True,timeout=20)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+def load_tests(loader, tests, pattern):
+    """Expand OR-separated -k names without turning an empty selection into a pass."""
+    patterns = loader.testNamePatterns
+    if not patterns or not any(' or ' in name for name in patterns):
+        return tests
+    loader.testNamePatterns = [
+        '*' + name.strip().strip('*') + '*'
+        for expression in patterns for name in expression.split(' or ')
+    ]
+    try:
+        cases = (case for case in globals().values() if isinstance(case, type)
+                 and issubclass(case, unittest.TestCase))
+        return unittest.TestSuite(loader.loadTestsFromTestCase(case) for case in cases)
+    finally:
+        loader.testNamePatterns = patterns
+
 
 if __name__ == '__main__':
     import sys

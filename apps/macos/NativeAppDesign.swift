@@ -31,18 +31,21 @@ enum NativeAppDesign {
         static let section: CGFloat = 20, page: CGFloat = 28
     }
     enum Shape {
+        static let cardRadius: CGFloat = 14
         static let controlRadius: CGFloat = 6, panelRadius: CGFloat = 10
         static let floatingRadius: CGFloat = 16, minimumControlHeight: CGFloat = 32
         static let stroke: CGFloat = 1, strongStroke: CGFloat = 2, focusStroke: CGFloat = 3
     }
     enum Typography {
-        enum Role: CaseIterable { case brandTitle, heading, control, caption }
+        enum Role: CaseIterable { case brandTitle, heading, control, caption, headerBrand, sectionHeading, cardTitle }
         static func font(_ role: Role, scale: CGFloat = 1) -> NSFont {
             let scale = scale.isFinite ? max(1, scale) : 1
             switch role {
             case .brandTitle:
                 let base = NSFont.systemFont(ofSize: 23 * scale, weight: .light)
                 return base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: base.pointSize) } ?? base
+            case .headerBrand, .cardTitle: return .systemFont(ofSize: 17 * scale, weight: .semibold)
+            case .sectionHeading: return .systemFont(ofSize: 22 * scale, weight: .semibold)
             case .heading: return .systemFont(ofSize: 17 * scale, weight: .semibold)
             case .control: return .systemFont(ofSize: 13 * scale, weight: .medium)
             case .caption: return .systemFont(ofSize: 12 * scale)
