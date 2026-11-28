@@ -176,7 +176,7 @@ private func verifyMinimalHome(_ app: FlowApp, profile: Profile) {
   let views = allDescendants(of: root)
   check(app.window.titleVisibility == .hidden && app.window.titlebarAppearsTransparent && app.window.titlebarSeparatorStyle == .none, "Home chrome")
   check(app.window.styleMask.contains(.resizable) && app.window.minSize == NSSize(width: 520, height: 440), "resizable Home minimum")
-  check(app.window.frame.size == NSSize(width: 760, height: 620), "library default geometry")
+  check(app.window.frame.size == NSSize(width: 760, height: 656), "library default geometry")
   check(home.header.frame.height == 56 && home.header.frame.minY >= root.bounds.height - app.window.contentLayoutRect.height, "traffic-light-safe header")
   check(app.brandMark.frame.size == NSSize(width: 32, height: 30), "brand size")
   let headerButtons = allDescendants(of: home.header).compactMap { $0 as? NativeDesignButton }
@@ -397,7 +397,7 @@ struct FlowAppTests {
     delegate.settings = Settings(selectedID: profile.id, profiles: [profile, other])
     try store.save(delegate.settings)
     delegate.buildWindow()
-    check(delegate.window.frame.size == NSSize(width: 760, height: 620), "initial Home frame before session snapshot")
+    check(delegate.window.frame.size == NSSize(width: 760, height: 656), "initial Home frame before session snapshot")
     check(delegate.status.isHiddenOrHasHiddenAncestor, "initial populated Home banner must be collapsed")
     delegate.populate()
     defer {
@@ -1237,6 +1237,14 @@ struct FlowAppTests {
       check(shortHeight < 94 && card.preferredHeight(width: 300) > shortHeight, "card measured height")
       card.update(profile: profile, state: .stopped, active: false, disambiguate: true, enabled: true)
       check(card.preferredHeight(width: 300) > shortHeight, "duplicate subtitle height")
+      var duplicate = profile; duplicate.id = "duplicate"; duplicate.root = root.appendingPathComponent("duplicate").path
+      var fourth = other; fourth.id = "fourth"; fourth.name = "Fourth project"
+      home.reconcile([profile, duplicate, other, fourth], activeID: profile.id, states: [:], busy: false)
+      home.layoutSubtreeIfNeeded()
+      let viewport = home.scrollView.contentView.bounds
+      check(home.visibleIDs.count == 4 && home.refreshButton.frame.maxY <= viewport.maxY &&
+        home.refreshButton.frame.minX == home.documentList.frame.minX, "four cards and refresh fit initial viewport")
+      home.reconcile([profile, other], activeID: profile.id, states: [:], busy: false)
       home.frame.size.width = 520; home.layout()
       check(abs(home.searchField.frame.width - home.documentList.frame.width) < 0.1, "compact search width")
       check(home.refreshButton.frame.minX == home.documentList.frame.minX && home.refreshButton.designRole == .accentGhost, "refresh alignment")
@@ -1393,10 +1401,32 @@ struct FlowAppTests {
       check(views.filter { ($0 as? NSButton)?.title == "닫기" }.count == 1, "single close")
       check(!views.contains { $0.identifier?.rawValue == "settings.save" }, "app has no save")
       let disclosure = views.first { $0.identifier?.rawValue == "settings.serviceDetails" } as! NSButton
-      check(disclosure.bezelStyle == .inline, "service disclosure must not be a checkbox")
+      check(!disclosure.isBordered && disclosure.alignment == .left && disclosure.imagePosition == .imageLeading && disclosure.imageHugsTitle, "disclosure layout")
+      check(disclosure.accessibilityLabel() == "서비스 상태" && disclosure.font?.pointSize == 13.5, "disclosure label and typography")
+      func luminance(_ color: NSColor) -> CGFloat {
+        let rgb = color.usingColorSpace(.sRGB)!
+        func linear(_ x: CGFloat) -> CGFloat { x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
+      }
+      for setting in [1, 2] {
+        delegate.appearanceMode.selectItem(at: setting); delegate.changeAppearanceMode()
+        let appearance = disclosure.effectiveAppearance
+        appearance.performAsCurrentDrawingAppearance {
+          let palette = NativeAppDesign.palette(.current(appearance: appearance))
+          let titleColor = disclosure.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as! NSColor
+          let ink = luminance(palette.ink), panel = luminance(palette.panel)
+          check(abs(luminance(titleColor) - ink) < 0.001 && abs(luminance(disclosure.contentTintColor!) - ink) < 0.001, "disclosure ink and icon tint")
+          check((max(ink, panel) + 0.05) / (min(ink, panel) + 0.05) >= 7, "disclosure contrast")
+        }
+      }
       check(disclosure.image?.name() == NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?.name(), "collapsed chevron")
       disclosure.performClick(nil)
-      check(disclosure.image != nil, "service disclosure chevron")
+      check(disclosure.image?.name() == NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?.name(), "expanded chevron")
+      let reveal = views.first { $0.identifier?.rawValue == "settings.revealSettings" }!
+      let actions = reveal.superview as! NSStackView
+      check(actions.distribution == .fillEqually && actions.spacing == 8 && actions.arrangedSubviews.count == 2, "balanced service actions")
+      disclosure.performClick(nil)
+      check(disclosure.image?.name() == NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?.name(), "collapsed chevron after toggle")
       check(delegate.fields.values.allSatisfy { !$0.isEnabled }, "empty fields disabled")
       delegate.appearanceMode.selectItem(at: 2); delegate.changeAppearanceMode()
       check(delegate.appearanceDefaults.string(forKey: "LagrangianAppearanceMode") == "dark", "appearance persisted")
@@ -1576,7 +1606,7 @@ struct FlowAppTests {
         // Passive state changes retain the captured failure and its log action.
         let showFailure = phase == .failed || delegate.failedProfile != nil
         let showBanner = busy || showFailure
-        check(delegate.window.frame.size == NSSize(width: 760, height: 620), "banner-only window expansion")
+        check(delegate.window.frame.size == NSSize(width: 760, height: 656), "banner-only window expansion")
         check(delegate.status.isHiddenOrHasHiddenAncestor != showBanner, "banner visibility")
         check(!delegate.status.stringValue.contains("raw English") && !delegate.status.stringValue.contains(profile.url), "Home leaked diagnostic text")
         check(delegate.controls[#selector(FlowApp.openLogs)]!.isHidden == !showFailure, "inline log action only on error")

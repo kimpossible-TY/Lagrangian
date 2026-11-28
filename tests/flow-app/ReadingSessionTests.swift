@@ -544,7 +544,7 @@ enum ReadingSessionTests {
     try spin { app.snapshot?.phase == .failed }
     try require(app.snapshot!.detail.contains("서비스가 아직"), "unavailable diagnostic was lost")
     try require(app.brandMark.phase == .error && app.status.stringValue == "「\(profile.name)」 작업을 완료하지 못했습니다. 로그를 확인해 주세요.", "localized inline error missing")
-    try require(!app.status.isHiddenOrHasHiddenAncestor && app.window.frame.height == 620, "error banner must preserve library size")
+    try require(!app.status.isHiddenOrHasHiddenAncestor && app.window.frame.height == 656, "error banner must preserve library size")
     try require(app.serviceToggleButton.symbolName == "exclamationmark.triangle.fill", "error service icon")
     try require(app.nativeWindow == nil && !app.window.isVisible, "unavailable read activated a window")
     try require(!app.enabled(#selector(FlowApp.toggleLogin)), "isolated login mutation enabled")

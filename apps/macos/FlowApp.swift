@@ -663,13 +663,13 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
   }
   func buildWindow() {
     window = NativeReaderEditingWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 760, height: 620),
+      contentRect: NSRect(x: 0, y: 0, width: 760, height: 656),
       styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
     NativeChrome.install(on: window)
     window.title = LagrangianIdentity.appName
     window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true; window.titlebarSeparatorStyle = .none
     window.minSize = NSSize(width: 520, height: 440)
-    window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 760, height: 620)), display: false)
+    window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 760, height: 656)), display: false)
     (window as? NativeReaderEditingWindow)?.fixtureMode = fixtureMode
     window.isReleasedWhenClosed = false; window.center()
     brandMark.identifier = .init("home.brandMark")
@@ -804,7 +804,13 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     let caption = label(isolated ? "격리된 개발 모드에서는 자동 실행을 사용할 수 없습니다." : "Mac을 켤 때 Lagrangian을 자동으로 시작합니다.")
     card([label("앱 동작", section: true), loginCheckbox, caption], in: appBody)
     let disclosure = NSButton(title: "서비스 상태", target: self, action: #selector(toggleServiceDetails(_:)))
-    disclosure.bezelStyle = .inline; disclosure.imagePosition = .imageLeading
+    disclosure.isBordered = false; disclosure.alignment = .left
+    disclosure.imagePosition = .imageLeading; disclosure.imageHugsTitle = true
+    disclosure.font = .systemFont(ofSize: 13.5, weight: .semibold)
+    let ink = NativeChrome.color(\.ink)
+    disclosure.contentTintColor = ink
+    disclosure.attributedTitle = NSAttributedString(string: " 서비스 상태", attributes: [.foregroundColor: ink, .font: disclosure.font!])
+    disclosure.setAccessibilityLabel("서비스 상태")
     disclosure.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
     disclosure.identifier = .init("settings.serviceDetails")
     let reveal = button("설정 파일 보기", #selector(revealSettings)); reveal.identifier = .init("settings.revealSettings")
@@ -814,7 +820,9 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     let divider = NSBox(); divider.boxType = .separator
     let statusRow = stack([label("실행 상태"), NSView(), serviceSummary], horizontal: true)
     let checkRow = stack([label("마지막 확인"), NSView(), serviceLastCheck], horizontal: true)
-    [divider, statusRow, checkRow, stack([reveal, guideButton], horizontal: true)].forEach {
+    let actions = stack([reveal, guideButton], horizontal: true, spacing: 8)
+    actions.distribution = .fillEqually
+    [divider, statusRow, checkRow, actions].forEach {
       serviceDetails.addArrangedSubview($0)
       $0.widthAnchor.constraint(equalTo: serviceDetails.widthAnchor).isActive = true
     }

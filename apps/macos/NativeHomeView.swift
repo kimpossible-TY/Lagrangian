@@ -32,7 +32,7 @@ final class NativeHomeView: NSView, NSSearchFieldDelegate {
   init(brandMark: NativeBrandMarkView, add: NSButton, settings: NSButton, status: NSTextField,
        activity: NSProgressIndicator, logs: NSButton, emptyAdd: NSButton, clearSearch: NSButton) {
     self.settingsButton = settings
-    super.init(frame: NSRect(x: 0, y: 0, width: 760, height: 620))
+    super.init(frame: NSRect(x: 0, y: 0, width: 760, height: 656))
     identifier = .init("home.library")
     header.identifier = .init("home.header")
     let brand = NSTextField(labelWithString: "Lagrangian")
