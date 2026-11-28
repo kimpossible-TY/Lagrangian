@@ -421,8 +421,8 @@ dialog {
   box-shadow: var(--shadow-card);
   width: min(36rem, calc(100% - 2rem));
   max-width: calc(100% - 2rem);
-  max-height: min(84vh, 680px);
-  max-height: min(84dvh, 680px);
+  max-height: min(90vh, 700px);
+  max-height: min(90dvh, 700px);
   overflow: hidden;
   padding: 0;
   margin: auto;
@@ -440,7 +440,7 @@ dialog::backdrop {
   align-items: center;
   gap: var(--space-4);
   flex: 0 0 auto;
-  padding: 1rem 1.25rem;
+  padding: 0.625rem 1.25rem;
   margin: 0;
   border-bottom: 1px solid var(--line);
 }
@@ -448,7 +448,7 @@ dialog::backdrop {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 1rem 1.25rem 1.25rem;
+  padding: 0.75rem 1.25rem 0.875rem;
 }
 .settings-heading h2 {
   margin: 0;
@@ -466,12 +466,12 @@ dialog::backdrop {
   width: min(14rem, 65%);
 }
 .panel {
-  margin-bottom: var(--space-3);
+  margin-bottom: 0.625rem;
   border: 1px solid var(--line);
   border-radius: var(--radius-medium);
   background: var(--surface);
   box-shadow: var(--shadow-card);
-  padding: var(--space-4);
+  padding: 0.75rem 1rem;
   overflow-wrap: anywhere;
 }
 .service-panel {
@@ -493,6 +493,7 @@ dialog::backdrop {
 .service-panel summary::before,
 .host-unlock summary::before {
   content: "▸";
+  font-size: 1.05em;
 }
 .service-panel[open] summary {
   border-bottom: 1px solid var(--line);
@@ -504,7 +505,7 @@ dialog::backdrop {
   content: "▾";
 }
 .panel h2 {
-  margin-bottom: var(--space-4);
+  margin-bottom: 0.5rem;
   font-size: 1.0625rem;
   line-height: 1.4;
   font-weight: 650;
@@ -527,6 +528,12 @@ dialog::backdrop {
 #management-hint,
 #inventory-message {
   word-break: keep-all;
+}
+#management-hint {
+  margin-bottom: 0.5rem;
+}
+#account-controls .help {
+  margin-bottom: 0;
 }
 .host-unlock-body,
 #account-controls {
@@ -567,12 +574,16 @@ dd {
   overflow-wrap: anywhere;
 }
 .model-section:has(#models:not([hidden])) {
-  margin-top: var(--space-4);
-  padding-top: var(--space-3);
+  margin-top: 0.5rem;
+  padding-top: 0.5rem;
   border-top: 1px solid var(--line);
 }
 dl > div:last-child {
   border-bottom: 0;
+}
+#model-notice:empty,
+#model-list:empty {
+  display: none;
 }
 #model-list {
   padding-inline-start: 1.25rem;

@@ -430,7 +430,7 @@ test("settings cards and dial retain opaque contrast and disclosure styling", ()
 
 test("settings layout pins the heading and scrolls the body", () => {
   assert.equal(style("dialog").overflow, "hidden");
-  assert.equal(style("dialog")["max-height"], "min(84dvh, 680px)");
+  assert.equal(style("dialog")["max-height"], "min(90dvh, 700px)");
   assert.equal(style("dialog").padding, "0");
   assert.equal(style("dialog").display, undefined);
   assert.equal(style("dialog[open]").display, "flex");
@@ -439,6 +439,8 @@ test("settings layout pins the heading and scrolls the body", () => {
   assert.equal(style(".settings-body").flex, "1 1 auto");
   assert.equal(style(".settings-body")["min-height"], "0");
   assert.equal(style(".settings-body")["overflow-y"], "auto");
+  for (const selector of ["#model-notice:empty", "#model-list:empty"])
+    assert.equal(style(selector).display, "none", selector);
   for (const selector of [
     ".panel",
     ".connection-state",
