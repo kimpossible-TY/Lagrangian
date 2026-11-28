@@ -764,7 +764,7 @@ struct FlowAppTests {
     case "library-cancel-preparation":
       delegate.openPreview()
       waitUntil("A preparation") { !probes.isEmpty && delegate.homeView.cards[profile.id]?.state == .preparing }
-      delegate.showSettings()
+      delegate.showProjectSettings()
       delegate.picker.selectItem(at: 1); delegate.selectProfile()
       waitUntil("Settings selects B") { !delegate.mutating && delegate.active?.id == other.id }
       delegate.refreshHomeStatus()
@@ -967,7 +967,7 @@ struct FlowAppTests {
         check(effects.last == environment.logRoot.appendingPathComponent("other.err.log"), "initial B log target lost")
         storage.failSave = false
         if invalidPort {
-          delegate.showSettings()
+          delegate.showProjectSettings()
           delegate.fields["port"]!.stringValue = "not-a-number"
           delegate.openPreview()
         } else {
@@ -1057,7 +1057,7 @@ struct FlowAppTests {
 
       // Explicit selection-save failures also replace attribution and reconcile
       // prior cards, even though successful Settings selection preserves H4.
-      delegate.showSettings()
+      delegate.showProjectSettings()
       delegate.picker.selectItem(at: 0); delegate.selectProfile()
       waitUntil("explicit A selection-save failure") { !delegate.mutating && delegate.failedProfile?.id == profile.id }
       check(delegate.homeView.cards[other.id]?.state == .stopped && delegate.homeView.cards[profile.id]?.state == .failed,
@@ -1077,7 +1077,7 @@ struct FlowAppTests {
         NSApp.windows.allSatisfy { !$0.isVisible }, "fixture escaped injected headless operations")
     case "library-settings-switch-discards-edits":
       waitUntil("initial inventory") { !delegate.refreshingStatus }
-      delegate.showSettings()
+      delegate.showProjectSettings()
       let pendingRoot = root.appendingPathComponent("pending-project")
       try FileManager.default.createDirectory(at: pendingRoot, withIntermediateDirectories: true)
       try Data("Pending".utf8).write(to: pendingRoot.appendingPathComponent("pending.typ"))
@@ -1203,7 +1203,7 @@ struct FlowAppTests {
       delegate.openExternalURL = { effects.append($0); return true }
       delegate.session.reportFailure(FlowError(message: "A failed"))
       check(delegate.failedProfile?.id == profile.id, "A failure missing")
-      delegate.showSettings()
+      delegate.showProjectSettings()
       delegate.picker.selectItem(at: 1); delegate.selectProfile()
       waitUntil("H4 selection switched to B") { !delegate.mutating && delegate.active?.id == other.id && delegate.snapshot?.phase == .stopped }
       check(delegate.status.stringValue == "「Reading fixture」 작업을 완료하지 못했습니다. 로그를 확인해 주세요.", "selection lost A failure banner")
@@ -1376,20 +1376,21 @@ struct FlowAppTests {
       root.layoutSubtreeIfNeeded()
       let views = allDescendants(of: root)
       let scroll = views.first { $0.identifier?.rawValue == "settings.scrollView" } as! NSScrollView
-      check(sheet.frame.width <= 520 && sheet.frame.height <= 440, "sheet fits minimum parent")
-      check(scroll.documentView!.frame.height > scroll.contentSize.height, "settings scrollable body")
-      let original = scroll.contentView.bounds.origin
-      scroll.contentView.scroll(to: NSPoint(x: 0, y: 150)); scroll.reflectScrolledClipView(scroll.contentView)
-      check(scroll.contentView.bounds.origin != original, "settings body actually scrolls")
-      for id in ["settings.headerClose", "settings.close", "settings.save"] {
-        let control = views.first { $0.identifier?.rawValue == id }!
-        check(root.bounds.contains(control.convert(control.bounds, to: root)), "fixed settings action clipped")
-        check(!control.isDescendant(of: scroll), "fixed actions must not scroll")
-      }
+      check(sheet.frame.width == 440, "compact app sheet width")
+      check(scroll.contentView.bounds.origin == .zero, "app sheet starts at top")
+      let topCard = views.first { $0.identifier?.rawValue == "settings.section.화면 설정" }!
+      check(scroll.contentView.bounds.contains(topCard.convert(topCard.bounds, to: scroll.contentView)), "app top card clipped")
+      check(views.filter { ($0 as? NSButton)?.title == "닫기" }.count == 1, "single close")
+      check(!views.contains { $0.identifier?.rawValue == "settings.save" }, "app has no save")
+      let disclosure = views.first { $0.identifier?.rawValue == "settings.serviceDetails" } as! NSButton
+      check(disclosure.bezelStyle == .inline, "service disclosure must not be a checkbox")
+      check(disclosure.image?.name() == NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?.name(), "collapsed chevron")
+      disclosure.performClick(nil)
+      check(disclosure.image != nil, "service disclosure chevron")
       check(delegate.fields.values.allSatisfy { !$0.isEnabled }, "empty fields disabled")
       delegate.appearanceMode.selectItem(at: 2); delegate.changeAppearanceMode()
       check(delegate.appearanceDefaults.string(forKey: "LagrangianAppearanceMode") == "dark", "appearance persisted")
-      check(NSApp.appearance?.name == .darkAqua && sheet.appearance?.name == .darkAqua && delegate.window.appearance?.name == .darkAqua, "immediate native appearance")
+      check(NSApp.appearance?.name == .darkAqua && sheet.appearance?.name == .darkAqua && delegate.projectSettingsWindow?.appearance?.name == .darkAqua && delegate.window.appearance?.name == .darkAqua, "immediate native appearance")
       delegate.closeSettings(); delegate.showSettings()
       check(delegate.appearanceMode.indexOfSelectedItem == 2 && NSApp.appearance?.name == .darkAqua, "close retains immediate app setting")
       let after = try Data(contentsOf: environment.support.appendingPathComponent("profiles.json"))
@@ -1781,10 +1782,9 @@ struct FlowAppTests {
       check(!delegate.isSettingsPresented, "settings sheet should start closed")
       check(delegate.enabled(#selector(FlowApp.showSettings)), "showSettings should be enabled with active project")
       let saveButton = delegate.controls[#selector(FlowApp.save)]!
-      let revealButton = delegate.controls[#selector(FlowApp.revealSettings)]!
-      let closeButton = delegate.controls[#selector(FlowApp.closeSettings)]!
+            let closeButton = delegate.controls[#selector(FlowApp.closeProjectSettings)]!
       let browseButton = delegate.controls[#selector(FlowApp.browseRoot)]!
-      guard let sheetRoot = delegate.settingsWindow?.contentView else { fatalError("settings window missing") }
+      guard let sheetRoot = delegate.projectSettingsWindow?.contentView else { fatalError("settings window missing") }
       let sheetViews = allDescendants(of: sheetRoot)
       let nameLabel = sheetViews.first { $0.identifier?.rawValue == "settings.projectName" } as! NSTextField
       let pathLabel = sheetViews.first { $0.identifier?.rawValue == "settings.entryPath" } as! NSTextField
@@ -1792,15 +1792,28 @@ struct FlowAppTests {
       check(pathLabel.lineBreakMode == .byTruncatingHead, "Settings path truncation")
       let homeViews = allDescendants(of: delegate.window.contentView!)
       check(!homeViews.contains(saveButton), "save button must live only in settings sheet")
-      check(sheetViews.contains(saveButton) && sheetViews.contains(revealButton) && sheetViews.contains(closeButton) && sheetViews.contains(browseButton), "settings sheet controls missing")
+      check(sheetViews.contains(saveButton) && sheetViews.contains(closeButton) && sheetViews.contains(browseButton), "settings sheet controls missing")
       check(["name", "root", "entry", "fonts", "packages", "port", "publicURL"].allSatisfy { key in
         delegate.fields[key].map { sheetViews.contains($0) } == true
       }, "all 7 profile fields must live in settings sheet")
 
-      check(NSApp.sendAction(#selector(FlowApp.showSettings), to: delegate, from: nil), "showSettings action failed")
+      check(NSApp.sendAction(#selector(FlowApp.showProjectSettings), to: delegate, from: nil), "showSettings action failed")
       check(delegate.isSettingsPresented, "showSettings did not open settings sheet")
       check(!delegate.window.isVisible && NSApp.activationPolicy() == .prohibited, "showSettings violated offscreen policy")
 
+      sheetRoot.layoutSubtreeIfNeeded()
+      let scroll = sheetViews.first { $0.identifier?.rawValue == "settings.scrollView" } as! NSScrollView
+      check(scroll.contentView.bounds.origin == .zero, "project sheet starts at top")
+      let topCard = sheetViews.first { $0.identifier?.rawValue == "settings.section.기본 정보" }!
+      check(scroll.contentView.bounds.contains(topCard.convert(topCard.bounds, to: scroll.contentView)), "project top card clipped")
+      let folder = delegate.fields["root"]!.convert(delegate.fields["root"]!.bounds, to: sheetRoot)
+      let browseFrame = browseButton.convert(browseButton.bounds, to: sheetRoot)
+      check(abs(folder.midY - browseFrame.midY) < 2 && browseFrame.minX >= folder.maxX, "browse inline")
+      let portFrame = delegate.fields["port"]!.convert(delegate.fields["port"]!.bounds, to: sheetRoot)
+      let urlFrame = delegate.fields["publicURL"]!.convert(delegate.fields["publicURL"]!.bounds, to: sheetRoot)
+      check(abs(portFrame.midY - urlFrame.midY) < 2 && urlFrame.minX >= portFrame.maxX, "port and URL columns")
+      check(!closeButton.isDescendant(of: scroll) && !saveButton.isDescendant(of: scroll), "fixed footer")
+      check(delegate.projectSettingsWindow?.contentMinSize == NSSize(width: 460, height: 440), "project minimum size")
       let homePhaseBeforeSettingsError = delegate.snapshot?.phase
       delegate.fields["port"]!.stringValue = "bad-port"
       saveButton.performClick(nil)
@@ -1835,7 +1848,7 @@ struct FlowAppTests {
       probes.removeAll()
       opens.removeAll()
 
-      delegate.showSettings()
+      delegate.showProjectSettings()
       delegate.fields["port"]!.stringValue = String(profile.port)
       delegate.fields["name"]!.stringValue = "Sheet updated"
       saveButton.performClick(nil)
@@ -1850,7 +1863,7 @@ struct FlowAppTests {
       delegate.settings.profiles[0].root = longDir.path
       delegate.settings.profiles[0].name = String(repeating: "긴 프로젝트 이름 ", count: 30)
       delegate.populate()
-      delegate.showSettings()
+      delegate.showProjectSettings()
       check(delegate.isSettingsPresented, "reopening settings sheet failed")
       delegate.settingsStatus.stringValue = "1줄 오류 메시지: 경로 확인 필요\n2줄 오류 메시지: 프로젝트 설정을 다시 확인하세요\n3줄 오류 메시지: 포트와 진입 파일을 확인하세요"
       delegate.settingsStatus.isHidden = false
@@ -1859,7 +1872,7 @@ struct FlowAppTests {
       let pathFrame = pathLabel.convert(pathLabel.bounds, to: sheetRoot)
       check(nameFrame.width <= sheetRoot.bounds.width && pathFrame.width <= sheetRoot.bounds.width, "long Settings header width clipped")
       check(!nameFrame.intersects(pathFrame), "Settings name and entry path collide")
-      check(delegate.settingsWindow!.frame.width <= 580, "settings sheet width blew up: \(delegate.settingsWindow!.frame.width)")
+      check(delegate.projectSettingsWindow!.frame.width <= 580, "settings sheet width blew up: \(delegate.projectSettingsWindow!.frame.width)")
       check(sheetRoot.bounds.width <= 580, "settings sheet content width blew up: \(sheetRoot.bounds.width)")
       let settingsScroll = allDescendants(of: sheetRoot).first { $0.identifier?.rawValue == "settings.scrollView" } as! NSScrollView
       check(settingsScroll.documentView!.frame.width <= settingsScroll.contentView.bounds.width + 0.5, "settings document exceeds scroll content width")
