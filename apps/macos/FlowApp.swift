@@ -1046,7 +1046,12 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
   func render(_ snapshot: ReadingSessionSnapshot) {
     let previousMessage = status.stringValue
-    let finishedPreparation = self.snapshot?.isBusy == true && !snapshot.isBusy
+    let wasBusy = self.snapshot?.isBusy == true
+    let finishedPreparation = wasBusy && !snapshot.isBusy
+    // A passive readiness probe observes the active service; it cannot replace
+    // a captured failure belonging to another project.
+    let preserveForeignFailure = snapshot.phase == .failed && !wasBusy &&
+      failedProfile != nil && failedProfile?.id != snapshot.profileID
     self.snapshot = snapshot
     // Cancellation and selection publish a new snapshot; only its current
     // preparation may retain a hollow-circle card.
@@ -1055,13 +1060,12 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
       cardStates[id] = runningProfileIDs.contains(id) ? .running : .stopped
     }
     if snapshot.isBusy && !mutating && !selectingProfile { clearFailureDisplay() }
+    if snapshot.phase == .failed && !preserveForeignFailure {
+      setFailureDisplay(for: settings.profiles.first { $0.id == snapshot.profileID }, detail: snapshot.detail)
+    }
     if let id = snapshot.profileID {
       if snapshot.pid != nil { runningProfileIDs.insert(id) } else { runningProfileIDs.remove(id) }
-      cardStates[id] = snapshot.phase == .failed || failedProfile?.id == id ? .failed : (snapshot.isBusy || snapshot.phase == .running ? .preparing : (snapshot.pid != nil ? .running : .stopped))
-    }
-    if snapshot.phase == .failed {
-      failedProfile = settings.profiles.first { $0.id == snapshot.profileID }
-      failureDetail = snapshot.detail
+      cardStates[id] = (snapshot.phase == .failed && !preserveForeignFailure) || failedProfile?.id == id ? .failed : (snapshot.isBusy || snapshot.phase == .running ? .preparing : (snapshot.pid != nil ? .running : .stopped))
     }
     let retry = failedProfile?.id == active?.id && active != nil
     let read = controls[#selector(openPreview)] as? NativeDesignButton
@@ -1198,6 +1202,12 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     failedProfile = nil
     failureDetail = nil
   }
+  private func setFailureDisplay(for profile: Profile?, detail: String) {
+    if failedProfile?.id != profile?.id { clearFailureDisplay() }
+    failedProfile = profile
+    failureDetail = detail
+    if let id = profile?.id { cardStates[id] = .failed }
+  }
   func mutate<T>(
     _ message: String, reportFailureToSession: Bool = true, failureProfile: Profile? = nil, onFailure: ((Error) -> Void)? = nil,
     work: @escaping () throws -> T, success: @escaping (T) -> Void
@@ -1224,9 +1234,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if self.snapshot?.profileID != self.active?.id { self.session.select(self.active) }
         if reportFailureToSession {
           if let failureProfile {
-            self.failedProfile = failureProfile
-            self.failureDetail = error.localizedDescription
-            self.cardStates[failureProfile.id] = .failed
+            self.setFailureDisplay(for: failureProfile, detail: error.localizedDescription)
           } else {
             self.session.reportFailure(error)
           }
@@ -1265,6 +1273,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   @MainActor @objc func selectProfile() {
     guard !mutating, picker.indexOfSelectedItem >= 0 else { return }
     let id = settings.profiles[picker.indexOfSelectedItem].id
+    discardUnsavedSettingsEdits()
     readingIntent += 1
     cancelPendingCrossProjectTransition()
     crossProjectNavigationStack = CrossProjectNavigationStack()

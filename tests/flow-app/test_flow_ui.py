@@ -64,6 +64,8 @@ class ReadingUI(unittest.TestCase):
     def test_failure_observes_external_stop(self): self.scenario('library-failure-external-stop')
     def test_failure_observes_external_start(self): self.scenario('library-failure-external-start')
     def test_inactive_selection_failure_preserves_running_session_and_delayed_observation(self): self.scenario('library-selection-failure-session-isolation')
+    def test_passive_probe_failure_preserves_foreign_failure_and_reconciles_replacements(self): self.scenario('library-passive-probe-failure-isolation')
+    def test_settings_project_switch_discards_valid_and_invalid_unsaved_fields(self): self.scenario('library-settings-switch-discards-edits')
 
     def test_library_live_search_and_empty_states(self): self.scenario('library-search')
     def test_library_card_scoped_actions_and_keyboard(self): self.scenario('library-cards')

@@ -941,6 +941,119 @@ struct FlowAppTests {
       delegate.stop()
       check(delegate.failedProfile == nil && delegate.homeView.cards[other.id]?.state == .stopped, "new operation retained B failure")
       check(NSApp.activationPolicy() == .prohibited && NSApp.windows.allSatisfy { !$0.isVisible }, "selection fixture remains headless")
+    case "library-passive-probe-failure-isolation":
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      delegate.start()
+      waitUntil("A running probe") { !probes.isEmpty }
+      probes.last?(.ready)
+      waitUntil("A ready") { delegate.snapshot?.phase == .ready && !delegate.refreshingStatus }
+      storage.failSave = true
+      let beforeSelectionProbeCount = probes.count
+      delegate.performCardAction(.native, profile: other)
+      waitUntil("B selection-save failure and passive A probe") {
+        !delegate.mutating && delegate.failedProfile?.id == other.id && probes.count > beforeSelectionProbeCount
+      }
+      let detail = delegate.failureDetail
+      var effects: [URL] = []
+      delegate.openExternalURL = { effects.append($0); return true }
+      func verifyPassiveIsolation(running: Bool) throws {
+        check(delegate.failedProfile?.id == other.id && delegate.failureDetail == detail,
+          "passive A probe overwrote B failure attribution or detail")
+        check(delegate.status.stringValue == "「Other project」 작업을 완료하지 못했습니다. 로그를 확인해 주세요." &&
+          delegate.homeView.banner.isError && delegate.homeView.cards[other.id]?.state == .failed,
+          "passive A probe erased B banner/card")
+        check(delegate.homeView.cards[profile.id]?.state == (running ? .running : .stopped) &&
+          delegate.serviceToggleButton.showsRunningIndicator == running,
+          "passive A probe contaminated observed service state")
+        let persisted = try store.load()
+        check(delegate.active?.id == profile.id && persisted.selectedID == profile.id,
+          "failed selection changed active A")
+        let logs = delegate.homeView.banner.subviews.first { $0.identifier?.rawValue == "home.errorLogs" } as! NSButton
+        check(!logs.isHidden, "B banner logs hidden")
+        logs.performClick(nil)
+        check(effects.last == environment.logRoot.appendingPathComponent("other.err.log"), "passive probe retargeted B logs")
+      }
+      check(delegate.snapshot?.isBusy == false, "readiness probe must be passive")
+      probes.last?(.failed("passive A readiness failure"))
+      waitUntil("passive A probe failed") { delegate.snapshot?.phase == .failed }
+      try verifyPassiveIsolation(running: true)
+      let probeCount = probes.count
+      delegate.refreshHomeStatus()
+      waitUntil("Home refresh probes A") { !delegate.refreshingStatus && probes.count > probeCount }
+      probes.last?(.failed("another passive A readiness failure"))
+      waitUntil("Home refresh probe failed") { delegate.snapshot?.detail == "another passive A readiness failure" }
+      try verifyPassiveIsolation(running: true)
+      services.setRunningExternally(profile, running: false)
+      delegate.session.refresh()
+      waitUntil("passive A stop observation") { delegate.snapshot?.phase == .stopped }
+      try verifyPassiveIsolation(running: false)
+
+      // A new explicit selection-save failure replaces B and reconciles B's
+      // failed card, even though Settings selection itself preserves H4.
+      delegate.showSettings()
+      delegate.picker.selectItem(at: 0); delegate.selectProfile()
+      waitUntil("explicit A selection-save failure") { !delegate.mutating && delegate.failedProfile?.id == profile.id }
+      check(delegate.homeView.cards[other.id]?.state == .stopped && delegate.homeView.cards[profile.id]?.state == .failed,
+        "replacing stopped B failure left two failed cards")
+      services.setRunningExternally(profile, running: true)
+      let replacementProbeCount = probes.count
+      delegate.session.refresh()
+      waitUntil("observe running A with retained failure") { probes.count > replacementProbeCount }
+      probes.last?(.ready)
+      waitUntil("running A observation ready") { delegate.snapshot?.phase == .ready }
+      delegate.performCardAction(.native, profile: other)
+      waitUntil("explicit B selection-save failure replaces A") { !delegate.mutating && delegate.failedProfile?.id == other.id }
+      check(delegate.homeView.cards[profile.id]?.state == .running && delegate.homeView.cards[other.id]?.state == .failed,
+        "replacing running A failure left two failed cards")
+      delegate.closeSettings()
+      check(services.actions == ["start"] && NSApp.activationPolicy() == .prohibited &&
+        NSApp.windows.allSatisfy { !$0.isVisible }, "fixture escaped injected headless operations")
+    case "library-settings-switch-discards-edits":
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      delegate.showSettings()
+      let pendingRoot = root.appendingPathComponent("pending-project")
+      try FileManager.default.createDirectory(at: pendingRoot, withIntermediateDirectories: true)
+      try Data("Pending".utf8).write(to: pendingRoot.appendingPathComponent("pending.typ"))
+      let pendingFields = ["name": "Unsaved project", "root": pendingRoot.path, "entry": "pending.typ",
+        "fonts": pendingRoot.path, "packages": pendingRoot.path, "port": "23700", "publicURL": "https://localhost:23700"]
+      func verifyFields(_ expected: Profile) throws {
+        let persistedFields = ["name": expected.name, "root": expected.root, "entry": expected.entry,
+          "fonts": expected.fonts.joined(separator: "; "), "packages": expected.packages,
+          "port": String(expected.port), "publicURL": expected.publicURL]
+        check(persistedFields.allSatisfy { delegate.fields[$0.key]?.stringValue == $0.value }, "picker did not reload all seven persisted fields")
+        let edited = try delegate.editedProfile()
+        check(edited == expected, "editedProfile is not bound to newly selected profile")
+        let persisted = try store.load()
+        check(persisted.profiles == [profile, other] && delegate.settings.profiles == persisted.profiles,
+          "switch persisted pending edits into a profile")
+      }
+      for invalid in [false, true] {
+        let target = invalid ? profile : other
+        for (key, value) in pendingFields { delegate.fields[key]!.stringValue = value }
+        if invalid {
+          delegate.fields["port"]!.stringValue = "invalid-port"
+          do { _ = try delegate.editedProfile(); fatalError("invalid pending fields accepted") }
+          catch { /* Switching must discard these without requiring validation. */ }
+        } else {
+          let edited = try delegate.editedProfile()
+          try edited.validate(checkFiles: true)
+        }
+        delegate.picker.selectItem(at: invalid ? 0 : 1); delegate.selectProfile()
+        check(delegate.fields["name"]!.stringValue != pendingFields["name"], "switch retained pending edits during persistence")
+        waitUntil("Settings picker selected target") { !delegate.mutating && delegate.active?.id == target.id }
+        try verifyFields(target)
+        let persisted = try store.load()
+        check(persisted.selectedID == target.id, "picker target not persisted")
+      }
+      storage.failSave = true
+      for (key, value) in pendingFields { delegate.fields[key]!.stringValue = value }
+      delegate.picker.selectItem(at: 1); delegate.selectProfile()
+      waitUntil("failed selection returns to prior profile") { !delegate.mutating && delegate.failedProfile?.id == other.id }
+      check(delegate.active?.id == profile.id && delegate.picker.indexOfSelectedItem == 0, "failed picker selection did not revert")
+      try verifyFields(profile)
+      delegate.closeSettings()
+      check(services.actions.isEmpty && NSApp.activationPolicy() == .prohibited &&
+        NSApp.windows.allSatisfy { !$0.isVisible }, "Settings fixture escaped headless isolation")
     case "library-original-reader-appearance":
       let identity = NativeDocumentIdentity(documentID: "original-theme", serviceID: "fixture", revision: "rev", scope: .fixture)
       let document = NativeReaderDocument(schemaVersion: 1, identity: identity, generation: 1,

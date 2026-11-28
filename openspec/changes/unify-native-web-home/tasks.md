@@ -95,3 +95,21 @@ The three requested commands ran sequentially against the final Swift and test s
 - `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_reading_session.py -v`: exit 0; 29 tests, 0 failures, 0 errors (8.629s).
 
 An earlier run under elevated system load had four AppKit subprocess timeouts and one refresh wait failure; the final run passed without changing time limits. The fixtures use injected services and hidden AppKit windows. Loaded-PDF rendering preservation remains unverified within the headless scope.
+
+## 7. Passive probe isolation and EGM findings on 2c318b9d
+
+- [x] 7.1 Preserve H4 while distinguishing passive foreign readiness failures from active operation failures; centralize failure replacement and reconcile the prior failed card to its observed PID state.
+- [x] 7.2 Add H9 regression coverage for A running, B selection-save failure, failing passive session/Home probes, retained B detail/banner/logs and both running/stopped prior-card reconciliation.
+- [x] 7.3 Add S2 coverage for valid and invalid pending seven-field edits on Settings picker switch, persisted target reload, unchanged prior profile and failed-selection rollback; discard fields immediately on switching.
+- [x] 7.4 Resolve four Major and three Nit findings: domain/reading modes, scale/response target and threshold, Settings draft semantics, presentation authority, separated menu actions/targeting, accepted identity/ticket definitions and accurate H4/passive refresh policy.
+- [x] 7.5 Run the three requested commands sequentially; record fresh results, inspect the five-path diff and artifact cleanliness, and create one Conventional Commit.
+
+### Passive-probe and EGM verification (2026-11-28)
+
+The requested commands ran sequentially against this revision, with `PYTHONDONTWRITEBYTECODE=1` for both Python commands:
+
+- `openspec validate unify-native-web-home --strict`: exit 0.
+- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_flow_ui.py -k ReadingUI -k NativeShell -v`: exit 0; 40 tests, 0 failures, 0 errors (75.957s). Includes the existing H4 selection/banner/log contract, H9 passive readiness failure isolation and prior-card reconciliation, and S2 valid/invalid pending-edit discard plus selection-persistence rollback.
+- `/opt/homebrew/bin/python3 -m unittest tests/flow-app/test_reading_session.py -v`: exit 0; 29 tests, 0 failures, 0 errors (9.963s).
+
+Swift fixtures compiled with warnings as errors and ran offscreen with prohibited activation and injected operations. The diff is limited to the five authorized paths and passes `git diff --check`. `omb-common verify-files` confirms both prohibited files match 2c318b9d byte-for-byte. No untracked files, temporary checkout files or `error.log` remain. No interactive desktop/screen automation, installed-app changes, live launchd operations or Rust builds occurred. The <16ms scale budget is a design target, not a measured benchmark; loaded-PDF rendering and physical screen/VoiceOver delivery remain outside this headless verification scope.
