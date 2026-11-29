@@ -910,3 +910,22 @@ The `e20d008c` post-merge audit remediation (side-note parking, connector routin
 `tools/flow-reader/web/features/session/continuous-sections.js`,
 `tools/flow-reader/web/rendering/annotations.js`.
 Hashes are Git-derived.
+
+The inline Ask floating capsule owner correction registers the following 14 paths from
+`4c29d632a5eede8d37361ba31144bbb4ce4ee608` →
+`9ec1d7101a4db17b3a4f8b2cc621b938f3d65845`:
+`openspec/changes/redesign-inline-ask-floating-capsule/.openspec.yaml`,
+`openspec/changes/redesign-inline-ask-floating-capsule/design.md`,
+`openspec/changes/redesign-inline-ask-floating-capsule/proposal.md`,
+`openspec/changes/redesign-inline-ask-floating-capsule/specs/reader-paragraph-chat/spec.md`,
+`openspec/changes/redesign-inline-ask-floating-capsule/tasks.md`,
+`tools/flow-reader/tests/paragraph-chat-browser.mjs`,
+`tools/flow-reader/tests/test_chat_panel_contrast.mjs`,
+`tools/flow-reader/tests/test_paragraph_chat.mjs`,
+`tools/flow-reader/tests/ui-baseline.mjs`,
+`tools/flow-reader/web/assets.json`,
+`tools/flow-reader/web/features/paragraph-chat/controller.js`,
+`tools/flow-reader/web/features/paragraph-chat/geometry.js`,
+`tools/flow-reader/web/features/paragraph-chat/icons.js`,
+`tools/flow-reader/web/reader.css`.
+Hashes are Git-derived. The 6 new files have null base digests.
