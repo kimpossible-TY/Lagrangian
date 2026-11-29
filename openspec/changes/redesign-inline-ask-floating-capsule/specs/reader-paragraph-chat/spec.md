@@ -1,15 +1,12 @@
+## Purpose
+
+Define the zero-reflow viewport-fixed floating capsule (`>=720px`) and detached keyboard-aware bottom sheet (`<720px`) placement, paragraph-end anchor orbs, and inline quick-study icon actions for attached HTML Reader conversations.
+
 ## ADDED Requirements
 
 ### Requirement: Floating attached conversation placement
 
-The HTML Reader SHALL present attached conversations as bounded viewport-fixed overlays without changing document flow, superseding both `redesign-inline-chat`'s local whitespace and below-paragraph placement and the below-paragraph / mobile-inline fallback placement clauses of `openspec/changes/refine-reader-paragraph-chat/specs/reader-paragraph-chat/spec.md` while retaining that spec's typography and immutable-context contracts.
-
-#### Scenario: Integrating the prerequisite
-
-- **WHEN** this delta is integrated after [`redesign-inline-chat`](../../../redesign-inline-chat/specs/reader-paragraph-chat/spec.md) and [`refine-reader-paragraph-chat`](../../../refine-reader-paragraph-chat/specs/reader-paragraph-chat/spec.md)
-- **THEN** `redesign-inline-chat`'s three requirements (`Compact inline conversation`, `Reading continuity`, and `Default model and concise controls`) retain their non-conflicting contracts, while its conflicting annotation, local whitespace, below-paragraph and resize scenarios are superseded by the contracts here
-- **AND** the below-paragraph and mobile-inline fallback placement clauses of `openspec/changes/refine-reader-paragraph-chat/specs/reader-paragraph-chat/spec.md` (`Document-inline conversation typography`) are superseded by the floating and detached-sheet placement contracts here
-- **AND** `refine-reader-paragraph-chat`'s typography and immutable-context contracts are explicitly retained.
+The HTML Reader SHALL present attached conversations as bounded viewport-fixed overlays in `#reader-chat-overlay-layer` without changing document flow, superseding prior in-flow, local-whitespace, below-paragraph, and mobile-inline placement clauses in `add-reader-paragraph-chat`, `redesign-inline-chat`, and `refine-reader-paragraph-chat` while retaining `refine-reader-paragraph-chat`'s typography and immutable-context contracts.
 
 #### Scenario: Responsive placement without reflow
 
@@ -36,8 +33,8 @@ The HTML Reader SHALL present attached conversations as bounded viewport-fixed o
 #### Scenario: Multiple panels
 
 - **WHEN** multiple conversations are open and one is focused or opened
-- **THEN** the most recently focused or opened conversation renders on top via incremental z-index
-- **AND** initial automatic placement offsets vertically by 32px per collision attempt with another open panel, clamps to bounds, and stops when clear or no distinct bounded candidate remains; incremental z-index controls stacking order when panels overlap so the most recently focused or opened panel appears on top.
+- **THEN** the most recently focused or opened conversation renders on top via incremental z-index within the `90–115` band (above the `60` toolbar and below the `120` modal/dialog layer)
+- **AND** initial automatic placement offsets vertically by 32px per collision attempt with another open panel (up to 8 attempts), clamps to bounds, and falls back to the clamped initial candidate if no clear candidate is found; incremental z-index controls stacking order when panels overlap so the most recently focused or opened panel appears on top.
 
 #### Scenario: Source access and mobile sheet switching
 
@@ -53,7 +50,7 @@ The HTML Reader SHALL present attached conversations as bounded viewport-fixed o
 - **THEN** only the most recently focused or opened conversation remains open as a sheet; the others collapse, reset their drag positions and retain their drafts, models and transcripts
 - **AND** if focus was in a collapsing panel, focus moves to the remaining sheet's source-identifying quote control; otherwise focus and caret remain unchanged.
 - **WHEN** the viewport returns to at least 720px
-- **THEN** that sheet remains open as a floating panel, while collapsed panels reopen only on explicit activation at automatic placement without restoring stale focus.
+- **THEN** that sheet remains open as a floating panel at its retained floating position (subject to clamping) or automatic placement if none was retained, while collapsed panels reopen only on explicit activation at automatic placement without restoring stale focus.
 
 #### Scenario: Morph and resize continuity
 
@@ -88,7 +85,7 @@ The HTML Reader SHALL present attached conversations as bounded viewport-fixed o
 
 ### Requirement: Floating conversation continuity and accessibility
 
-The redesigned presentation SHALL preserve attachment, draft recovery, partial answers, message state, the unresolved fallback section, `/api/chat/*` transport and the shared account dialog. It SHALL support reduced motion, reduced transparency, increased contrast, forced colors, visible focus and usable touch targets.
+The redesigned presentation SHALL preserve attachment, draft recovery, partial answers, message state, the unresolved fallback section, `/api/chat/*` transport and the shared account dialog. It SHALL support reduced motion, reduced transparency, increased contrast, forced colors, visible focus and `>=44x44px` touch targets.
 
 #### Scenario: Recovery and accessibility
 
@@ -120,11 +117,9 @@ New conversations SHALL default to GPT-6 Luna when available with xhigh reasonin
 #### Scenario: Quick-study actions
 
 - **WHEN** the draft is empty and the conversation has a model, is resolved, does not need reselection and is not streaming
-- **THEN** two custom 1.6px rounded monoline SVG icon buttons appear inline in `.reader-chat-composer-actions`, with `aria-label` and frosted `data-tooltip` matching their labels
-- **AND** `자세히 설명` sends exactly `이 구절과 수식의 의미와 전개 과정을 자세히 설명해 주세요.`
-- **AND** `삭제해도 되는지` sends exactly `이 부분을 삭제하거나 생략해도 전체 논리와 전개에 문제가 없는지 검토해 주세요.`.
-
-The labels mean “Explain in detail” and “Can this be omitted?”; the prompts request, respectively, a detailed explanation of the passage and formulas and a review of whether omission harms the overall logic.
+- **THEN** two custom SVG icon buttons with a `1.6px` rounded monoline stroke appear inline in `.reader-chat-composer-actions`, with `aria-label` and frosted `data-tooltip` matching their labels
+- **AND** `자세히 설명` ("Explain in detail") sends exactly `이 구절과 수식의 의미와 전개 과정을 자세히 설명해 주세요.`
+- **AND** `삭제해도 되는지` ("Can this be omitted?") sends exactly `이 부분을 삭제하거나 생략해도 전체 논리와 전개에 문제가 없는지 검토해 주세요.`.
 
 #### Scenario: Quick-study guard
 
