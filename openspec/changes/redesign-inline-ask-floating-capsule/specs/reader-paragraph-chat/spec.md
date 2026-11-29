@@ -28,7 +28,7 @@ The HTML Reader SHALL present attached conversations as bounded viewport-fixed o
 #### Scenario: Keyboard, safe area and overflowing recovery
 
 - **WHEN** a narrow viewport has a visible keyboard, nonzero top and bottom safe-area insets and recovered content exceeding the sheet's available height
-- **THEN** the sheet SHALL subtract both safe-area insets from its height limit and add the bottom inset to its bottom offset, keeping its header at least 12 CSS px plus the top safe-area inset below the visual viewport's top and its bottom at least 12 CSS px plus the bottom safe-area inset above the keyboard
+- **THEN** the sheet's height limit SHALL be `calc(var(--reader-chat-vvh, 100dvh) - 24px - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px))` and its bottom offset SHALL include the bottom inset, keeping its header at least 12 CSS px plus the top safe-area inset below the visual viewport's top and its bottom at least 12 CSS px plus the bottom safe-area inset above the keyboard
 - **AND** recovery controls, textarea and send button SHALL remain reachable through internal scrolling as the keyboard changes height or dismisses, without losing the draft.
 
 #### Scenario: Drag retention and reset
@@ -107,7 +107,7 @@ The HTML Reader SHALL present attached conversations as bounded viewport-fixed o
 
 - **WHEN** several conversations are attached to a mounted paragraph
 - **THEN** every attached conversation keeps its own mounted 24px anchor orb inside a distinct non-overlapping 44x44px hit target at the paragraph end, wrapping inline in creation order without hiding, clipping, or collapsing additional orbs into an overflow control
-- **AND** attaching a new conversation SHALL allocate natural inline-wrapping height in flow for its 44x44px orb marker row, so multiple wrapped rows never overlap each other or subsequent paragraphs; this allocation is distinct from the zero-reflow guarantee for panel and sheet operations
+- **AND** attaching a new conversation SHALL allocate natural inline-wrapping height in document flow for its 44x44px orb marker row, so wrapped rows never overlap one another or subsequent paragraphs; after allocation, opening, closing, morphing, dragging, or resizing any attached panel or sheet SHALL never move subsequent paragraphs
 - **AND** reopening and Escape focus-return SHALL target that conversation's own connected orb, allowing keyboard and touch users to individually select every conversation without another target intercepting activation; temporary unmounting SHALL follow the “Collapse and reopen” focus fallback.
 
 ### Requirement: Floating conversation continuity and accessibility
