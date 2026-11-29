@@ -50,7 +50,7 @@ Normative placement, stacking, morphing, and orb contracts live in `specs/reader
 
 Place two bespoke icon buttons inline in `.reader-chat-composer-actions` for `자세히 설명` ("Explain in detail") and `삭제해도 되는지` ("Can this be omitted?"), with normative prompts and guard rules in `specs/reader-paragraph-chat/spec.md`.
 
-Both icons use a `24x24` `viewBox` and a `1.6px` rounded monoline style (no fill, `currentColor` stroke, `1.6px` stroke width, round line caps and joins). Semantically, `자세히 설명` depicts an open book with a small sparkle accent, and `삭제해도 되는지` depicts a folded-corner document with a small circled question mark; concrete SVG path geometry is left to `icons.js`. SVGs are decorative within named buttons.
+Both icons use a `24x24` `viewBox` and a `1.6px` rounded monoline style (no fill, `currentColor` stroke, `1.6px` stroke width, round line caps and joins). Semantically, `자세히 설명` depicts an open-corner focus bracket framing three prose lines with a four-point sparkle, and `삭제해도 되는지` depicts a dashed rounded pill crossed by an editorial slash with a small question mark; concrete SVG path geometry is left to `icons.js`. SVGs are decorative within named buttons.
 
 ## Recovery states
 

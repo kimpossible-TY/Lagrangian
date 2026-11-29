@@ -4,7 +4,8 @@ import {
   conversationSummary,
   sameChatSnapshot,
 } from "../../reader-common/paragraph-chat/state.js";
-import { panelPosition, overlapsInk, documentInk } from "./geometry.js";
+import { panelPosition, sheetViewport } from "./geometry.js";
+import { chatIcon } from "./icons.js";
 import { readerLink } from "../../ui/reader-links.js";
 import { DraftRecovery } from "./draft-recovery.js";
 
@@ -47,7 +48,12 @@ export class ParagraphChatController {
     this.unresolved = element("section", "", "reader-chat reader-chat-unresolved");
     this.unresolved.setAttribute("aria-label", "Unresolved paragraph conversations");
     this.unresolved.hidden = true;
-    article.after(this.unresolved);
+    article.append(this.unresolved);
+    this.overlay = element("div");
+    this.overlay.id = "reader-chat-overlay-layer";
+    this.overlay.dataset.flowSelectionIgnore = "paragraph-chat";
+    article.ownerDocument.body.append(this.overlay);
+    this.zCounter = 89;
     this.resize = new ResizeObserver(() => this.schedule());
     this.resize.observe(article);
     this.mutations = new MutationObserver((changes) => {
@@ -56,6 +62,9 @@ export class ParagraphChatController {
     this.mutations.observe(article, { childList: true, subtree: true });
     this.reflow = () => this.schedule();
     window.addEventListener("resize", this.reflow);
+    window.addEventListener("scroll", this.reflow, true);
+    window.visualViewport?.addEventListener("resize", this.reflow);
+    window.visualViewport?.addEventListener("scroll", this.reflow);
     document.fonts?.addEventListener("loadingdone", this.reflow);
     this.exit = () => this.flushDrafts();
     window.addEventListener("pagehide", this.exit);
@@ -242,14 +251,11 @@ export class ParagraphChatController {
     marker.type = "button";
     marker.setAttribute("aria-expanded", "false");
     marker.setAttribute("aria-label", "ChatGPT 대화 열기");
-    const bubble = element("span", "", "reader-chat-marker-bubble");
-    bubble.setAttribute("aria-hidden", "true");
-    const logo = element("img");
-    logo.src = new URL("./chatgpt.ico", import.meta.url).href;
-    logo.alt = "";
-    logo.width = logo.height = 16;
-    bubble.append(logo);
-    marker.append(bubble);
+    marker.dataset.flowSelectionIgnore = "paragraph-chat";
+    const orb = element("span", "", "reader-chat-marker-orb");
+    orb.setAttribute("aria-hidden", "true");
+    Object.assign(orb.style, { width: "24px", height: "24px", borderRadius: "50%", border: "1px solid var(--color-border)", background: "var(--glass-fill, var(--color-surface))", backdropFilter: "blur(var(--glass-blur, 8px))", boxShadow: "var(--shadow-card)" });
+    marker.append(orb);
     anchor.append(marker);
     const panel = element("div", "", "reader-chat-panel");
     panel.id = `reader-chat-${id}`;
@@ -261,9 +267,23 @@ export class ParagraphChatController {
     const title = element("span", "ChatGPT");
     title.id = `reader-chat-title-${id}`;
     panel.setAttribute("aria-labelledby", title.id);
+    const handle = element("div", "", "reader-chat-drag-handle");
+    handle.setAttribute("aria-hidden", "true");
+    Object.assign(handle.style, { width: "36px", height: "6px", borderRadius: "4px", background: "var(--color-border)", margin: "0 auto", cursor: "grab", touchAction: "none" });
     heading.append(title);
     const contextLabel = element("p", "선택한 구절", "reader-chat-visually-hidden");
-    const quote = element("blockquote", record.quote, "reader-chat-quote");
+    const quote = element("button", record.quote, "reader-chat-quote reader-chat-quote-toggle");
+    quote.type = "button";
+    quote.setAttribute("aria-expanded", "false");
+    Object.assign(quote.style, { display: "block", maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", borderLeft: "2px solid var(--accent)", textAlign: "left" });
+    quote.addEventListener("click", () => {
+      const expanded = quote.getAttribute("aria-expanded") !== "true";
+      quote.setAttribute("aria-expanded", String(expanded));
+      quote.style.whiteSpace = expanded ? "pre-wrap" : "nowrap";
+    });
+    const source = element("button", "원문 보기", "reader-chat-source");
+    source.type = "button";
+    source.addEventListener("click", () => node.marker.scrollIntoView({ block: "center" }));
     const messages = element("div", "", "reader-chat-messages");
     messages.setAttribute("role", "log");
     messages.setAttribute("aria-live", "off");
@@ -272,7 +292,8 @@ export class ParagraphChatController {
     const status = element("p", "", "reader-chat-status");
     status.id = `reader-chat-status-${id}`;
     status.setAttribute("role", "status");
-    const account = element("button", "연결", "reader-chat-settings-open");
+    const account = element("button", "", "reader-chat-settings-open");
+    account.append(chatIcon("settings"));
     account.type = "button";
     account.setAttribute("aria-label", "ChatGPT 연결 설정");
     account.setAttribute("aria-haspopup", "dialog");
@@ -317,19 +338,19 @@ export class ParagraphChatController {
     storageNotice.hidden = true;
     const send = element("button", "", "reader-chat-send");
     send.setAttribute("aria-label", "보내기");
-    const sendIcon = element("span", "↑");
-    sendIcon.setAttribute("aria-hidden", "true");
-    send.append(sendIcon);
+    send.append(chatIcon("send"));
     send.type = "submit";
     const cancel = element("button", "생성 중단", "reader-chat-interrupt");
     cancel.setAttribute("aria-label", "Interrupt");
     cancel.hidden = true;
     cancel.type = "button";
     cancel.addEventListener("click", () => this.action(id, "cancel"));
-    const close = element("button", "접기", "reader-chat-close");
-    close.setAttribute("aria-label", "Close conversation");
+    const close = element("button", "", "reader-chat-close");
+    close.append(chatIcon("close"));
+    close.setAttribute("aria-label", "대화 접기");
     close.type = "button";
     close.addEventListener("click", () => this.close(id));
+    for (const button of [account, close, send]) Object.assign(button.style, { borderRadius: "50%", display: "inline-grid", placeItems: "center", minWidth: "44px", minHeight: "44px" });
     const model = element("select");
     model.setAttribute("aria-label", "ChatGPT model");
     model.className = "reader-chat-model";
@@ -338,14 +359,31 @@ export class ParagraphChatController {
       this.updateSend(node);
     });
     const actions = element("div", "", "reader-chat-composer-actions");
-    actions.append(model, send);
+    const quick = [["explain", "자세히 설명", "이 구절과 수식의 의미와 전개 과정을 자세히 설명해 주세요."], ["omit", "삭제해도 되는지", "이 부분을 삭제하거나 생략해도 전체 논리와 전개에 문제가 없는지 검토해 주세요."]].map(([key, label, prompt]) => {
+      const button = element("button", "", "reader-chat-quick-action");
+      button.type = "button";
+      button.dataset.quickPrompt = key;
+      button.dataset.tooltip = label;
+      button.setAttribute("aria-label", label);
+      button.append(chatIcon(key));
+      button.addEventListener("click", () => {
+        this.updateSend(node);
+        if (button.disabled) return;
+        input.value = prompt;
+        this.send(id);
+      });
+      return button;
+    });
+    const divider = element("span");
+    Object.assign(divider.style, { width: "1px", height: "24px", background: "var(--color-border)" });
+    actions.append(model, ...quick, divider, send);
     form.append(inputLabel, recovery, storageNotice, input, actions);
     const headingActions = element("div", "", "reader-chat-heading-actions");
     headingActions.append(account, close);
     heading.append(headingActions);
     const responseStatus = element("div", "", "reader-chat-response-status");
     responseStatus.append(status, cancel);
-    panel.append(heading, contextLabel, quote, messages, responseStatus, form);
+    panel.append(handle, heading, contextLabel, quote, source, messages, responseStatus, form);
     root.append(summary, panel);
     summary.addEventListener("click", () => (panel.hidden ? this.open(id) : this.close(id)));
     marker.addEventListener("click", () => (panel.hidden ? this.open(id) : this.close(id)));
@@ -395,6 +433,7 @@ export class ParagraphChatController {
       send,
       cancel,
       model,
+      quick,
       recovery,
       recoveryNotice,
       storageNotice,
@@ -405,6 +444,22 @@ export class ParagraphChatController {
         ? { question: recovered.text, id: recovered.messageID }
         : null,
     };
+    panel.addEventListener("focusin", () => this.raise(node));
+    handle.addEventListener("pointerdown", (event) => {
+      if (window.innerWidth < 720 || event.button !== 0) return;
+      const box = panel.getBoundingClientRect();
+      const start = { x: event.clientX, y: event.clientY, left: box.left, top: box.top };
+      handle.setPointerCapture(event.pointerId);
+      const move = (e) => {
+        node.dragged = { left: start.left + e.clientX - start.x, top: start.top + e.clientY - start.y };
+        this.layout();
+      };
+      const end = () => { handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", end); handle.removeEventListener("pointercancel", end); };
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", end);
+      handle.addEventListener("pointercancel", end);
+    });
+    handle.addEventListener("dblclick", () => { node.dragged = null; this.schedule(); });
     this.resize.observe(panel);
     this.nodes.set(id, node);
     return node;
@@ -413,7 +468,11 @@ export class ParagraphChatController {
   open(id, focus = false) {
     const node = this.nodes.get(id);
     if (!node) return;
+    if (window.innerWidth < 720) for (const [otherID, other] of this.nodes) {
+      if (otherID !== id && !other.panel.hidden) this.close(otherID, false);
+    }
     node.panel.hidden = false;
+    this.raise(node);
     resizeComposer(node.input);
     node.summary.setAttribute("aria-expanded", "true");
     node.marker.setAttribute("aria-expanded", "true");
@@ -426,16 +485,16 @@ export class ParagraphChatController {
     this.schedule();
   }
 
-  close(id) {
+  close(id, returnFocus = true) {
     const node = this.nodes.get(id);
     if (!node) return;
     node.panel.hidden = true;
     node.summary.setAttribute("aria-expanded", "false");
     node.marker.setAttribute("aria-expanded", "false");
     node.root.classList.remove("reader-chat-side");
-    node.panel.style.cssText = "";
+    node.dragged = null;
     if (node.host) node.root.classList.add("reader-chat-folded");
-    (node.host ? node.marker : node.summary).focus({ preventScroll: true });
+    if (returnFocus) (node.host ? node.marker : node.summary).focus({ preventScroll: true });
     this.schedule();
   }
 
@@ -463,20 +522,19 @@ export class ParagraphChatController {
       if (attachment.state === "unresolved") {
         unresolved = true;
         if (node.root.parentNode !== this.unresolved) this.unresolved.append(node.root);
-      } else if (host) {
-        if (host.nextElementSibling !== node.root) host.after(node.root);
+        Object.assign(node.root.style, { position: "", width: "", height: "", margin: "" });
+        Object.assign(node.panel.style, { position: "", left: "", top: "", right: "", bottom: "", width: "", maxHeight: "" });
       } else {
-        // Unmounted sections keep history and drafts without inventing an anchor.
-        node.root.remove();
+        if (node.root.parentNode !== this.overlay) this.overlay.append(node.root);
+        Object.assign(node.root.style, { position: "fixed", width: "0", height: "0", margin: "0" });
       }
       node.host = host;
-      node.summary.hidden = Boolean(host);
+      node.summary.hidden = Boolean(host) || attachment.state === "attached";
       if (!host && node.anchor) {
         node.anchor.remove();
         node.anchor.hidden = true;
-        node.root.classList.remove("reader-chat-folded", "reader-chat-side");
-        node.panel.style.cssText = "";
       }
+      if (node.panel.dataset) node.panel.dataset.stage = record.thread.length || record.status === "streaming" ? "expanded" : "compact";
       if (node.quote.textContent !== record.quote) node.quote.textContent = record.quote;
       const title = (node.recovered ? "복구한 초안 · " : "") + conversationSummary(record);
       if (node.summary.textContent !== title) node.summary.textContent = title;
@@ -484,6 +542,9 @@ export class ParagraphChatController {
       if (node.marker) {
         node.marker.setAttribute("aria-label", `ChatGPT 대화: ${title}`);
         node.marker.dataset.state = record.status;
+        const orb = node.marker.querySelector?.(".reader-chat-marker-orb");
+        if (orb) orb.style.outline = ["streaming", "failed", "interrupted"].includes(record.status)
+          ? `2px solid var(${record.status === "streaming" ? "--accent" : "--warning"})` : "";
         node.marker.setAttribute("aria-busy", String(record.status === "streaming"));
       }
       node.transcript.update(record.thread, { visible: !node.panel.hidden });
@@ -564,14 +625,15 @@ export class ParagraphChatController {
       node.send.disabled = true;
       return;
     }
-    node.send.disabled = Boolean(
+    const blocked = Boolean(
       node.sending ||
         record.status === "streaming" ||
         record.attachment.state !== "attached" ||
         needsReselection(record, this.state.snapshot) ||
-        !node.model.value ||
-        !node.input.value.trim(),
+        !node.model.value,
     );
+    node.send.disabled = blocked || !node.input.value.trim();
+    for (const button of node.quick || []) button.disabled = blocked || Boolean(node.input.value);
   }
 
   renderModels(node) {
@@ -719,7 +781,7 @@ export class ParagraphChatController {
     this.rememberDraft?.(id, question, node.pendingMessage.id);
     if (this.setChosenModel) this.setChosenModel(id, node.model.value);
     node.sending = true;
-    node.send.disabled = true;
+    this.updateSend(node);
     const ok = await this.action(id, "send", {
       question,
       model: node.model.value,
@@ -806,95 +868,77 @@ export class ParagraphChatController {
     });
   }
 
+  raise(node) {
+    if (this.zCounter >= 115) {
+      const open = [...this.nodes.values()].filter((item) => !item.panel.hidden && item !== node)
+        .sort((a, b) => (a.z || 90) - (b.z || 90));
+      open.forEach((item, index) => {
+        item.z = Math.min(114, 90 + index);
+        item.panel.style.zIndex = item.z;
+        if (item.root?.style) item.root.style.zIndex = item.z;
+      });
+      this.zCounter = Math.min(114, 89 + open.length);
+    }
+    node.z = ++this.zCounter;
+    node.panel.style.zIndex = node.z;
+    if (node.root?.style) node.root.style.zIndex = node.z;
+  }
+
   layout() {
-    const expanded = [];
+    const open = [];
     for (const record of this.state.records.values()) {
       const node = this.nodes.get(record.conversation_id);
       if (!node || record.attachment.state !== "attached") continue;
-      const host = this.article.querySelector(
-        `[data-reader-key="${CSS.escape(record.attachment.key)}"]`,
-      );
-      if (!host) {
-        node.anchor.remove();
-        node.root.remove();
-        node.host = null;
-        continue;
-      }
-      if (host !== node.host || !node.root.isConnected) host.after(node.root);
+      const host = this.article.querySelector(`[data-reader-key="${CSS.escape(record.attachment.key)}"]`);
       node.host = host;
-      if (node.anchor.parentNode !== host) host.append(node.anchor);
-      node.anchor.hidden = false;
-      node.summary.hidden = true;
-      node.root.classList.toggle("reader-chat-folded", node.panel.hidden);
-      if (!node.panel.hidden) expanded.push(node);
+      if (host) {
+        let group = [...host.children].find((child) => child.dataset.chatAnchorGroup === "true");
+        if (!group) {
+          group = element("span", "", "reader-chat-anchor");
+          group.dataset.chatAnchorGroup = "true";
+          group.dataset.flowSelectionIgnore = "paragraph-chat";
+          Object.assign(group.style, { display: "inline-flex", flexWrap: "wrap", maxWidth: "100%" });
+          host.append(group);
+        }
+        if (node.anchor.parentNode !== group) group.append(node.anchor);
+        node.anchor.hidden = false;
+      } else { node.anchor.remove(); node.anchor.hidden = true; }
+      if (!node.panel.hidden) open.push(node);
     }
-    if (!expanded.length) return;
-
-    const area = this.article.getBoundingClientRect();
-    const style = getComputedStyle(this.article);
-    const edge = area.right - parseFloat(style.paddingRight);
-    const start = area.left + parseFloat(style.paddingLeft);
-    const viewport = { right: document.documentElement.clientWidth };
-    const candidates = expanded.map((node) => ({
-      node,
-      scroll: node.messages.scrollTop,
-      box: panelPosition({
-        edge, start, anchor: node.marker.getBoundingClientRect(), viewport,
-      }),
-    }));
-    // Temporarily take candidates out of flow together. Their own inline rows
-    // must not manufacture empty space for a side presentation.
-    for (const { node, box } of candidates) {
-      node.root.classList.toggle("reader-chat-side", Boolean(box));
-      node.panel.style.cssText = box ? `width:${box.width}px` : "";
+    if (window.innerWidth < 720 && open.length > 1) {
+      open.sort((a, b) => (b.z || 90) - (a.z || 90));
+      const transfer = open.slice(1).some((node) => node.panel.contains(document.activeElement));
+      for (const node of open.slice(1)) this.close(node.root.dataset.conversationId, false);
+      if (transfer) open[0].quote.focus({ preventScroll: true });
+      open.splice(1);
     }
-    const obstacles = candidates.some(({ box }) => box) ? documentInk(this.article) : [];
-    const placements = candidates.map((candidate) => {
-      const { node, scroll } = candidate;
-      let { box } = candidate;
-      const anchorTop = node.marker.getBoundingClientRect().top;
-      if (box) {
-        box = panelPosition({ edge, start, anchor: node.marker.getBoundingClientRect(), viewport,
-          height: node.panel.getBoundingClientRect().height, obstacles, previous: node.previousPlacement });
-        if (box) obstacles.push(box);
+    const obstacles = [];
+    for (const node of open) {
+      const panel = node.panel;
+      panel.style.position = "fixed";
+      panel.style.margin = "0";
+      panel.style.boxSizing = "border-box";
+      panel.style.overflowY = "auto";
+      if (window.innerWidth < 720) {
+        panel.dataset.layout = "sheet";
+        const viewport = sheetViewport(window.innerHeight, window.visualViewport);
+        panel.style.setProperty("--reader-chat-vvh", viewport.height);
+        panel.style.setProperty("--reader-chat-kb-inset", `${viewport.inset}px`);
+        Object.assign(panel.style, { left: "12px", right: "12px", top: "auto", bottom: `calc(12px + ${viewport.inset}px + env(safe-area-inset-bottom, 0px))`, width: "auto", maxHeight: `calc(${viewport.height} - 24px)` });
+      } else {
+        panel.dataset.layout = "floating";
+        panel.style.right = "auto";
+        panel.style.bottom = "auto";
+        panel.style.maxHeight = "calc(100dvh - 24px)";
+        panel.style.width = `${Math.min(panel.dataset.stage === "expanded" ? 420 : 400, window.innerWidth - 24)}px`;
+        const rect = panel.getBoundingClientRect();
+        const anchor = node.host ? node.marker.getBoundingClientRect() : { left: window.innerWidth, top: 12 };
+        const box = panelPosition({ anchor, viewport: { width: window.innerWidth, height: window.innerHeight }, height: rect.height, expanded: panel.dataset.stage === "expanded", obstacles, previous: node.dragged });
+        if (node.dragged) node.dragged = { left: box.left, top: box.top };
+        panel.style.left = `${box.left}px`;
+        panel.style.top = `${box.top}px`;
+        obstacles.push(box);
       }
-      return { node, box, scroll, anchorTop };
-    });
-    for (const { node, box } of placements) {
-      node.root.classList.toggle("reader-chat-side", Boolean(box));
-      if (!box) node.panel.style.cssText = "";
-    }
-    for (let pass = 0; pass < placements.length; pass++) {
-      const ink = placements.some(({ box }) => box) ? documentInk(this.article) : [];
-      let changed = false;
-      for (const placement of placements) {
-        if (!placement.box) continue;
-        const anchor = placement.node.marker.getBoundingClientRect();
-        const offset = placement.box.top - placement.anchorTop;
-        placement.box.top = anchor.top + offset;
-        placement.box.bottom = placement.box.top + placement.node.panel.getBoundingClientRect().height;
-        placement.anchorTop = anchor.top;
-        if (overlapsInk(placement.box, ink)) {
-          placement.box = null;
-          placement.node.root.classList.remove("reader-chat-side");
-          placement.node.panel.style.cssText = "";
-          changed = true;
-        } else ink.push(placement.box);
-      }
-      if (!changed) break;
-    }
-    for (const { node, box, scroll } of placements) {
-      if (box) {
-        const anchor = node.marker.getBoundingClientRect();
-        node.previousPlacement = { left: box.left - anchor.left, top: box.top - anchor.top };
-        const origin = node.root.getBoundingClientRect();
-        node.panel.style.cssText = `width:${box.width}px;left:${box.left - origin.left}px;top:${box.top - origin.top}px`;
-      } else node.panel.style.cssText = "";
-      resizeComposer(node.input);
-      node.transcript.update(this.state.records.get(node.root.dataset.conversationId).thread, {
-        visible: true,
-      });
-      node.messages.scrollTop = scroll;
     }
   }
 
@@ -937,11 +981,15 @@ export class ParagraphChatController {
     this.resize.disconnect();
     this.mutations.disconnect();
     window.removeEventListener("resize", this.reflow);
+    window.removeEventListener("scroll", this.reflow, true);
+    window.visualViewport?.removeEventListener("resize", this.reflow);
+    window.visualViewport?.removeEventListener("scroll", this.reflow);
     window.removeEventListener("pagehide", this.exit);
     window.removeEventListener("beforeunload", this.warnDraftLoss);
     document.fonts?.removeEventListener("loadingdone", this.reflow);
     this.clearNodes();
     this.unresolved.remove();
+    this.overlay.remove();
     this.accountSettings.dialog.remove();
   }
 }

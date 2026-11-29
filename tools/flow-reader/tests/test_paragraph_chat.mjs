@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { panelPosition, overlapsInk } from "../web/features/paragraph-chat/geometry.js";
+import { panelPosition, clampPosition, sheetViewport } from "../web/features/paragraph-chat/geometry.js";
+import { chatIcon } from "../web/features/paragraph-chat/icons.js";
 import { ParagraphChatController } from "../web/features/paragraph-chat/controller.js";
 import { stripMathDelimiters } from "../web/features/paragraph-chat/content.js";
 import { conversationSummary } from "../../reader-common/paragraph-chat/state.js";
@@ -82,23 +83,6 @@ test("document account transport never sends credential mutations or host proof"
     [undefined, undefined],
   );
   assert.ok(requests.every((request) => !request.body.includes("capability")));
-});
-
-test("expanded capsules stay near the annotation and spill at most 24px into the margin", () => {
-  const base = { edge: 1000, start: 100, anchor: { left: 256, right: 300, top: 100, bottom: 144 }, viewport: { right: 1456 }, height: 200 };
-  const box = panelPosition(base);
-  assert.equal(box.left, 316);
-  assert.equal(box.top, 100);
-  assert.ok(box.right <= base.edge + 24);
-  assert.equal(panelPosition({ ...base, start: 900 }), null);
-  assert.equal(panelPosition({ ...base, viewport: { right: 390 } }), null);
-});
-
-test("side panels avoid source ink, annotations and other open panels", () => {
-  const box = { left: 1024, right: 1444, top: 120, bottom: 520 };
-  assert.equal(overlapsInk(box, [{ left: 900, right: 1000, top: 100, bottom: 400 }]), false);
-  assert.equal(overlapsInk(box, [{ left: 1030, right: 1100, top: 140, bottom: 160 }]), true);
-  assert.equal(overlapsInk(box, [{ left: 1024, right: 1444, top: 510, bottom: 900 }]), true);
 });
 
 test("late send completion disables a composer removed by document replacement", () => {
@@ -573,10 +557,10 @@ test("controller summary UI renders plain-text title preserving currency ranges 
 
     // 2. Real controller summary UI path: render() -> node.summary.textContent & node.summary.title
     const node = {
-      root: { parentNode: null, remove() {} },
+      root: { parentNode: null, style: {}, remove() {} },
       quote: { textContent: "" },
       summary: { textContent: "", title: "", set innerHTML(_value) { throw new Error("Summary must remain plain text"); } },
-      panel: { hidden: true },
+      panel: { hidden: true, style: {} },
       transcript: { update() {} },
       status: { dataset: {}, textContent: "" },
       inputLabel: { textContent: "" },
@@ -607,12 +591,52 @@ test("controller summary UI renders plain-text title preserving currency ranges 
 });
 
 
-test("local capsule searches nearby ink edges and preserves a safe prior placement", () => {
-  const base = { edge: 900, start: 0, anchor: { left: 256, right: 300, top: 100, bottom: 144 }, viewport: { right: 1280 }, height: 200, obstacles: [] };
-  assert.equal(panelPosition(base).left, 316);
-  const besideInk = panelPosition({ ...base, obstacles: [{ left: 0, right: 1000, top: 95, bottom: 130 }] });
-  assert.ok(besideInk.top >= 139, "leave room for subpixel rounding beyond the 8px collision gap");
-  assert.equal(panelPosition({ ...base, previous: { left: 60, top: 50 } }).top, 150);
-  assert.equal(panelPosition({ ...base, obstacles: [{ left: 0, right: 1200, top: -500, bottom: 900 }] }), null);
-  assert.equal(panelPosition({ ...base, anchor: { left: 0, right: 44, top: 100, bottom: 144 }, obstacles: [{ left: 0, right: 600, top: -500, bottom: 900 }] }), null);
+test("floating placement clamps, offsets collisions and retains drag coordinates", () => {
+  const base = { anchor: { left: 800, top: 100 }, viewport: { width: 1000, height: 800 }, height: 200 };
+  assert.deepEqual(panelPosition(base), { left: 384, top: 100, width: 400, height: 200 });
+  assert.equal(panelPosition({ ...base, obstacles: [panelPosition(base)] }).top, 324);
+  assert.equal(panelPosition({ ...base, previous: { left: 2000, top: -10 } }).left, 588);
+  assert.equal(clampPosition({ left: -1, top: 999, width: 400, height: 200, viewport: base.viewport }).top, 588);
+});
+
+test("sheet viewport accounts for keyboard and visual offset", () => {
+  assert.deepEqual(sheetViewport(800, { height: 500, offsetTop: 30 }), { height: "500px", inset: 270 });
+  assert.deepEqual(sheetViewport(800, null), { height: "100dvh", inset: 0 });
+});
+
+test("quick actions guard drafts, context, model and streaming", () => {
+  const record = { status: "idle", attachment: { state: "attached" }, context: { revision: "r" } };
+  const node = { root: { dataset: { conversationId: "id" } }, send: {}, quick: [{}, {}], input: { value: "" }, model: { value: "gpt-6-luna" } };
+  const controller = { state: { records: new Map([["id", record]]), snapshot: { revision: "r" } } };
+  const update = () => ParagraphChatController.prototype.updateSend.call(controller, node);
+  update();
+  assert.ok(node.quick.every((button) => !button.disabled));
+  for (const change of [() => { node.input.value = " "; }, () => { record.status = "streaming"; }, () => { record.attachment.state = "unresolved"; }, () => { record.context.revision = "old"; }, () => { node.model.value = ""; }]) {
+    node.input.value = ""; record.status = "idle"; record.attachment.state = "attached"; record.context.revision = "r"; node.model.value = "model";
+    change(); update(); assert.ok(node.quick.every((button) => button.disabled));
+  }
+});
+
+test("stacking remains bounded and puts the latest panel on top", () => {
+  const nodes = Array.from({ length: 5 }, () => ({ panel: { hidden: false, style: {} } }));
+  const controller = { nodes: new Map(nodes.map((node, i) => [i, node])), zCounter: 89 };
+  for (let i = 0; i < 100; i++) ParagraphChatController.prototype.raise.call(controller, nodes[i % nodes.length]);
+  assert.ok(nodes.every((node) => node.z >= 90 && node.z <= 115));
+  assert.equal(nodes[4].z, Math.max(...nodes.map((node) => node.z)));
+});
+
+test("study and control icons use static rounded monoline SVGs", (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  t.after(() => { if (previous) Object.defineProperty(globalThis, "document", previous); else delete globalThis.document; });
+  Object.defineProperty(globalThis, "document", { configurable: true, value: {
+    createElementNS(_namespace, tag) { return { tag, attributes: {}, children: [], setAttribute(key, value) { this.attributes[key] = value; }, append(child) { this.children.push(child); } }; },
+  } });
+  for (const name of ["explain", "omit", "settings", "close", "send"]) {
+    const svg = chatIcon(name);
+    assert.equal(svg.attributes.viewBox, "0 0 24 24");
+    assert.equal(svg.attributes["stroke-width"], "1.6");
+    assert.equal(svg.attributes["stroke-linecap"], "round");
+    assert.equal(svg.attributes["aria-hidden"], "true");
+    assert.ok(svg.children.length);
+  }
 });
