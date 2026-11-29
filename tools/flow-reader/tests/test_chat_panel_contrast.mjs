@@ -84,3 +84,15 @@ test("Chat colors and hover remain legible across themes and materials", () => {
     }
   }
 });
+
+test("Floating glass keeps a solid baseline and accessible fallbacks", () => {
+  const glass = ruleWith("#reader-chat-overlay-layer .reader-chat-panel[data-layout]", "backdrop-filter: blur(1px)");
+  assert.equal(glass.background, "var(--glass-fill)");
+  assert.equal(glass["backdrop-filter"], "var(--glass-blur)");
+  assert.equal(glass["-webkit-backdrop-filter"], "var(--glass-blur)");
+  const solid = ruleWith("#reader-chat-overlay-layer .reader-chat-panel[data-layout]", "prefers-reduced-transparency: reduce");
+  assert.equal(solid.background, "var(--glass-solid)");
+  assert.equal(solid["backdrop-filter"], "none");
+  assert.equal(ruleWith(".flow-equation > .reader-chat-anchor-group")["grid-row"], "1");
+  assert.equal(ruleWith(".flow-equation > .reader-chat-anchor-group")["grid-column"], "3");
+});
