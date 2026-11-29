@@ -26,20 +26,31 @@ globalThis.onmessage = async ({ data }) => {
       globalThis.postMessage({
         id: data.id,
         ready: true,
+        knownDigests: compiler.knownDigests(),
         initMs: performance.now() - started,
         wasmMemoryBytes: module.memory_bytes(),
       });
     } else if (data.type === "compile") {
       if (!compiler) throw new Error("Compiler is not initialized");
       const result = await compiler.compile(data.snapshot);
-      globalThis.postMessage({ id: data.id, ...result }, [result.artifact.buffer]);
+      globalThis.postMessage(
+        { id: data.id, ...result, knownDigests: compiler.knownDigests() },
+        [result.artifact.buffer],
+      );
     } else {
       throw new Error("Unknown compiler operation");
     }
   } catch (error) {
-    compiler?.dispose();
-    compiler = null;
-    globalThis.postMessage({ id: data.id, error: String(error) });
+    if (error?.code === "cache-miss") {
+      compiler?.clearCache();
+      globalThis.postMessage({
+        id: data.id, cacheMiss: true, error: error.message || String(error), knownDigests: [],
+      });
+    } else {
+      compiler?.dispose();
+      compiler = null;
+      globalThis.postMessage({ id: data.id, error: String(error) });
+    }
   } finally {
     busy = false;
   }

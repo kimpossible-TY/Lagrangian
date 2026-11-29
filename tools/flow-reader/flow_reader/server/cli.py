@@ -1,7 +1,7 @@
 """Shared Reader service entrypoint: Homepage and independent document states."""
 import argparse
 from contextlib import ExitStack
-from http.server import ThreadingHTTPServer
+from http.server import ThreadingHTTPServer as _ThreadingHTTPServer
 import json
 from pathlib import Path
 import secrets
@@ -9,7 +9,7 @@ import signal
 import threading
 from flow_reader.compiler.project import Project
 from flow_reader.server.state import ReaderState
-from flow_reader.server.http import handler_for
+from flow_reader.server.http import handler_for, tune_socket
 from flow_reader.server.watch import watch
 from flow_reader.server.home import claim_host
 from flow_reader.server.routing import handler_for_reader, handler_for_legacy, peer_registry
@@ -22,6 +22,15 @@ from flow_reader.services.chat_auth import ChatAuth
 from flow_reader.services.chat_provider import ResponsesProvider
 from flow_reader.services.chat_storage import DEFAULT_CHAT_DATA, inside_source, private_directory, write_json
 from flow_reader.resources import READER_ROOT
+
+
+class ThreadingHTTPServer(_ThreadingHTTPServer):
+    """Keep the patchable public name while tuning each accepted connection."""
+
+    def get_request(self):
+        connection, address = super().get_request()
+        tune_socket(connection)
+        return connection, address
 
 
 def argument_parser():

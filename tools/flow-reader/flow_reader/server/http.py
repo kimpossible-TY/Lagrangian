@@ -1,5 +1,10 @@
 """Reader HTTP protocol and explicit immutable asset delivery."""
 import gzip
+import hashlib
+import inspect
+import socket
+import zlib
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler
 import json
 import time
@@ -11,6 +16,95 @@ from flow_reader.server.assets import reader_assets
 from flow_reader.server.offline import snapshot_inventory, worker_script
 from flow_reader.services.chat_auth import ChatProviderError
 from flow_reader.services.cross_project_refs import CrossProjectPreviewService, preview_query
+
+
+IMMUTABLE = "public, max-age=31536000, immutable"
+EVENT_KEEPALIVE_SECONDS = 15.0
+EVENT_LIFETIME_SECONDS = 55.0
+EVENT_SHARED_CHECK_SECONDS = 0.25
+MAX_COMPILER_RESULT = 90 * 1024 * 1024
+
+
+def reject_get_body(handler):
+    """GET and HEAD routes never consume bodies; require empty framing."""
+    if handler.command in {"GET", "HEAD"} and (handler.headers.get_all("Transfer-Encoding")
+            or handler.headers.get_all("Content-Length", []) not in ([], ["0"])):
+        handler.send_error(400, f"{handler.command} request body is not supported")
+        return True
+    return False
+
+
+def accepts_gzip(headers):
+    """An explicit gzip refusal overrides a wildcard; malformed weights refuse."""
+    weights = {}
+    for item in ",".join(headers.get_all("Accept-Encoding", [])).split(","):
+        parts = item.strip().lower().split(";")
+        weight = 1.0
+        for parameter in parts[1:]:
+            if parameter.strip().startswith("q="):
+                try:
+                    weight = float(parameter.strip()[2:])
+                except ValueError:
+                    weight = 0.0
+        weights[parts[0]] = weight if 0 < weight <= 1 else 0.0
+    return weights.get("gzip", weights.get("*", 0)) > 0
+
+
+@lru_cache(maxsize=32)
+def _file_gzip(path, stamp, size):
+    return gzip.compress(path.read_bytes(), mtime=0)
+
+
+def file_gzip(path):
+    stat = path.stat()
+    return _file_gzip(path, stat.st_mtime_ns, stat.st_size)
+
+
+def tune_socket(connection):
+    """Best-effort TCP latency/liveness, including non-TCP test transports."""
+    for level, name, value in ((socket.IPPROTO_TCP, "TCP_NODELAY", 1),
+                               (socket.SOL_SOCKET, "SO_KEEPALIVE", 1),
+                               (socket.IPPROTO_TCP, "TCP_KEEPIDLE", 30),
+                               (socket.IPPROTO_TCP, "TCP_KEEPALIVE", 30),
+                               (socket.IPPROTO_TCP, "TCP_KEEPINTVL", 10),
+                               (socket.IPPROTO_TCP, "TCP_KEEPCNT", 3)):
+        try:
+            connection.setsockopt(level, getattr(socket, name), value)
+        except (OSError, AttributeError):
+            pass
+
+
+class RequestTooLarge(ValueError):
+    pass
+
+
+def read_json_body(stream, length, encoding, limit):
+    """Bound both input reads and decompressor output, rejecting extra members."""
+    if encoding != "gzip":
+        data = stream.read(length)
+        if len(data) != length:
+            raise ValueError("Truncated request")
+        return json.loads(data)
+    inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    data = bytearray()
+    remaining = length
+    read_chunk = getattr(stream, "read1", stream.read)
+    try:
+        while remaining:
+            chunk = read_chunk(min(65536, remaining))
+            if not chunk:
+                raise ValueError("Truncated gzip")
+            remaining -= len(chunk)
+            data.extend(inflater.decompress(chunk, limit + 1 - len(data)))
+            if len(data) > limit or inflater.unconsumed_tail:
+                raise RequestTooLarge("Expanded request too large")
+            if inflater.unused_data:
+                raise ValueError("Trailing gzip data")
+        if not inflater.eof:
+            raise ValueError("Truncated gzip")
+    except zlib.error as error:
+        raise ValueError("Malformed gzip") from error
+    return json.loads(data)
 
 
 def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
@@ -29,12 +123,12 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
     vendor_routes = {"/vendor/mathjax-4.1.3/" + name: vendor / name for name in vendor_files}
     vendor_routes["/vendor/mathjax-4.1.3/manifest.json"] = vendor / "manifest.json"
     offline_worker = worker_script(assets, vendor_routes)
+    offline_worker_compressed = gzip.compress(offline_worker, mtime=0)
     from flow_reader.server.native_reader import NativeReaderService
-    native = NativeReaderService(state) if state is not None else None
+    native = NativeReaderService(state) if hasattr(state, "lock") else None
     import select
-    import socket
     from flow_reader.server.native_pages import NativePageService
-    pages = NativePageService(state, native) if state is not None else None
+    pages = NativePageService(state, native) if native is not None else None
     cross_project = (CrossProjectPreviewService(state, peer_lookup, allowed_origin=public_url)
                      if state is not None else None)
     native_posts = {"/api/native-action", "/api/native-chat", "/api/native-editor"}
@@ -46,6 +140,18 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                     ("list", "open", "draft", "send", "cancel", "events", "auth")}
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def handle_one_request(self):
+            self.native_input_binding = None
+            self.preview_response_started = False
+            self.body_consumed = False
+            return super().handle_one_request()
+
+        def send_error(self, code, message=None, explain=None):
+            self.close_connection = True
+            return self.respond((message or "Request failed").encode(), "text/plain", code)
+
         def allowed_host(self):
             hosts = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
             if public_url:
@@ -58,6 +164,8 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
             path = urlsplit(self.path).path
             if state is None and path.startswith("/api/"):
                 return self.respond(b'{"error":"Document service unavailable"}', "application/json", 503)
+            if path in native_posts and native is None:
+                return self.respond(b"Native service unavailable", "text/plain", 503)
             if path in native_posts and not self.native_guard():
                 return
             if path not in compiler_actions | chat_actions | native_posts | {"/api/graphics", "/api/locate", "/api/canvases", "/api/decorations",
@@ -72,11 +180,18 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 return self.respond(b"Expected application/json", "text/plain", 415)
             try:
+                if len(self.headers.get_all("Content-Length", [])) != 1 or self.headers.get("Transfer-Encoding"):
+                    raise ValueError("Invalid request framing")
+                encodings = self.headers.get_all("Content-Encoding", [])
+                encoding = encodings[0].strip().lower() if len(encodings) == 1 else ""
+                if encodings and (len(encodings) != 1 or encoding != "gzip" or path != "/api/compiler/result"):
+                    return self.respond(b"Unsupported content encoding", "text/plain", 415)
                 length = int(self.headers.get("Content-Length", "0"))
-                limit = 90 * 1024 * 1024 if path == "/api/compiler/result" and compiler_pool else 262144
+                limit = MAX_COMPILER_RESULT if path == "/api/compiler/result" else 262144
                 if not 0 < length <= limit:
                     return self.respond(b"Invalid request size", "text/plain", 413)
-                request = json.loads(self.rfile.read(length))
+                request = read_json_body(self.rfile, length, encoding, limit)
+                self.body_consumed = True
                 if not isinstance(request, dict):
                     raise ValueError("Expected a JSON object")
                 if path in native_posts:
@@ -131,7 +246,19 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                         if path == "/api/compiler/diagnose":
                             result = state.compiler_diagnostics.start(worker, request.get("mode"))
                         elif path == "/api/compiler/poll":
-                            result = {"task": compiler_pool.poll(worker)}
+                            known = request.get("knownDigests")
+                            if "knownDigests" in request and (not isinstance(known, list) or len(known) > 8192
+                                    or any(not isinstance(digest, str) or len(digest) > 128 for digest in known)):
+                                raise ValueError("Invalid known digests")
+                            try:
+                                parameters = inspect.signature(compiler_pool.poll).parameters
+                            except (TypeError, ValueError):
+                                parameters = {}
+                            parameter = parameters.get("known_digests")
+                            supports_known = ((parameter is not None and parameter.kind != inspect.Parameter.POSITIONAL_ONLY)
+                                              or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()))
+                            result = {"task": (compiler_pool.poll(worker, known_digests=known)
+                                               if "knownDigests" in request and supports_known else compiler_pool.poll(worker))}
                         elif path == "/api/compiler/heartbeat":
                             compiler_pool.heartbeat(worker, request.get("progress"))
                             result = {"ok": True}
@@ -173,7 +300,10 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                     result = state.render_canvases(request.get("revision"), request.get("canvases"))
                 else:
                     result = state.render_graphics(request.get("revision"), request.get("graphs"))
-                self.respond(json.dumps(result).encode(), "application/json")
+                self.respond(json.dumps(result).encode(), "application/json",
+                             compress=path == "/api/compiler/poll")
+            except RequestTooLarge:
+                self.respond(b"Invalid request size", "text/plain", 413)
             except RevisionChanged as error:
                 self.respond(json.dumps({"error": str(error)}).encode(), "application/json", 409)
             except ChatProviderError as error:
@@ -182,7 +312,7 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                 if path not in native_posts:
                     raise
                 self.respond(b'{"error":"Native service unavailable"}', "application/json", 503)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, UnicodeError):
                 self.respond(b'{"error": "Invalid reader request"}', "application/json", 400)
 
         def native_guard(self):
@@ -210,17 +340,29 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
             except OSError:
                 return False
 
+        def event_headers(self):
+            self.close_connection = True
+            self.connection.settimeout(5)  # Bound a stalled subscriber, not the shared job.
+            self.send_response(200)
+            for key, value in (("Content-Type", "text/event-stream"), ("Cache-Control", "no-store"),
+                               ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "same-origin"),
+                               ("X-Accel-Buffering", "no"), ("Connection", "close")):
+                self.send_header(key, value)
+            self.end_headers()
+
+        def stale_event(self):
+            try:
+                self.wfile.write(b'event: stale\ndata: {}\n\n')
+                self.wfile.flush()
+            except OSError:
+                pass
+
         def native_events(self, request):
             result = native.chat(request)  # Validate before stream headers.
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
             last, total = None, 0
             deadline = time.monotonic() + 25
-            self.connection.settimeout(5)  # Bound a stalled subscriber, not the shared job.
             try:
+                self.event_headers()
                 while time.monotonic() < deadline:
                     encoded = json.dumps(result, ensure_ascii=False)
                     if encoded != last:
@@ -236,23 +378,16 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                     time.sleep(.15)
                     result = native.chat(request)
             except RevisionChanged:
-                self.wfile.write(b'event: stale\ndata: {}\n\n')
+                self.stale_event()
             except (OSError, ValueError, TypeError):
                 pass  # End this subscription; never write a second HTTP response.
-            finally:
-                self.close_connection = True
 
         def chat_events(self, chat, request):
             result = chat.list(request)  # Validate before sending stream headers.
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Accel-Buffering", "no")
-            self.end_headers()
             last = None
             deadline = time.monotonic() + 25
             try:
+                self.event_headers()
                 while time.monotonic() < deadline:
                     encoded = json.dumps(result, ensure_ascii=False)
                     if encoded != last:
@@ -264,12 +399,46 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                     time.sleep(0.15)
                     result = chat.list(request)
             except RevisionChanged:
-                self.wfile.write(b'event: stale\ndata: {}\n\n')
-                self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
+                self.stale_event()
+            except OSError:
                 pass  # The host run and durable history outlive a disconnected view.
 
+        def state_events(self):
+            if not hasattr(state, "wait_for_event"):
+                return self.respond(b"State events unavailable", "text/plain", 503)
+            deadline = time.monotonic() + EVENT_LIFETIME_SECONDS
+            heartbeat = time.monotonic() + EVENT_KEEPALIVE_SECONDS
+            last, version = None, -1
+            try:
+                self.event_headers()
+                while True:
+                    # Capture the version before public(): concurrent publication then
+                    # makes wait_for_event return immediately rather than losing a wakeup.
+                    with state.lock:
+                        version = state.event_version
+                        if state.closed:
+                            return
+                    encoded = json.dumps(state.public(), ensure_ascii=False)
+                    now = time.monotonic()
+                    if encoded != last:
+                        self.wfile.write(("data: " + encoded + "\n\n").encode())
+                        self.wfile.flush()
+                        last = encoded
+                        heartbeat = now + EVENT_KEEPALIVE_SECONDS
+                    elif now >= heartbeat:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                        heartbeat = now + EVENT_KEEPALIVE_SECONDS
+                    if now >= deadline:
+                        return
+                    state.wait_for_event(version, min(EVENT_SHARED_CHECK_SECONDS, deadline - now,
+                                                      max(0, heartbeat - now)))
+            except OSError:
+                pass
+
         def do_GET(self):
+            if reject_get_body(self):
+                return
             if not self.allowed_host():
                 return self.respond(b"Unrecognized reader host", "text/plain", 421)
             url = urlsplit(self.path)
@@ -285,6 +454,8 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                 except (ValueError, UnicodeError):
                     return self.respond(b'{"error":"Invalid cross-project query"}', "application/json", 400)
             if path in {"/api/native-document", "/api/native-pages"} or path.startswith(("/api/native-assets/", "/api/native-pages/")):
+                if native is None:
+                    return self.respond(b"Native service unavailable", "text/plain", 503)
                 if url.path != path:
                     return self.respond(b"Not found", "text/plain", 404)
                 if not self.native_guard():
@@ -315,15 +486,21 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                 config = compiler_assets.config() if compiler_assets else {"enabled": False}
                 return self.respond(json.dumps(config).encode(), "application/json")
             if compiler_assets and path in compiler_assets.routes:
-                asset, content_type = compiler_assets.routes[path]
-                return self.respond(asset.read_bytes(), content_type)
+                payload, content_type, compressed, cache, etag = compiler_assets.response(path, url.query, self.headers)
+                if cache != IMMUTABLE and any(tag.strip() in {etag, "W/" + etag, "*"}
+                        for tag in self.headers.get("If-None-Match", "").split(",")):
+                    return self.respond(b"", content_type, 304, compressed=compressed, cache=cache, etag=etag)
+                return self.respond(payload, content_type, compressed=compressed, cache=cache, etag=etag)
             if path == "/service-worker.js":
-                return self.respond(offline_worker, "text/javascript; charset=utf-8")
+                return self.respond(offline_worker_compressed if accepts_gzip(self.headers) else offline_worker,
+                                    "text/javascript; charset=utf-8", compressed=accepts_gzip(self.headers))
             if path == "/api/offline":
                 inventory = snapshot_inventory(state)
                 if inventory is None:
                     return self.respond(b"No accepted document is available", "text/plain", 503)
                 return self.respond(json.dumps(inventory).encode(), "application/json")
+            if path == "/api/events":
+                return self.state_events()
             if path == "/api/state":
                 return self.respond(json.dumps(state.public()).encode(), "application/json")
             if path == "/api/focus":
@@ -336,22 +513,32 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                 return self.respond(json.dumps({"ready": state.revision is not None}).encode(),
                                     "application/json", 200 if state.revision else 503)
             if path == "/api/manifest" or path.startswith("/api/sections/"):
+                if path == "/api/manifest" and hasattr(state, "refresh_shared_change"):
+                    state.refresh_shared_change()
                 with state.lock:
                     if not state.bundle:
                         return self.respond(b"No accepted document is available", "text/plain", 503)
-                    requested = parse_qs(url.query).get("revision", [state.revision])[0]
-                    if requested != state.revision:
+                    query = parse_qs(url.query, keep_blank_values=True)
+                    revisions = query.get("revision")
+                    requested = revisions[0] if revisions else state.revision
+                    if requested != state.revision or (revisions and len(revisions) != 1):
                         return self.respond(b"Document revision changed; refresh state", "text/plain", 409)
+                    cache = IMMUTABLE if revisions else "no-store"
                     if path == "/api/manifest":
-                        compressed = "gzip" in self.headers.get("Accept-Encoding", "")
-                        return self.respond(state.manifest_compressed if compressed else state.manifest_json,
-                                            "application/json", compressed=compressed)
+                        cache = "no-cache" if revisions else "no-store"
+                        compressed = accepts_gzip(self.headers)
+                        payload = state.manifest_compressed if compressed else state.manifest_json
+                        etag = '"' + hashlib.sha256(payload).hexdigest() + '"'
+                        if cache == "no-cache" and any(tag.strip() in {etag, "W/" + etag, "*"}
+                                for tag in self.headers.get("If-None-Match", "").split(",")):
+                            return self.respond(b"", "application/json", 304, compressed=compressed, cache=cache, etag=etag)
+                        return self.respond(payload, "application/json", compressed=compressed, cache=cache, etag=etag)
                     identifier = path.removeprefix("/api/sections/")
                     if identifier not in state.bundle.documents:
                         return self.respond(b"Unknown section", "text/plain", 404)
-                    compressed = "gzip" in self.headers.get("Accept-Encoding", "")
+                    compressed = accepts_gzip(self.headers)
                     payload = (state.section_compressed if compressed else state.bundle.documents)[identifier]
-                    return self.respond(payload, "text/html; charset=utf-8", compressed=compressed)
+                    return self.respond(payload, "text/html; charset=utf-8", compressed=compressed, cache=cache)
             if path.startswith("/api/assets/"):
                 identifier = path.removeprefix("/api/assets/")
                 with state.lock:
@@ -360,7 +547,10 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                     if asset is not None:
                         content_type = {"svg": "image/svg+xml", "png": "image/png", "jpg": "image/jpeg",
                                         "webp": "image/webp", "gif": "image/gif"}[identifier.rsplit(".", 1)[-1]]
-                        return self.respond(asset, content_type)
+                        compressed = identifier.endswith(".svg") and accepts_gzip(self.headers)
+                        if compressed:
+                            asset = state.compressed_asset(identifier)
+                        return self.respond(asset, content_type, compressed=compressed, cache=IMMUTABLE)
                 return self.respond(b"Unknown asset", "text/plain", 404)
             if path == "/document.html":
                 with state.lock:
@@ -369,36 +559,50 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                         return self.respond(b"No accepted document is available", "text/plain", 503)
                     if requested != state.revision:
                         return self.respond(b"Document revision changed; refresh state", "text/plain", 409)
-                    compressed = "gzip" in self.headers.get("Accept-Encoding", "")
+                    compressed = accepts_gzip(self.headers)
                     payload = state.compressed if compressed else state.document
                     return self.respond(payload, "text/html; charset=utf-8", compressed=compressed)
             if path in assets:
                 asset, content_type = assets[path]
-                return self.respond(asset.read_bytes(), content_type)
+                compressed = asset.suffix in {".js", ".css", ".html", ".webmanifest"} and accepts_gzip(self.headers)
+                return self.respond(file_gzip(asset) if compressed else asset.read_bytes(), content_type,
+                                    compressed=compressed)
             if path in vendor_routes:
                 asset = vendor_routes[path]
                 content_type = {".js": "text/javascript; charset=utf-8", ".woff2": "font/woff2",
                                 ".json": "application/json"}.get(asset.suffix, "text/plain; charset=utf-8")
-                compressed = asset.suffix == ".js" and "gzip" in self.headers.get("Accept-Encoding", "")
+                compressed = asset.suffix == ".js" and accepts_gzip(self.headers)
                 content = asset.read_bytes()
-                return self.respond(gzip.compress(content) if compressed else content, content_type,
+                return self.respond(file_gzip(asset) if compressed else content, content_type,
                                     compressed=compressed, cache="public, max-age=31536000, immutable")
             self.respond(b"Not found", "text/plain", 404)
 
-        def respond(self, content, content_type, code=200, compressed=False, cache="no-store"):
+        def respond(self, content, content_type, code=200, compressed=False, cache="no-store", *, compress=False, etag=None):
+            if compress and code == 200 and accepts_gzip(self.headers):
+                content, compressed = gzip.compress(content, mtime=0), True
+            if code >= 400 or self.command == "POST":
+                cache = "no-store"
+            if self.command == "POST" and not getattr(self, "body_consumed", False):
+                self.close_connection = True
             self.send_response(code)
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            if etag:
+                self.send_header("ETag", etag)
             self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(content)))
+            if code != 304:
+                self.send_header("Content-Length", str(len(content)))
             self.send_header("Cache-Control", cache)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "same-origin")
             if getattr(self, "native_input_binding", None):
                 self.send_header("X-Native-Input-ID", self.native_input_binding)
+            self.send_header("Vary", "Accept-Encoding")
             if compressed:
                 self.send_header("Content-Encoding", "gzip")
-                self.send_header("Vary", "Accept-Encoding")
             self.end_headers()
-            self.wfile.write(content)
+            if self.command != "HEAD" and code != 304:
+                self.wfile.write(content)
 
         def log_message(self, format, *args):
             if len(args) > 1 and str(args[1]) not in {"200", "304"}:

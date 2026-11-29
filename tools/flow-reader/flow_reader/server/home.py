@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from flow_reader.resources import READER_ROOT
 from flow_reader.server.assets import CONTENT_TYPES
+from flow_reader.server.http import accepts_gzip, file_gzip, reject_get_body
 from flow_reader.services.homepage import LOOPBACK_HOST, reader_url
 from flow_reader.services.chat_auth import ChatProviderError
 from flow_reader.services.home_account import OAUTH_OPERATIONS
@@ -51,6 +52,17 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
     cookie_name = "ReaderHomeAdmin" if ingress == "admin" else "__Secure-ReaderHomeView"
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def handle_one_request(self):
+            self.native_input_binding = None
+            self.preview_response_started = False
+            self.body_consumed = False
+            return super().handle_one_request()
+
+        def send_error(self, code, message=None, explain=None):
+            self.close_connection = True
+            return self.respond((message or "Request failed").encode(), code, mime="text/plain")
 
         def origin(self):
             return (f"http://{LOOPBACK_HOST}:{self.server.server_port}" if ingress == "admin"
@@ -88,10 +100,17 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
                     + ("; Secure" if ingress == "proxy" else "")
                     + ("; Max-Age=0" if not handle else ""))
 
-        def respond(self, body, status=200, *, mime="application/json; charset=utf-8", cookie=None):
+        def respond(self, body, status=200, *, mime="application/json; charset=utf-8", cookie=None, compressed=False):
             if not isinstance(body, bytes):
                 body = json.dumps(body, ensure_ascii=False).encode()
+            if self.command == "POST" and not getattr(self, "body_consumed", False):
+                self.close_connection = True
             self.send_response(status)
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            if compressed:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
@@ -101,16 +120,21 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
             if cookie is not None:
                 self.send_header("Set-Cookie", self.cookie(cookie))
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != "HEAD":
+                self.wfile.write(body)
 
         def do_GET(self):
+            if reject_get_body(self):
+                return
             if not self.trusted():
                 return self.respond({"error": "Unrecognized host"}, 421)
             path = urlsplit(self.path).path
             # No host callback, document shell, worker or offline fallback.
             if path in assets and not urlsplit(self.path).query:
                 asset = assets[path]
-                return self.respond(asset.read_bytes(), mime=CONTENT_TYPES[asset.suffix])
+                compressed = asset.suffix in {".js", ".css", ".html", ".webmanifest"} and accepts_gzip(self.headers)
+                return self.respond(file_gzip(asset) if compressed else asset.read_bytes(),
+                                    mime=CONTENT_TYPES[asset.suffix], compressed=compressed)
             try:
                 if path in {"/api/home/documents", "/api/home/status"}:
                     return self.respond(inventory.snapshot(local=self.eligible()))
@@ -139,7 +163,11 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
                 size = int(self.headers["Content-Length"])
                 if not 0 < size <= 4096:
                     raise ValueError("Invalid size")
-                request = json.loads(self.rfile.read(size))
+                body = self.rfile.read(size)
+                if len(body) != size:
+                    raise ValueError("Truncated request")
+                self.body_consumed = True
+                request = json.loads(body)
                 if not isinstance(request, dict):
                     raise ValueError("Invalid object")
                 handle = self.handle_cookie()

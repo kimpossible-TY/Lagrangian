@@ -186,22 +186,27 @@ pub async fn make_theme_http_server(
     // the graceful watcher
     let graceful = hyper_util::server::graceful::GracefulShutdown::new();
 
-    let serve_conn = move |server: &Server, graceful: &GracefulShutdown, conn| {
-        let (stream, peer_addr) = match conn {
-            Ok(conn) => conn,
-            Err(e) => {
-                log::error!("accept error: {e}");
-                return;
-            }
-        };
+    let serve_conn =
+        move |server: &Server,
+              graceful: &GracefulShutdown,
+              conn: std::io::Result<(tokio::net::TcpStream, SocketAddr)>| {
+            let (stream, peer_addr) = match conn {
+                Ok(conn) => conn,
+                Err(e) => {
+                    log::error!("accept error: {e}");
+                    return;
+                }
+            };
 
-        let conn =
-            server.serve_connection_with_upgrades(TokioIo::new(stream), make_service(peer_addr));
-        let conn = graceful.watch(conn.into_owned());
-        tokio::spawn(async move {
-            conn.await.log_error("cannot serve http");
-        });
-    };
+            let _ = stream.set_nodelay(true);
+
+            let conn = server
+                .serve_connection_with_upgrades(TokioIo::new(stream), make_service(peer_addr));
+            let conn = graceful.watch(conn.into_owned());
+            tokio::spawn(async move {
+                conn.await.log_error("cannot serve http");
+            });
+        };
 
     let join = tokio::spawn(async move {
         // when this signal completes, start shutdown

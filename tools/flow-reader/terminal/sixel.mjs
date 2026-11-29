@@ -97,10 +97,13 @@ function colorBox(entries) {
   return { entries, mean, weight, axis, score: entries.length > 1 ? variance[axis] : 0 };
 }
 
-function screenshotColors(pixels, channels) {
-  // A bounded 5-bit histogram retains actual pixel means. A fixed six-level RGB
-  // cube merged the green/blue channels of gold highlights, turning them red.
-  const bins = 1 << 15;
+function screenshotColors(pixels, channels, quality) {
+  // Sharp retains the original 5-bit histogram and 216+40 palette. Burst uses
+  // 512 histogram bins and at most 16+8 colors, retaining actual pixel means.
+  const bits = quality === "burst" ? 3 : 5;
+  const chromatic = quality === "burst" ? 16 : 216;
+  const gray = quality === "burst" ? 8 : 40;
+  const bins = 1 << (bits * 3);
   const counts = new Uint32Array(bins);
   const sums = Array.from({ length: 3 }, () => new Uint32Array(bins));
   const colors = new Uint16Array(pixels.length / channels);
@@ -112,10 +115,13 @@ function screenshotColors(pixels, channels) {
     const green = Math.round(pixels[offset + 1] * alpha + background);
     const blue = Math.round(pixels[offset + 2] * alpha + background);
     if (red === green && green === blue) {
-      colors[index] = bins + Math.round((red * 39) / 255);
+      colors[index] = bins + Math.round((red * (gray - 1)) / 255);
       continue;
     }
-    const bin = ((red >> 3) << 10) | ((green >> 3) << 5) | (blue >> 3);
+    const bin =
+      ((red >> (8 - bits)) << (bits * 2)) |
+      ((green >> (8 - bits)) << bits) |
+      (blue >> (8 - bits));
     colors[index] = bin;
     counts[bin]++;
     sums[0][bin] += red;
@@ -127,7 +133,7 @@ function screenshotColors(pixels, channels) {
     if (counts[bin])
       entries.push({ bin, count: counts[bin], rgb: sums.map((sum) => sum[bin] / counts[bin]) });
   const boxes = entries.length ? [colorBox(entries)] : [];
-  while (boxes.length && boxes.length < 216) {
+  while (boxes.length && boxes.length < chromatic) {
     let largest = 0;
     for (let index = 1; index < boxes.length; index++)
       if (boxes[index].score > boxes[largest].score) largest = index;
@@ -145,8 +151,10 @@ function screenshotColors(pixels, channels) {
       colorBox(box.entries.slice(split)),
     );
   }
-  const palette = Array.from({ length: 256 }, (_, index) =>
-    index >= 216 ? Array(3).fill(Math.round(((index - 216) * 100) / 39)) : null,
+  const palette = Array.from({ length: chromatic + gray }, (_, index) =>
+    index >= chromatic
+      ? Array(3).fill(Math.round(((index - chromatic) * 100) / (gray - 1)))
+      : null,
   );
   const lookup = new Uint8Array(bins);
   boxes.forEach((box, index) => {
@@ -155,7 +163,7 @@ function screenshotColors(pixels, channels) {
   });
   for (let index = 0; index < colors.length; index++) {
     const bin = colors[index];
-    colors[index] = bin >= bins ? 216 + bin - bins : lookup[bin];
+    colors[index] = bin >= bins ? chromatic + bin - bins : lookup[bin];
   }
   return { colors, palette };
 }
@@ -174,14 +182,20 @@ function runs(plane, end) {
   return result.join("");
 }
 
-export function sixelSequence(png) {
+export function sixelSequence(png, { quality = "sharp" } = {}) {
+  if (!["sharp", "burst"].includes(quality)) throw new Error("Invalid SIXEL quality");
   const { pixels, width, height, channels } = screenshotPixels(png);
-  const { colors, palette } = screenshotColors(pixels, channels);
+  const { colors, palette } = screenshotColors(pixels, channels, quality);
   const used = new Set(colors);
   // P2=1 leaves unpainted bits transparent. Every actual pixel is painted,
   // including the background; the last partial band cannot erase the status row.
   const result = [`${ESC}[H${ESC}P0;1;0q"1;1;${width};${height}`];
-  for (const color of used) result.push(`#${color};2;${palette[color].join(";")}`);
+  const paletteOrder = [...used];
+  if (quality === "burst") paletteOrder.push(paletteOrder.shift());
+  for (const color of paletteOrder) result.push(`#${color};2;${palette[color].join(";")}`);
+  // Defining a SIXEL color also selects it. Avoid redundant selections in
+  // burst frames, including the first plane of a single-color image.
+  let selected = quality === "burst" ? paletteOrder.at(-1) : null;
   for (let y = 0; y < height; y += 6) {
     const planes = new Map();
     for (let bit = 0; bit < 6 && y + bit < height; bit++) {
@@ -200,7 +214,9 @@ export function sixelSequence(png) {
       let end = width;
       while (end && !plane[end - 1]) end--;
       if (!first) result.push("$");
-      result.push(`#${color}${runs(plane, end)}`);
+      if (quality === "sharp" || color !== selected) result.push(`#${color}`);
+      result.push(runs(plane, end));
+      selected = color;
       first = false;
     }
     if (y + 6 < height) result.push("-");

@@ -1,7 +1,9 @@
+import { mapConcurrent } from "./transport.js";
+
 /** Transactional accepted snapshots. A failed download never changes the pointer. */
 export class OfflineSnapshots {
-  constructor({ caches, fetch, base, prefix, nonce = () => crypto.randomUUID() }) {
-    Object.assign(this, { caches, fetch, base, prefix, nonce });
+  constructor({ caches, fetch, base, prefix, nonce = () => crypto.randomUUID(), concurrency = 4 }) {
+    Object.assign(this, { caches, fetch, base, prefix, nonce, concurrency });
   }
 
   url(path) {
@@ -17,42 +19,66 @@ export class OfflineSnapshots {
     return response ? response.json() : {};
   }
 
-  async download(path) {
-    const response = await this.fetch(this.url(path), { cache: "no-store" });
+  async download(path, signal) {
+    const response = await this.fetch(this.url(path), { cache: "no-store", signal });
     if (!response.ok) throw new Error(`Offline download HTTP ${response.status}`);
     return response;
+  }
+
+  identity({ state, manifest, resources }) {
+    if (
+      !state.revision ||
+      state.revision !== manifest.revision ||
+      state.documentID !== manifest.documentID ||
+      // An omitted state token supports older inventories; explicit null means
+      // there is no change. Never label stale manifest metadata with a new token.
+      (state.changeToken !== undefined &&
+        state.changeToken !== (manifest.lastChange?.token ?? null)) ||
+      !Array.isArray(resources)
+    )
+      throw new Error("Invalid offline snapshot");
+    return JSON.stringify([
+      state.documentID,
+      state.revision,
+      state.service,
+      state.changeToken ?? manifest.lastChange?.token ?? null,
+    ]);
   }
 
   async save() {
     const inventory = await (await this.download("api/offline")).json();
     const { state, manifest, resources } = inventory;
-    if (
-      !state.revision ||
-      state.revision !== manifest.revision ||
-      state.documentID !== manifest.documentID ||
-      !Array.isArray(resources)
-    )
-      throw new Error("Invalid offline snapshot");
+    const identity = this.identity(inventory);
     const pointer = await this.pointer();
-    const identity = JSON.stringify([state.documentID, state.revision, state.service]);
     if (pointer.identity === identity) return;
     const name = this.prefix + "snapshot-" + this.nonce();
     const cache = await this.caches.open(name);
     try {
-      // Sequential downloads bound peak memory even for the full PDE document.
+      // Validate the entire inventory before starting any resource requests.
       for (const path of resources) {
-        if (!path.startsWith("api/sections/") && !path.startsWith("api/assets/"))
+        if (
+          typeof path !== "string" ||
+          (!path.startsWith("api/sections/") && !path.startsWith("api/assets/"))
+        )
           throw new Error("Invalid offline resource");
-        await cache.put(this.url(path), await this.download(path));
+        const url = new URL(this.url(path));
+        const relative = url.pathname.slice(new URL(this.base).pathname.length);
+        if (!relative.startsWith("api/sections/") && !relative.startsWith("api/assets/"))
+          throw new Error("Invalid offline resource");
       }
+      const controller = new AbortController();
+      await mapConcurrent(resources, this.concurrency, async (path) => {
+        try {
+          const response = await this.download(path, controller.signal);
+          if (controller.signal.aborted) throw new DOMException("Download aborted", "AbortError");
+          await cache.put(this.url(path), response);
+        } catch (error) {
+          controller.abort();
+          throw error;
+        }
+      });
       const current = await (await this.download("api/offline")).json();
-      if (
-        JSON.stringify([
-          current.state.documentID,
-          current.state.revision,
-          current.state.service,
-        ]) !== identity
-      )
+      if (this.identity(current) !== identity)
         throw new Error("Document changed while saving offline snapshot");
       await cache.put(this.url("api/state"), Response.json(state));
       await cache.put(
@@ -138,6 +164,13 @@ export function runOfflineWorker(scope, config) {
     const { request } = event;
     if (request.method !== "GET" || !request.url.startsWith(base)) return;
     const url = new URL(request.url);
+    const path = url.pathname.slice(new URL(base).pathname.length);
+    if (path === "api/events") return;
+    const immutable =
+      Boolean(url.searchParams.get("revision")) &&
+      (path === "api/manifest" ||
+        path.startsWith("api/sections/") ||
+        path.startsWith("api/assets/"));
     url.search = "";
     if (request.mode === "navigate" || staticURLs.has(url.href)) {
       event.respondWith(
@@ -153,6 +186,10 @@ export function runOfflineWorker(scope, config) {
     } else {
       event.respondWith(
         (async () => {
+          if (immutable && request.headers.get("X-Flow-Cache") !== "bypass") {
+            const cached = await snapshots.match(request);
+            if (cached) return cached;
+          }
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), 5000);
           try {

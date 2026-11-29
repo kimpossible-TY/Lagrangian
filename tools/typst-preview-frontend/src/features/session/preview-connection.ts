@@ -4,7 +4,10 @@ type Socket = Pick<WebSocket, "readyState" | "binaryType" | "send" | "close" | "
 export class PreviewConnection {
   private socket?: Socket;
   private timer?: ReturnType<typeof setTimeout>;
+  private watchdog?: ReturnType<typeof setTimeout>;
   private probing = false;
+  private probeSentAt?: number;
+  private rttMs?: number;
   private pingSupported = false;
   private paused = false;
   private offline = false;
@@ -55,10 +58,47 @@ export class PreviewConnection {
     this.pingSupported = true;
   }
 
+  get rttEstimateMs(): number | undefined {
+    return this.rttMs;
+  }
+
+  notifyActivity() {
+    const socket = this.socket;
+    if (this.disposed || this.paused || this.page.hidden || this.offline || !this.pingSupported ||
+        socket?.readyState !== 1 || this.probing || this.watchdog !== undefined) return;
+    const delay = this.rttMs === undefined ? 1500 : Math.min(4000, Math.max(1500, Math.round(3 * this.rttMs)));
+    this.watchdog = setTimeout(() => {
+      this.watchdog = undefined;
+      if (!this.disposed && !this.paused && !this.page.hidden && !this.offline &&
+          this.pingSupported && this.socket === socket && socket.readyState === 1 && !this.probing) {
+        this.probe(socket);
+      }
+    }, delay);
+  }
+
+  private clearWatchdog() {
+    clearTimeout(this.watchdog);
+    this.watchdog = undefined;
+  }
+
   private clearTimer() {
     clearTimeout(this.timer);
     this.timer = undefined;
     this.probing = false;
+    this.probeSentAt = undefined;
+    this.clearWatchdog();
+  }
+
+  private probe(socket: Socket) {
+    this.clearTimer();
+    this.probing = true;
+    this.probeSentAt = Date.now();
+    this.timer = setTimeout(() => this.fail(socket, true), 3000);
+    try {
+      socket.send("ping");
+    } catch {
+      this.fail(socket, true);
+    }
   }
 
   private pause() {
@@ -77,13 +117,7 @@ export class PreviewConnection {
       if (!this.pingSupported || this.probing) return;
       // Only upgraded servers accept this application-level ping. A probe is
       // sent once on foreground entry, never on a periodic background timer.
-      this.probing = true;
-      this.timer = setTimeout(() => this.fail(socket, true), 3000);
-      try {
-        socket.send("ping");
-      } catch {
-        this.fail(socket, true);
-      }
+      this.probe(socket);
     } else if (socket.readyState === 0) {
       if (this.timer === undefined) this.watchOpening(socket);
     } else {
@@ -98,6 +132,7 @@ export class PreviewConnection {
   private connect() {
     if (this.disposed || this.paused || this.offline || this.socket) return;
     this.clearTimer();
+    this.rttMs = undefined;
     let socket: Socket;
     try {
       socket = this.createSocket(this.url);
@@ -119,7 +154,12 @@ export class PreviewConnection {
     });
     socket.addEventListener("message", (event) => {
       if (!current()) return;
-      if (this.probing) this.clearTimer();
+      this.clearWatchdog();
+      if (this.probing && this.probeSentAt !== undefined) {
+        const sample = Math.max(0, Date.now() - this.probeSentAt);
+        this.rttMs = this.rttMs === undefined ? sample : 0.35 * sample + 0.65 * this.rttMs;
+        this.clearTimer();
+      }
       this.callbacks.message((event as MessageEvent).data, socket);
     });
     socket.addEventListener("close", () => {

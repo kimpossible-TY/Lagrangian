@@ -1,3 +1,4 @@
+import { LatestRequestCoordinator, ScrollBurstDebounce } from "../../features/session/transport.js";
 // Relationships use the original equation nodes in the continuous body.
 // Original CeTZ programs are evaluated against the actual marked term geometry.
 import { visualFragments } from "../math/identity.js";
@@ -192,8 +193,14 @@ function inlineGeometry(record, width) {
 }
 
 export class GraphicalAnnotations {
-  constructor(article, getRevision, preserve, selectionActive = () => false) {
-    Object.assign(this, { article, getRevision, preserve, selectionActive });
+  constructor(
+    article,
+    getRevision,
+    preserve,
+    selectionActive = () => false,
+    { getRttMs = () => null } = {},
+  ) {
+    Object.assign(this, { article, getRevision, preserve, selectionActive, getRttMs });
     this.records = new Map();
     this.scenes = new Set();
     this.cache = new Map();
@@ -217,7 +224,7 @@ export class GraphicalAnnotations {
     );
     document.fonts.ready.then(() => this.schedule());
     document.fonts.addEventListener("loadingdone", () => this.schedule());
-    article.addEventListener("scroll", () => this.schedule(), true);
+    this.bindScroll();
   }
 
   register(id, tags, nodes, note) {
@@ -279,9 +286,47 @@ export class GraphicalAnnotations {
     }
   }
 
+  get scrollBurst() {
+    return (this.scrollDebounce ??= new ScrollBurstDebounce(
+      this.article,
+      () => this.schedule(),
+      () => this.getRttMs?.(),
+    ));
+  }
+
+  bindScroll() {
+    this.scrollBurst.attach();
+  }
+
+  scrollDelay() {
+    return this.scrollBurst.delay();
+  }
+
+  get requests() {
+    return LatestRequestCoordinator.for(this);
+  }
+
+  cancelObsolete(pending) {
+    return this.requests.abortIfStale(
+      (inFlight) =>
+        inFlight.revision !== this.getRevision() ||
+        inFlight.items.some(
+          ({ record, measurement }) =>
+            this.records.get(record.id) !== record || this.measure(record)?.key !== measurement.key,
+        ) ||
+        pending?.some(
+          ({ record, measurement }) =>
+            !inFlight.items.some(
+              (item) => item.record === record && item.measurement.key === measurement.key,
+            ),
+        ),
+    );
+  }
+
   clear() {
     this.sequence++;
-    this.controller?.abort();
+    this.requests.abort();
+    this.scrollBurst.dispose();
     clearTimeout(this.timer);
     this.resize.disconnect();
     this.intersection.disconnect();
@@ -290,6 +335,7 @@ export class GraphicalAnnotations {
   }
 
   sync() {
+    this.bindScroll();
     for (const scene of this.scenes) {
       if (!scene.node.isConnected) {
         this.intersection.unobserve(scene.node);
@@ -328,7 +374,8 @@ export class GraphicalAnnotations {
       });
     }
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.render(), 200);
+    if (this.cancelObsolete() || this.scrollDelay()) void this.render();
+    else this.timer = setTimeout(() => this.render(), 200);
   }
 
   ink(record) {
@@ -526,12 +573,11 @@ export class GraphicalAnnotations {
 
   async render() {
     if (this.selectionActive?.()) return;
-    if (this.busy) {
-      this.again = true;
+    const revision = this.getRevision();
+    if (!revision) {
+      this.cancelObsolete();
       return;
     }
-    const revision = this.getRevision();
-    if (!revision) return;
     const pending = [];
     for (const record of this.records.values()) {
       if (!record.scene?.visible || !record.scene.node.isConnected) continue;
@@ -561,53 +607,75 @@ export class GraphicalAnnotations {
         pending.push({ record, measurement });
       }
     }
+    this.cancelObsolete(pending);
     if (!pending.length) return;
-    this.busy = true;
-    const sequence = this.sequence;
-    this.controller = new AbortController();
-    try {
-      for (let start = 0; start < pending.length; start += 32) {
-        const batch = pending.slice(start, start + 32);
-        const response = await fetch("api/graphics", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            revision,
-            graphs: Object.fromEntries(
-              batch.map(({ record, measurement }) => [record.id, measurement.geometry]),
-            ),
-          }),
-          signal: this.controller.signal,
-        });
-        if (!response.ok)
-          throw new Error("관계 그림을 갱신하지 못했습니다. 자동으로 다시 시도합니다.");
-        const result = await response.json();
-        if (sequence !== this.sequence || result.revision !== this.getRevision()) return;
-        for (const { record, measurement } of batch) {
-          const source = result.graphics[record.id];
-          this.cache.set(measurement.signature, source);
-          if (!record.scene.node.isConnected) continue;
-          const current = this.measure(record);
-          if (current?.key === measurement.key) this.apply(record, source, current);
-          else this.again = true;
-        }
-        while (this.cache.size > 64) this.cache.delete(this.cache.keys().next().value);
-      }
-    } catch (error) {
-      if (error.name !== "AbortError" && sequence === this.sequence) {
-        for (const { record } of pending) {
-          record.note.textContent = error.message;
-          record.note.dataset.graphicState = "error";
-        }
-        this.timer = setTimeout(() => this.render(), 5000);
-      }
-    } finally {
-      this.busy = false;
-      if (this.again || sequence !== this.sequence) {
-        this.again = false;
-        this.schedule();
-      }
+    if (this.requests.deferIfBusy()) return;
+    const delay = this.scrollDelay();
+    if (delay) {
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.render(), delay);
+      return;
     }
+    const sequence = this.sequence;
+    return this.requests.run(
+      { revision, items: pending },
+      async (controller) => {
+        try {
+          for (let start = 0; start < pending.length; start += 32) {
+            if (this.selectionActive?.() || this.scrollDelay()) {
+              this.requests.again = true;
+              return;
+            }
+            if (!this.requests.owns(controller)) return;
+            const batch = pending.slice(start, start + 32);
+            const response = await fetch("api/graphics", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                revision,
+                graphs: Object.fromEntries(
+                  batch.map(({ record, measurement }) => [record.id, measurement.geometry]),
+                ),
+              }),
+              signal: controller.signal,
+            });
+            if (!response.ok)
+              throw new Error("관계 그림을 갱신하지 못했습니다. 자동으로 다시 시도합니다.");
+            const result = await response.json();
+            if (
+              !this.requests.owns(controller) ||
+              sequence !== this.sequence ||
+              result.revision !== this.getRevision()
+            )
+              return;
+            for (const { record, measurement } of batch) {
+              if (!this.requests.owns(controller)) return;
+              const source = result.graphics[record.id];
+              this.cache.set(measurement.signature, source);
+              if (!record.scene.node.isConnected) continue;
+              const current = this.measure(record);
+              if (current?.key === measurement.key) this.apply(record, source, current);
+              else this.requests.again = true;
+            }
+            while (this.cache.size > 64) this.cache.delete(this.cache.keys().next().value);
+          }
+        } catch (error) {
+          if (
+            this.requests.owns(controller) &&
+            error.name !== "AbortError" &&
+            sequence === this.sequence
+          ) {
+            for (const { record } of pending) {
+              record.note.textContent = error.message;
+              record.note.dataset.graphicState = "error";
+            }
+            this.timer = setTimeout(() => this.render(), 5000);
+          }
+        }
+      },
+      () => this.schedule(),
+      () => sequence !== this.sequence,
+    );
   }
 }
 

@@ -1,5 +1,6 @@
 """Registered loopback preview data planes; no lifecycle or arbitrary URL authority."""
 import base64
+import gzip
 import hashlib
 from html.parser import HTMLParser
 from http.client import HTTPConnection, HTTPException
@@ -12,6 +13,7 @@ from urllib.parse import unquote, urlsplit, urljoin
 
 from flow_reader.resources import READER_ROOT
 from flow_reader.services.homepage import LOOPBACK_HOST, preview_prefix
+from flow_reader.server.http import accepts_gzip, file_gzip, tune_socket
 
 REQUEST_HEADERS = {"accept", "accept-language", "range", "if-range", "if-none-match", "if-modified-since"}
 RESPONSE_HEADERS = {"content-type", "content-range", "accept-ranges", "content-encoding", "etag", "last-modified"}
@@ -126,7 +128,17 @@ class PreviewProxy:
         with self.lock:
             self.connections.difference_update(connections)
 
-    def reply(self, handler, status, body=b"", headers=()):
+    def reply(self, handler, status, body=b"", headers=(), *, compress=False):
+        if compress:
+            headers = [(k, v) for k, v in headers if k.lower() not in {"content-encoding", "etag", "last-modified"}]
+            headers.append(("Vary", "Accept-Encoding"))
+            if accepts_gzip(handler.headers):
+                body = gzip.compress(body, mtime=0)
+                headers.append(("Content-Encoding", "gzip"))
+        if handler.command == "POST" or (status >= 400 and
+                (handler.headers.get("Transfer-Encoding") or handler.headers.get_all("Content-Length", []) not in ([], ["0"]))):
+            handler.close_connection = True
+            headers = [*headers, ("Connection", "close")]
         handler.preview_response_started = True
         handler.send_response(status)
         for key, value in headers:
@@ -140,6 +152,7 @@ class PreviewProxy:
             handler.wfile.write(body)
 
     def serve(self, handler, identifier, path):
+        handler.preview_response_started = False
         port = self.ports.get(identifier)
         if port is None:
             return self.reply(handler, 404)
@@ -168,8 +181,11 @@ class PreviewProxy:
             prefix = preview_prefix(identifier)
             # This exact preview-scoped bridge is the exception to web/assets.json.
             if url.path == "/" + BRIDGE and not upgrade:
-                return self.reply(handler, 200, (READER_ROOT / "web" / "preview-proxy.js").read_bytes(),
-                                  [("Content-Type", "text/javascript; charset=utf-8")])
+                asset = READER_ROOT / "web" / "preview-proxy.js"
+                compressed = accepts_gzip(handler.headers)
+                return self.reply(handler, 200, file_gzip(asset) if compressed else asset.read_bytes(),
+                                  [("Content-Type", "text/javascript; charset=utf-8"), ("Vary", "Accept-Encoding")]
+                                  + ([("Content-Encoding", "gzip")] if compressed else []))
             if upgrade:
                 return self.websocket(handler, port, path)
             return self.http(handler, port, path, prefix, bool(origins))
@@ -186,6 +202,8 @@ class PreviewProxy:
         try:
             upstream.connect()
             upstream_socket = upstream.sock
+            tune_socket(handler.connection)
+            tune_socket(upstream_socket)
             self.track(upstream_socket, handler.connection)
             headers = {key: value for key, value in handler.headers.items() if key.lower() in REQUEST_HEADERS}
             headers["Accept-Encoding"] = "identity"
@@ -204,8 +222,10 @@ class PreviewProxy:
                 fields.append(("Location", new_path + ("?" + target.query if target.query else "")
                                + ("#" + target.fragment if target.fragment else "")))
             mime = response.getheader("Content-Type", "").split(";")[0].strip().lower()
+            identity = response.getheader("Content-Encoding", "identity").lower() == "identity"
+            whole_get = response.status == 200 and handler.command == "GET" and not handler.headers.get("Range")
             if mime in {"text/html", "text/css"} and response.status == 200 and handler.command == "GET":
-                if response.getheader("Content-Encoding", "identity") != "identity":
+                if not identity:
                     return self.reply(handler, 502)
                 data = response.read(MAX_TEXT + 1)
                 if len(data) > MAX_TEXT:
@@ -220,17 +240,27 @@ class PreviewProxy:
                 else:
                     content = CSS_ROOT.sub(lambda m: m[1] + scoped_url(m[2], prefix), content)
                 fields = [(k, v) for k, v in fields if k.lower() not in {"etag", "last-modified", "content-encoding"}]
-                return self.reply(handler, response.status, content.encode(), fields)
+                return self.reply(handler, response.status, content.encode(), fields, compress=True)
+            lengths = response.headers.get_all("Content-Length", [])
+            safe_mime = mime in {"text/javascript", "application/javascript", "application/json",
+                                 "image/svg+xml", "application/wasm"} or mime.endswith("+json")
+            if (whole_get and identity and safe_mime and len(lengths) == 1
+                    and lengths[0].isdigit() and int(lengths[0]) <= MAX_TEXT
+                    and not response.getheader("Transfer-Encoding")):
+                data = response.read(MAX_TEXT + 1)
+                if len(data) != int(lengths[0]):
+                    return self.reply(handler, 502)
+                return self.reply(handler, 200, data, fields, compress=True)
+            handler.preview_response_started = True
+            handler.close_connection = True
             handler.send_response(response.status)
             for key, value in fields:
                 handler.send_header(key, value)
             handler.send_header("Cache-Control", "no-store")
             handler.send_header("X-Content-Type-Options", "nosniff")
-            # HTTP/1.0 close-delimited streaming avoids trusting upstream framing.
+            # Keep ranges and unbounded upstream bodies close-delimited.
             handler.send_header("Connection", "close")
             handler.end_headers()
-            handler.preview_response_started = True
-            handler.close_connection = True
             if handler.command != "HEAD":
                 while data := response.read(65536):
                     handler.wfile.write(data)
@@ -251,6 +281,8 @@ class PreviewProxy:
             return self.reply(handler, 400)
         upstream = socket.create_connection((LOOPBACK_HOST, port), timeout=3)
         try:
+            tune_socket(handler.connection)
+            tune_socket(upstream)
             self.track(upstream, handler.connection)
             fields = [(k, v) for k, v in handler.headers.items() if k.lower() in WS_HEADERS]
             request = (f"GET {path} HTTP/1.1\r\nHost: {LOOPBACK_HOST}:{port}\r\n"
@@ -302,6 +334,8 @@ class PreviewProxy:
             upstream.close()
 
     def tunnel(self, client, upstream, initial, initial_client=b""):
+        tune_socket(client)
+        tune_socket(upstream)
         client.setblocking(False)
         upstream.setblocking(False)
         buffers = {client: bytearray(initial), upstream: bytearray(initial_client)}

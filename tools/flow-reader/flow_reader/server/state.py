@@ -27,7 +27,28 @@ from flow_reader.compiler.diagnostics import CompilerDiagnostics
 from flow_reader.server.compiler_assets import CompilerAssets
 
 
+def event_property(name):
+    """Publish assignments under the same lock as accepted document state."""
+    private = "_" + name
+
+    def get(state):
+        return getattr(state, private, None)
+
+    def set_value(state, value):
+        with state.events:
+            setattr(state, private, value)
+            state.notify_event()
+
+    return property(get, set_value)
+
+
 class ReaderState:
+    revision = event_property("revision")
+    compiling = event_property("compiling")
+    report = event_property("report")
+    bundle = event_property("bundle")
+    closed = event_property("closed")
+
     def __init__(self, project, output, original_url, allow_incomplete, focus_file=None,
                  *, editor_server=None, nvim="nvim", change_file=None, source_history=None,
                  browser_compiler=None, chat_provider=None, chat_data=None,
@@ -46,6 +67,8 @@ class ReaderState:
                             SharedEditLocation(project.root, project.entry, change_file))
         self.shared_edit_stamp = None
         self.lock = threading.RLock()
+        self.events = threading.Condition(self.lock)
+        self.event_version = 0
         self.catalog_availability = CatalogAvailability()
         self.cross_project_imports = PreviewImportCache()
         self._paragraph_chat = None
@@ -71,6 +94,7 @@ class ReaderState:
         self.bundle = None
         self.section_compressed = {}
         self.asset_snapshots = OrderedDict()
+        self.asset_compressed_snapshots = OrderedDict()
         self.manifest_json = None
         self.manifest_compressed = None
         self.dependencies = set()
@@ -91,6 +115,42 @@ class ReaderState:
         except (OSError, ValueError):
             pass
 
+    def notify_event(self):
+        with self.events:
+            self.event_version += 1
+            self.events.notify_all()
+
+    def wait_for_event(self, version, timeout):
+        with self.events:
+            self.events.wait_for(lambda: self.event_version != version or self.closed, timeout)
+            return self.event_version
+
+    def cache_assets(self, revision, assets, compressed=None):
+        """Retain compressed SVGs for exactly the same bounded revision window."""
+        if compressed is None:
+            compressed = {key: gzip.compress(data, mtime=0) for key, data in assets.items() if key.endswith(".svg")}
+        with self.lock:
+            self.asset_snapshots[revision] = assets
+            self.asset_compressed_snapshots[revision] = compressed
+            while len(self.asset_snapshots) > 3:
+                expired, _ = self.asset_snapshots.popitem(last=False)
+                self.asset_compressed_snapshots.pop(expired, None)
+
+    def compressed_asset(self, identifier):
+        with self.lock:
+            # Native inline SVGs can enter the raw snapshots without precompression.
+            # Raw snapshots own both lookup order and the compressed cache lifetime.
+            for revision in list(self.asset_compressed_snapshots):
+                if revision not in self.asset_snapshots:
+                    del self.asset_compressed_snapshots[revision]
+            for revision, assets in self.asset_snapshots.items():
+                if identifier in assets:
+                    compressed = self.asset_compressed_snapshots.setdefault(revision, {})
+                    if identifier not in compressed:
+                        compressed[identifier] = gzip.compress(assets[identifier], mtime=0)
+                    return compressed[identifier]
+            return None
+
     def _build_publication_payload(self, document, revision, source_map,
                                    source_navigation_map, dependencies):
         """Build identical transport payloads for initial and recovered mappings."""
@@ -102,8 +162,9 @@ class ReaderState:
         bundle.manifest["lastChange"] = self.shared_change(bundle, dependencies)
         compressed = gzip.compress(document)
         sections = {key: gzip.compress(value) for key, value in bundle.documents.items()}
+        assets = {key: gzip.compress(data, mtime=0) for key, data in bundle.assets.items() if key.endswith(".svg")}
         manifest = json.dumps(bundle.manifest, ensure_ascii=False).encode()
-        return bundle, edit_stamp, compressed, sections, manifest, gzip.compress(manifest)
+        return bundle, edit_stamp, compressed, sections, assets, manifest, gzip.compress(manifest)
 
     def load_result(self, source_stamp):
         report = json.loads((self.output / "report.json").read_text())
@@ -123,7 +184,7 @@ class ReaderState:
                 if source_stamp != source_signature(self.project, self.dependencies):
                     raise ValueError("Sources changed before Reader history registration")
                 self.source_history.seed(sources)
-            (bundle, edit_stamp, compressed, section_compressed,
+            (bundle, edit_stamp, compressed, section_compressed, asset_compressed,
              manifest_json, manifest_compressed) = self._build_publication_payload(
                 document, report["revision"], report.get("sourceMap"),
                 report.get("sourceNavigationMap"), self.dependencies)
@@ -140,9 +201,7 @@ class ReaderState:
                 self.section_compressed = section_compressed
                 self.manifest_json = manifest_json
                 self.manifest_compressed = manifest_compressed
-                self.asset_snapshots[report["revision"]] = bundle.assets
-                while len(self.asset_snapshots) > 3:
-                    self.asset_snapshots.popitem(last=False)
+                self.cache_assets(report["revision"], bundle.assets, asset_compressed)
                 self.revision = report["revision"]
                 self.source_stamp = source_stamp
                 self.accepted_dependencies = set(self.dependencies)
@@ -199,7 +258,7 @@ class ReaderState:
                 return
             report.update(recovered)
             disk_report.update(recovered)
-            (bundle, edit_stamp, compressed, sections,
+            (bundle, edit_stamp, compressed, sections, asset_compressed,
              manifest, manifest_compressed) = self._build_publication_payload(
                 document, snapshot.revision, report.get("sourceMap"),
                 report.get("sourceNavigationMap"), snapshot.dependencies)
@@ -220,7 +279,7 @@ class ReaderState:
                     self.manifest_json = manifest
                     self.manifest_compressed = manifest_compressed
                     self.shared_edit_stamp = edit_stamp
-                    self.asset_snapshots[snapshot.revision] = bundle.assets
+                    self.cache_assets(snapshot.revision, bundle.assets, asset_compressed)
         except (OSError, ValueError, RecursionError):
             # Optional recovery never makes an accepted document unavailable.
             pass
@@ -303,6 +362,7 @@ class ReaderState:
             self.bundle.manifest["lastChange"] = change
             self.manifest_json = json.dumps(self.bundle.manifest, ensure_ascii=False).encode()
             self.manifest_compressed = gzip.compress(self.manifest_json)
+            self.notify_event()
 
     def public(self):
         self.refresh_shared_change()
