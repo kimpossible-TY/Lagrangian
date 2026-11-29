@@ -827,3 +827,41 @@ The GCP Linux Rust check workflow owner correction registers the following 1 non
 `a045fda3d4b1526f4d1d3f1b7af97855773e6370`:
 `.github/workflows/linux-rust-check.yml`.
 Hashes are Git-derived. The 1 new file has a null base digest.
+
+The PR #40 merge-with-main owner correction registers the following 33 non-delivery paths from
+`d37c294df54416a6f988bf2fca326abad7b2c3e5` →
+`a82961c448b1ff77b795679bf101cc7b7fd2ed80`. The commits `a045fda3` (PR #42) and `5c5e9d3d` shared base `5b5f55a8`:
+`crates/tinymist/src/tool/preview/http.rs`,
+`tools/flow-reader/flow_reader/compiler/pool.py`,
+`tools/flow-reader/flow_reader/compiler/snapshot.py`,
+`tools/flow-reader/flow_reader/document/sections.py`,
+`tools/flow-reader/flow_reader/server/cli.py`,
+`tools/flow-reader/flow_reader/server/compiler_assets.py`,
+`tools/flow-reader/flow_reader/server/home.py`,
+`tools/flow-reader/flow_reader/server/http.py`,
+`tools/flow-reader/flow_reader/server/preview_proxy.py`,
+`tools/flow-reader/flow_reader/server/routing.py`,
+`tools/flow-reader/flow_reader/server/state.py`,
+`tools/flow-reader/terminal/host.mjs`,
+`tools/flow-reader/terminal/sixel.mjs`,
+`tools/flow-reader/tests/test_perf_integration.py`,
+`tools/flow-reader/tests/test_server_transport_perf.py`,
+`tools/flow-reader/tests/test_terminal_perf.mjs`,
+`tools/flow-reader/tests/test_wasm_delta_client.mjs`,
+`tools/flow-reader/tests/test_wasm_delta_sync.py`,
+`tools/flow-reader/tests/test_web_reader_perf.mjs`,
+`tools/flow-reader/web/compiler/client.js`,
+`tools/flow-reader/web/compiler/runtime.js`,
+`tools/flow-reader/web/compiler/worker.js`,
+`tools/flow-reader/web/features/session/continuous-sections.js`,
+`tools/flow-reader/web/features/session/offline-worker.js`,
+`tools/flow-reader/web/features/session/recovery.js`,
+`tools/flow-reader/web/features/session/transport.js`,
+`tools/flow-reader/web/reader.js`,
+`tools/flow-reader/web/rendering/graphics/annotations.js`,
+`tools/flow-reader/web/rendering/graphics/canvases.js`,
+`tools/flow-reader/web/rendering/math/decorations.js`,
+`tools/typst-preview-frontend/src/features/session/preview-connection.test.ts`,
+`tools/typst-preview-frontend/src/features/session/preview-connection.ts`,
+`tools/typst-preview-frontend/src/ws.ts`.
+Hashes are Git-derived. The 6 new test files have null base digests.
