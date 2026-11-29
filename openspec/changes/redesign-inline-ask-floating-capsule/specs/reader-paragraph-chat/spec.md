@@ -6,14 +6,14 @@ Define the zero-reflow viewport-fixed floating capsule (`>=720px`) and detached 
 
 ### Requirement: Floating attached conversation placement
 
-The HTML Reader SHALL present attached conversations as bounded viewport-fixed overlays in `#reader-chat-overlay-layer` without changing document flow, superseding prior in-flow, local-whitespace, below-paragraph, and mobile-inline placement clauses in `add-reader-paragraph-chat`, `redesign-inline-chat`, and `refine-reader-paragraph-chat` while retaining `refine-reader-paragraph-chat`'s typography and immutable-context contracts.
+The HTML Reader SHALL present attached conversations as bounded viewport-fixed overlays in `#reader-chat-overlay-layer` without panel or sheet operations changing document flow, superseding prior in-flow, local-whitespace, below-paragraph, and mobile-inline placement clauses in `add-reader-paragraph-chat`, `redesign-inline-chat`, and `refine-reader-paragraph-chat` while retaining `refine-reader-paragraph-chat`'s typography and immutable-context contracts.
 
 #### Scenario: Responsive placement without reflow
 
 - **WHEN** an attached conversation opens or changes size at `>=720px` or `<720px`
-- **THEN** at `>=720px` it SHALL be a draggable floating panel with `data-layout='floating'`; at `<720px` it SHALL be a detached bottom sheet with `data-layout='sheet'`; both stay viewport-fixed and never shift subsequent document paragraphs
+- **THEN** at `>=720px` it SHALL be a draggable floating panel with `data-layout='floating'`; at `<720px` it SHALL be a detached bottom sheet with `data-layout='sheet'`; both stay viewport-fixed; opening, closing, morphing, dragging, or resizing any attached panel or sheet SHALL never move subsequent paragraphs
 - **AND** floating panel width SHALL be `min(400px, viewportWidth - 24px)` in `compact` stage and `min(420px, viewportWidth - 24px)` in `expanded` stage, with `max-height: min(680px, calc(100dvh - 24px))` in both stages.
-- **AND** in both stages the sheet SHALL have `left: 12px; right: 12px; bottom: calc(12px + var(--reader-chat-kb-inset, 0px) + env(safe-area-inset-bottom, 0px)); max-height: calc(var(--reader-chat-vvh, 100dvh) - 24px - env(safe-area-inset-bottom, 0px))`.
+- **AND** in both stages the sheet SHALL have `left: 12px; right: 12px; bottom: calc(12px + var(--reader-chat-kb-inset, 0px) + env(safe-area-inset-bottom, 0px)); max-height: calc(var(--reader-chat-vvh, 100dvh) - 24px - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px))`.
 - **WHEN** the on-screen keyboard opens, changes height, or dismisses on a narrow viewport (`<720px`)
 - **THEN** the detached sheet tracks `window.visualViewport` `height` and `offsetTop` (with a `100dvh` fallback) so the sheet stays above the on-screen keyboard with a 12px margin.
 
@@ -27,8 +27,8 @@ The HTML Reader SHALL present attached conversations as bounded viewport-fixed o
 
 #### Scenario: Keyboard, safe area and overflowing recovery
 
-- **WHEN** a narrow viewport has a visible keyboard, a nonzero bottom safe-area inset and recovered content exceeding the sheet's available height
-- **THEN** the sheet SHALL subtract that safe-area inset from its height limit as well as adding it to its bottom offset, keeping its header at least 12 CSS px below the visual viewport's top and its bottom at least 12 CSS px plus the safe-area inset above the keyboard
+- **WHEN** a narrow viewport has a visible keyboard, nonzero top and bottom safe-area insets and recovered content exceeding the sheet's available height
+- **THEN** the sheet SHALL subtract both safe-area insets from its height limit and add the bottom inset to its bottom offset, keeping its header at least 12 CSS px plus the top safe-area inset below the visual viewport's top and its bottom at least 12 CSS px plus the bottom safe-area inset above the keyboard
 - **AND** recovery controls, textarea and send button SHALL remain reachable through internal scrolling as the keyboard changes height or dismisses, without losing the draft.
 
 #### Scenario: Drag retention and reset
@@ -81,7 +81,7 @@ The HTML Reader SHALL present attached conversations as bounded viewport-fixed o
 #### Scenario: Morph and resize continuity
 
 - **WHEN** the thread is empty, has messages, or streams
-- **THEN** the same mounted panel respectively uses `data-stage='compact'` for an empty thread and `data-stage='expanded'` when messages exist or stream
+- **THEN** the same mounted panel uses `data-stage='compact'` for an empty thread and `data-stage='expanded'` when messages exist or a response streams
 - **AND** morphing and layout changes preserve mounted DOM, focus, caret, draft, model and transcript scroll for panels that remain open, subject to the focus transfer on mobile collapse above.
 - **AND** changing stage is not collapse and does not reset drag position.
 
@@ -107,6 +107,7 @@ The HTML Reader SHALL present attached conversations as bounded viewport-fixed o
 
 - **WHEN** several conversations are attached to a mounted paragraph
 - **THEN** every attached conversation keeps its own mounted 24px anchor orb inside a distinct non-overlapping 44x44px hit target at the paragraph end, wrapping inline in creation order without hiding, clipping, or collapsing additional orbs into an overflow control
+- **AND** attaching a new conversation SHALL allocate natural inline-wrapping height in flow for its 44x44px orb marker row, so multiple wrapped rows never overlap each other or subsequent paragraphs; this allocation is distinct from the zero-reflow guarantee for panel and sheet operations
 - **AND** reopening and Escape focus-return SHALL target that conversation's own connected orb, allowing keyboard and touch users to individually select every conversation without another target intercepting activation; temporary unmounting SHALL follow the “Collapse and reopen” focus fallback.
 
 ### Requirement: Floating conversation continuity and accessibility
