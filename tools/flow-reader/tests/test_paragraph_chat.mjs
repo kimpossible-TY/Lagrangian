@@ -560,7 +560,7 @@ test("controller summary UI renders plain-text title preserving currency ranges 
       root: { parentNode: null, style: {}, remove() {} },
       quote: { textContent: "" },
       summary: { textContent: "", title: "", set innerHTML(_value) { throw new Error("Summary must remain plain text"); } },
-      panel: { hidden: true, style: {} },
+      panel: { hidden: true, style: {}, dataset: {} },
       transcript: { update() {} },
       status: { dataset: {}, textContent: "" },
       inputLabel: { textContent: "" },
@@ -592,9 +592,10 @@ test("controller summary UI renders plain-text title preserving currency ranges 
 
 
 test("floating placement clamps, offsets collisions and retains drag coordinates", () => {
-  const base = { anchor: { left: 800, top: 100 }, viewport: { width: 1000, height: 800 }, height: 200 };
-  assert.deepEqual(panelPosition(base), { left: 384, top: 100, width: 400, height: 200 });
-  assert.equal(panelPosition({ ...base, obstacles: [panelPosition(base)] }).top, 324);
+  const base = { anchor: { left: 800, right: 820, top: 100, bottom: 120 }, viewport: { width: 1000, height: 800 }, height: 200 };
+  assert.deepEqual(panelPosition(base), { left: 420, top: 132, width: 400, height: 200 });
+  assert.equal(panelPosition({ ...base, obstacles: [panelPosition(base)] }).top, 356);
+  assert.deepEqual(panelPosition({ ...base, anchor: { right: 200, top: 100, bottom: 120 } }), { left: 216, top: 88, width: 400, height: 200 });
   assert.equal(panelPosition({ ...base, previous: { left: 2000, top: -10 } }).left, 588);
   assert.equal(clampPosition({ left: -1, top: 999, width: 400, height: 200, viewport: base.viewport }).top, 588);
 });
@@ -631,12 +632,123 @@ test("study and control icons use static rounded monoline SVGs", (t) => {
   Object.defineProperty(globalThis, "document", { configurable: true, value: {
     createElementNS(_namespace, tag) { return { tag, attributes: {}, children: [], setAttribute(key, value) { this.attributes[key] = value; }, append(child) { this.children.push(child); } }; },
   } });
-  for (const name of ["explain", "omit", "settings", "close", "send"]) {
+  for (const name of ["explain", "omit", "source", "settings", "close", "send"]) {
     const svg = chatIcon(name);
     assert.equal(svg.attributes.viewBox, "0 0 24 24");
     assert.equal(svg.attributes["stroke-width"], "1.6");
     assert.equal(svg.attributes["stroke-linecap"], "round");
     assert.equal(svg.attributes["aria-hidden"], "true");
     assert.ok(svg.children.length);
+  }
+});
+
+function mountedFixture(t) {
+  const saved = new Map();
+  const install = (key, value) => {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  };
+  let controller;
+  t.after(() => { controller?.dispose(); for (const [key, descriptor] of saved) {
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+    else delete globalThis[key];
+  } });
+  let doc;
+  class Node extends EventTarget {
+    constructor(tag) {
+      super(); this.tagName = tag; this.children = []; this.dataset = {}; this.attributes = {};
+      this.style = { setProperty(key, value) { this[key] = value; }, removeProperty(key) { delete this[key]; } };
+      this.className = ""; this.value = ""; this.hidden = false; this.ownerDocument = doc;
+      this.classList = {
+        add: (...names) => { this.className = [...new Set([...this.className.split(/\s+/u), ...names])].join(" "); },
+        remove: (...names) => { this.className = this.className.split(/\s+/u).filter((name) => !names.includes(name)).join(" "); },
+        contains: (name) => this.className.split(/\s+/u).includes(name),
+        toggle: (name, force) => { if (force ?? !this.classList.contains(name)) this.classList.add(name); else this.classList.remove(name); },
+      };
+    }
+    setAttribute(key, value) { this.attributes[key] = String(value); }
+    getAttribute(key) { return this.attributes[key] ?? null; }
+    removeAttribute(key) { delete this.attributes[key]; }
+    append(...nodes) { for (const node of nodes) { node.remove(); node.parentNode = this; this.children.push(node); } }
+    after(node) { const parent = this.parentNode; node.remove(); node.parentNode = parent; parent.children.splice(parent.children.indexOf(this) + 1, 0, node); }
+    remove() { if (this.parentNode) { const children = this.parentNode.children; children.splice(children.indexOf(this), 1); this.parentNode = null; } }
+    replaceChildren(...nodes) { for (const node of this.children) node.parentNode = null; this.children = []; this.append(...nodes); }
+    contains(node) { return node === this || this.children.some((child) => child.contains(node)); }
+    querySelector(selector) {
+      const match = (node) => selector.startsWith(".") ? node.classList.contains(selector.slice(1)) : selector.startsWith("[data-reader-key=") ? node.dataset.readerKey === selector.slice(18, -2) : node.tagName === selector;
+      for (const child of this.children) { if (match(child)) return child; const found = child.querySelector(selector); if (found) return found; }
+      return null;
+    }
+    focus() { doc.activeElement = this; }
+    scrollIntoView() { this.scrolled = true; }
+    getBoundingClientRect() { return this.rect || { left: Number.parseFloat(this.style.left) || 0, top: Number.parseFloat(this.style.top) || 0, right: 200, bottom: 120, width: 400, height: 200 }; }
+  }
+  doc = { createElement: (tag) => new Node(tag), createElementNS: (_ns, tag) => new Node(tag), activeElement: null };
+  doc.body = new Node("body");
+  const win = new EventTarget(); Object.assign(win, { innerWidth: 1000, innerHeight: 800, visualViewport: Object.assign(new EventTarget(), { height: 500, offsetTop: 30 }) });
+  install("document", doc); install("window", win); install("CSS", { escape: (s) => s });
+  install("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  install("MutationObserver", class { observe() {} disconnect() {} });
+  install("requestAnimationFrame", () => 1); install("cancelAnimationFrame", () => {});
+  const article = doc.createElement("article"); const paragraph = doc.createElement("p"); paragraph.dataset.readerKey = "p1"; article.append(paragraph); doc.body.append(article);
+  controller = new ParagraphChatController(article, { announce() {} }, {});
+  controller.state.snapshot = { documentID: "doc", revision: "r" };
+  controller.models = [{ id: "model", label: "Model" }]; controller.modelsLoaded = true;
+  controller.loadAccount = () => {}; controller.reload = () => {}; controller.schedule = () => {};
+  const record = (id) => ({ conversation_id: id, quote: "A passage", draft: "", status: "idle", thread: [], context: { revision: "r" }, attachment: { state: "attached", key: "p1" } });
+  const a = record("a"), b = record("b"); controller.state.records = new Map([["a", a], ["b", b]]);
+  controller.render(); controller.layout();
+  return { controller, article, paragraph, doc, win, a, b };
+}
+
+function fire(node, type, properties = {}) {
+  const event = new Event(type, { cancelable: true });
+  Object.assign(event, properties); node.dispatchEvent(event);
+}
+
+test("mounted overlay retains compact header, draft, focus, model and source through expansion", (t) => {
+  const { controller: c, article, paragraph, doc, a } = mountedFixture(t);
+  const n = c.nodes.get("a");
+  assert.equal(c.unresolved.parentNode, article.parentNode);
+  assert.equal(c.overlay.parentNode, doc.body);
+  assert.equal(article.contains(c.overlay), false);
+  assert.equal(paragraph.children[0].children.length, 2);
+  const heading = n.panel.querySelector(".reader-chat-heading");
+  assert.equal(heading.querySelector(".reader-chat-visually-hidden").textContent, "ChatGPT");
+  const source = heading.querySelector(".reader-chat-source");
+  assert.equal(source.getAttribute("aria-label"), "원문으로 이동");
+  fire(n.quote, "click"); assert.equal(n.quote.getAttribute("aria-expanded"), "true"); assert.ok(n.quote.classList.contains("is-expanded"));
+  fire(source, "click"); assert.ok(n.marker.scrolled);
+  fire(n.quote, "click"); assert.equal(n.quote.getAttribute("aria-expanded"), "false"); fire(source, "click");
+  c.setChosenModel("a", "model"); c.render(); c.open("a"); n.input.value = "draft"; n.input.focus();
+  a.thread.push({ id: "m", role: "user", text: "question", status: "completed" }); c.render();
+  assert.equal(n.panel.dataset.stage, "expanded"); assert.equal(c.nodes.get("a"), n); assert.equal(doc.activeElement, n.input); assert.equal(n.input.value, "draft"); assert.equal(n.model.value, "model");
+  a.attachment.state = "unresolved"; c.render(); assert.equal(n.root.parentNode, c.unresolved); assert.equal(n.panel.style.left, "");
+});
+
+test("mounted drag, stacking, sheet switching and Escape preserve expected state", (t) => {
+  const { controller: c, win, doc } = mountedFixture(t); const a = c.nodes.get("a"), b = c.nodes.get("b");
+  c.open("a"); c.open("b"); c.layout(); const handle = a.panel.querySelector(".reader-chat-drag-handle");
+  fire(handle, "pointerdown", { button: 0, pointerId: 1, clientX: 0, clientY: 0 }); assert.ok(a.panel.classList.contains("is-dragging"));
+  fire(handle, "pointermove", { clientX: 5000, clientY: 5000 }); assert.deepEqual(a.dragged, { left: 588, top: 588 });
+  fire(handle, "pointerup"); assert.equal(a.panel.classList.contains("is-dragging"), false);
+  for (let i = 0; i < 40; i++) c.raise(i % 2 ? a : b);
+  assert.ok([a.z, b.z].every((z) => z >= 90 && z <= 115));
+  c.raise(a); win.innerWidth = 700; c.layout(); assert.equal(b.panel.hidden, true); assert.equal(a.panel.dataset.layout, "sheet");
+  assert.equal(a.panel.style["--reader-chat-vvh"], "500px"); assert.equal(a.panel.style["--reader-chat-kb-inset"], "270px"); assert.equal(a.panel.style.left, "");
+  win.innerWidth = 1000; c.layout(); assert.deepEqual(a.dragged, { left: 588, top: 588 }); assert.equal(a.panel.style["--reader-chat-vvh"], undefined);
+  fire(handle, "dblclick"); assert.equal(a.dragged, null);
+  fire(handle, "pointerdown", { button: 0, pointerId: 1, clientX: 0, clientY: 0 }); fire(handle, "pointermove", { clientX: 30, clientY: 30 }); fire(handle, "pointerup");
+  fire(a.root, "keydown", { key: "Escape" }); assert.equal(a.dragged, null); assert.equal(doc.activeElement, a.marker);
+});
+
+test("mounted quick study actions dispatch prompts and enforce guards", (t) => {
+  const { controller: c, a } = mountedFixture(t); const n = c.nodes.get("a"); const sent = [];
+  c.setChosenModel("a", "model"); c.render(); c.send = () => sent.push(n.input.value);
+  fire(n.quick[0], "click"); assert.match(sent[0], /자세히 설명/); n.input.value = "";
+  fire(n.quick[1], "click"); assert.match(sent[1], /삭제하거나 생략/);
+  for (const change of [() => { n.input.value = "draft"; }, () => { a.status = "streaming"; }, () => { a.attachment.state = "unresolved"; }, () => { a.context.revision = "old"; }, () => { n.model.value = ""; }]) {
+    n.input.value = ""; a.status = "idle"; a.attachment.state = "attached"; a.context.revision = "r"; n.model.value = "model";
+    change(); fire(n.quick[0], "click"); assert.equal(sent.length, 2); assert.ok(n.quick[0].disabled);
   }
 });

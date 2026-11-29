@@ -10,7 +10,9 @@ export function panelPosition({ anchor, viewport, height, expanded = false, obst
   const width = Math.min(expanded ? 420 : 400, Math.max(0, viewport.width - 24));
   const place = (left, top) => clampPosition({ left, top, width, height, viewport });
   if (previous) return place(previous.left, previous.top);
-  const initial = place(anchor.left - 16 - width, anchor.top);
+  const initial = anchor.right + 16 + width <= viewport.width - MARGIN
+    ? place(anchor.right + 16, anchor.top - 12)
+    : place(anchor.right - width, anchor.bottom + 12);
   const intersects = (a, b) => a.left < b.left + b.width && a.left + a.width > b.left &&
     a.top < b.top + b.height && a.top + a.height > b.top;
   if (!obstacles.some((box) => intersects(initial, box))) return initial;
