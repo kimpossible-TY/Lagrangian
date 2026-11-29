@@ -54,8 +54,12 @@ class CompileCancellation:
                 pass
         process.wait(timeout=3)
 
-    def cancel(self):
+    def request_cancel(self):
+        """Revoke execution immediately without waiting for process teardown."""
         self._cancelled.set()
+
+    def cancel(self):
+        self.request_cancel()
         with self._lock:
             if self._process is not None:
                 self._stop(self._process)

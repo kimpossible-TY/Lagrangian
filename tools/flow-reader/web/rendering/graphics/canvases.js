@@ -1,3 +1,4 @@
+import { LatestRequestCoordinator } from "../../features/session/transport.js";
 import { NativeCanvasLabels } from "./canvas-labels.js";
 import { CanvasComputation } from "./canvas-computation.js";
 import { setLanguage, uiLanguage } from "../../ui/language.js";
@@ -33,7 +34,7 @@ export class AdaptiveCanvases {
   onDocument() {
     if (this.disposed) return;
     this.sequence++;
-    this.controller?.abort();
+    this.requests.abort();
     clearTimeout(this.timer);
     this.intersection?.disconnect();
     for (const record of this.records) {
@@ -103,6 +104,37 @@ export class AdaptiveCanvases {
     this.schedule();
   }
 
+  get requests() {
+    return LatestRequestCoordinator.for(this);
+  }
+
+  cancelObsolete(pending) {
+    return this.requests.abortIfStale((inFlight) => {
+      const revision = this.getRevision();
+      const fontSize = parseFloat(getComputedStyle(this.article).fontSize);
+      return (
+        inFlight.revision !== revision ||
+        inFlight.items.some(
+          ({ record, key }) =>
+            !this.records.includes(record) ||
+            !record.visible ||
+            !record.node.isConnected ||
+            key !==
+              JSON.stringify([
+                revision,
+                record.id,
+                Math.floor(record.node.getBoundingClientRect().width),
+                fontSize,
+              ]),
+        ) ||
+        pending?.some(
+          ({ record, key }) =>
+            !inFlight.items.some((item) => item.record === record && item.key === key),
+        )
+      );
+    });
+  }
+
   schedule() {
     if (this.disposed) return;
     // Width can change while another compiler request is in flight. Keep
@@ -135,7 +167,8 @@ export class AdaptiveCanvases {
       });
     }
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.render(), 150);
+    if (this.cancelObsolete()) void this.render();
+    else this.timer = setTimeout(() => this.render(), 150);
   }
 
   apply(record, result, key) {
@@ -178,7 +211,7 @@ export class AdaptiveCanvases {
   dispose() {
     this.disposed = true;
     this.sequence++;
-    this.controller?.abort();
+    this.requests.abort();
     clearTimeout(this.timer);
     cancelAnimationFrame(this.resizeFrame);
     this.resize.disconnect();
@@ -212,12 +245,11 @@ export class AdaptiveCanvases {
         });
       }
     }
-    if (this.busy) {
-      this.again = true;
+    const revision = this.getRevision();
+    if (!revision) {
+      this.cancelObsolete();
       return;
     }
-    const revision = this.getRevision();
-    if (!revision) return;
     const pending = [];
     for (const record of this.records) {
       if (record.semantic) continue;
@@ -246,58 +278,70 @@ export class AdaptiveCanvases {
         pending.push({ record, key, request: { width, fontSize } });
       }
     }
+    this.cancelObsolete(pending);
     if (!pending.length) return;
-    this.busy = true;
+    if (this.requests.deferIfBusy()) return;
     const sequence = this.sequence;
-    this.controller = new AbortController();
-    try {
-      for (let start = 0; start < pending.length; start += 32) {
-        const batch = pending.slice(start, start + 32);
-        const response = await fetch("api/canvases", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            revision,
-            canvases: Object.fromEntries(batch.map((item) => [item.record.id, item.request])),
-          }),
-          signal: this.controller.signal,
-        });
-        if (!response.ok) throw new Error("그림 배치를 갱신하지 못했습니다. 다시 시도합니다.");
-        const result = await response.json();
-        if (
-          sequence !== this.sequence ||
-          revision !== this.getRevision() ||
-          result.revision !== revision
-        )
-          return;
-        for (const item of batch) {
-          const drawing = result.canvases[item.record.id];
-          this.cache.set(item.key, drawing);
-          if (!item.record.node.isConnected) continue;
-          const currentKey = JSON.stringify([
-            revision,
-            item.record.id,
-            Math.floor(item.record.node.getBoundingClientRect().width),
-            parseFloat(getComputedStyle(this.article).fontSize),
-          ]);
-          if (currentKey === item.key) this.apply(item.record, drawing, item.key);
-          else this.again = true;
+    return this.requests.run(
+      { revision, items: pending },
+      async (controller) => {
+        try {
+          for (let start = 0; start < pending.length; start += 32) {
+            if (this.selectionActive?.()) {
+              this.requests.again = true;
+              return;
+            }
+            if (!this.requests.owns(controller)) return;
+            const batch = pending.slice(start, start + 32);
+            const response = await fetch("api/canvases", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                revision,
+                canvases: Object.fromEntries(batch.map((item) => [item.record.id, item.request])),
+              }),
+              signal: controller.signal,
+            });
+            if (!response.ok) throw new Error("그림 배치를 갱신하지 못했습니다. 다시 시도합니다.");
+            const result = await response.json();
+            if (
+              !this.requests.owns(controller) ||
+              sequence !== this.sequence ||
+              revision !== this.getRevision() ||
+              result.revision !== revision
+            )
+              return;
+            for (const item of batch) {
+              if (!this.requests.owns(controller)) return;
+              const drawing = result.canvases[item.record.id];
+              this.cache.set(item.key, drawing);
+              if (!item.record.node.isConnected) continue;
+              const currentKey = JSON.stringify([
+                revision,
+                item.record.id,
+                Math.floor(item.record.node.getBoundingClientRect().width),
+                parseFloat(getComputedStyle(this.article).fontSize),
+              ]);
+              if (currentKey === item.key) this.apply(item.record, drawing, item.key);
+              else this.requests.again = true;
+            }
+            while (this.cache.size > 64) this.cache.delete(this.cache.keys().next().value);
+          }
+        } catch (error) {
+          if (
+            this.requests.owns(controller) &&
+            error.name !== "AbortError" &&
+            sequence === this.sequence
+          ) {
+            pending.forEach((item) => {
+              item.record.message.textContent = error.message;
+            });
+            this.timer = setTimeout(() => this.render(), 5000);
+          }
         }
-        while (this.cache.size > 64) this.cache.delete(this.cache.keys().next().value);
-      }
-    } catch (error) {
-      if (error.name !== "AbortError" && sequence === this.sequence) {
-        pending.forEach((item) => {
-          item.record.message.textContent = error.message;
-        });
-        this.timer = setTimeout(() => this.render(), 5000);
-      }
-    } finally {
-      this.busy = false;
-      if (this.again || sequence !== this.sequence) {
-        this.again = false;
-        this.schedule();
-      }
-    }
+      },
+      () => this.schedule(),
+      () => sequence !== this.sequence,
+    );
   }
 }

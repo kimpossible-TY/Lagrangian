@@ -320,7 +320,8 @@ def split_document(source, revision, max_chars=180000, max_blocks=140, *, source
         title = (headings[0] if headings else prior[-1] if prior else {}).get("text", "처음")
         if body.lstrip().startswith('<section role="doc-endnotes"'):
             title = "각주"
-        sections.append({"id": identifier, "title": title, "bytes": len(documents[identifier])})
+        sections.append({"id": identifier, "title": title, "bytes": len(documents[identifier]),
+                         "contentHash": hashlib.sha256(documents[identifier]).hexdigest()[:16]})
     anchors = {anchor: block_sections[block] for anchor, block in index.anchors.items()}
     outline = [{"id": heading["id"], "title": heading["text"], "level": heading["level"],
                 "section": block_sections[heading["block"]]}

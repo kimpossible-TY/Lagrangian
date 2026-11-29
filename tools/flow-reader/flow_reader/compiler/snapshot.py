@@ -25,7 +25,9 @@ class SnapshotFile:
     digest: str
     content: bytes
 
-    def wire(self):
+    def wire(self, known_digests=None):
+        if known_digests and self.digest in known_digests:
+            return {"path": self.path, "sha256": self.digest, "cached": True}
         return {"path": self.path, "sha256": self.digest,
                 "data": base64.b64encode(self.content).decode("ascii")}
 
@@ -43,11 +45,12 @@ class CompileSnapshot:
     # Server-only reverse mapping; never transmit host filesystem paths.
     paths: tuple[tuple[str, str], ...]
 
-    def wire(self):
+    def wire(self, known_digests=None):
+        known = set(known_digests) if known_digests else None
         return {"schemaVersion": 1, "identity": self.identity, "engine": self.engine,
                 "target": self.target, "entry": self.entry, "inputs": dict(self.inputs),
-                "timestamp": self.timestamp, "files": [file.wire() for file in self.files],
-                "fonts": [font.wire() for font in self.fonts]}
+                "timestamp": self.timestamp, "files": [file.wire(known) for file in self.files],
+                "fonts": [font.wire(known) for font in self.fonts]}
 
     def dependencies(self, names):
         mapping = dict(self.paths)

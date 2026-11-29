@@ -14,6 +14,7 @@ struct ReadingSessionSnapshot {
   var detail = ""
   var pid: Int?
   var isBusy = false
+  var isPassiveObservation = false
 }
 
 final class ReadingOperationTicket {
@@ -379,7 +380,11 @@ final class ReadingSessionController {
       publish(.running, "엔진 실행 중 · 문서 준비를 기다리는 중…", detail: reason)
       scheduleProbe()
     case .failed(let reason):
-      fail(reason)
+      // Read/start/restart keep a deadline through readiness; native Read
+      // retains its cancellation handle. Tag only an idle refresh probe here,
+      // before fail() invalidates those explicit-operation boundaries.
+      fail(reason, isPassiveObservation:
+        deadline == nil && !commandRunning && !stopping && cancelNativeRead == nil)
     }
   }
 
@@ -482,17 +487,21 @@ final class ReadingSessionController {
 
   private func isCurrent(_ value: Int) -> Bool { !disposed && generation == value }
 
-  private func fail(_ reason: String) {
+  private func fail(_ reason: String, isPassiveObservation: Bool = false) {
     invalidate()
-    publish(.failed, "작업을 완료하지 못했습니다", detail: reason)
+    publish(.failed, "작업을 완료하지 못했습니다", detail: reason, isPassiveObservation: isPassiveObservation)
   }
 
-  private func publish(_ phase: ReadingSessionPhase, _ message: String, detail: String? = nil) {
+  private func publish(
+    _ phase: ReadingSessionPhase, _ message: String, detail: String? = nil,
+    isPassiveObservation: Bool = false
+  ) {
     snapshot.profileID = profile?.id
     snapshot.phase = phase
     snapshot.message = message
     snapshot.detail = detail ?? profile?.url ?? ""
     snapshot.isBusy = commandRunning || deadline != nil
+    snapshot.isPassiveObservation = isPassiveObservation
     onChange(snapshot)
   }
 }

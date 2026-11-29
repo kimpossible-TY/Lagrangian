@@ -222,3 +222,117 @@ describe("suspended preview connections", () => {
     v.connection.dispose();
   });
 });
+
+describe("activity stall recovery", () => {
+  it("probes after activity and reconnects after the probe times out", () => {
+    const v = viewer();
+    v.sockets[0].open();
+    v.connection.supportPing();
+    v.connection.notifyActivity();
+    vi.advanceTimersByTime(1499);
+    expect(v.sockets[0].send).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(v.sockets[0].send).toHaveBeenCalledExactlyOnceWith("ping");
+    vi.advanceTimersByTime(2999);
+    expect(v.sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(v.sockets).toHaveLength(2);
+    expect(v.sockets[0].close).toHaveBeenCalledOnce();
+    v.connection.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("retains an answering socket and does not postpone a watchdog on repeated activity", () => {
+    const v = viewer();
+    v.sockets[0].open();
+    v.connection.supportPing();
+    v.connection.notifyActivity();
+    vi.advanceTimersByTime(1000);
+    v.connection.notifyActivity();
+    vi.advanceTimersByTime(500);
+    expect(v.sockets[0].send).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(100);
+    v.sockets[0].message();
+    expect(v.connection.rttEstimateMs).toBe(100);
+    vi.advanceTimersByTime(6000);
+    expect(v.sockets).toHaveLength(1);
+    v.connection.dispose();
+  });
+
+  it("tracks RTT EMA, clamps and scales the window, and resets on reconnect", () => {
+    const v = viewer();
+    v.sockets[0].open();
+    v.connection.supportPing();
+    v.lifecycle.dispatchEvent(new Event("pageshow"));
+    vi.advanceTimersByTime(1000);
+    v.sockets[0].message();
+    expect(v.connection.rttEstimateMs).toBe(1000);
+    v.connection.notifyActivity();
+    vi.advanceTimersByTime(2999);
+    expect(v.sockets[0].send).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    vi.advanceTimersByTime(2000);
+    v.sockets[0].message();
+    expect(v.connection.rttEstimateMs).toBe(1350);
+    v.connection.notifyActivity();
+    vi.advanceTimersByTime(3999);
+    expect(v.sockets[0].send).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(1);
+    vi.advanceTimersByTime(3000);
+    expect(v.connection.rttEstimateMs).toBeUndefined();
+    v.sockets[1].open();
+    v.connection.supportPing();
+    v.connection.notifyActivity();
+    vi.advanceTimersByTime(1499);
+    expect(v.sockets[1].send).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(v.sockets[1].send).toHaveBeenCalledOnce();
+    v.connection.dispose();
+  });
+
+  it("cancels the watchdog on healthy traffic and clamps low RTT to 1500ms", () => {
+    const v = viewer();
+    v.sockets[0].open();
+    v.connection.supportPing();
+    v.lifecycle.dispatchEvent(new Event("pageshow"));
+    vi.advanceTimersByTime(10);
+    v.sockets[0].message();
+    v.connection.notifyActivity();
+    vi.advanceTimersByTime(1000);
+    v.sockets[0].message();
+    vi.advanceTimersByTime(1000);
+    expect(v.sockets[0].send).toHaveBeenCalledTimes(1);
+    v.connection.notifyActivity();
+    vi.advanceTimersByTime(1499);
+    expect(v.sockets[0].send).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(v.sockets[0].send).toHaveBeenCalledTimes(2);
+    v.connection.dispose();
+  });
+
+  it.each(["hidden", "offline", "dispose"])("clears and blocks watchdogs when %s", (state) => {
+    const v = viewer();
+    v.sockets[0].open();
+    v.connection.supportPing();
+    v.connection.notifyActivity();
+    if (state === "hidden") v.visibility(true);
+    else if (state === "offline") v.lifecycle.dispatchEvent(new Event("offline"));
+    else v.connection.dispose();
+    v.connection.notifyActivity();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(10000);
+    expect(v.sockets[0].send).not.toHaveBeenCalled();
+    v.connection.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("never probes an older engine on activity", () => {
+    const v = viewer();
+    v.sockets[0].open();
+    v.connection.notifyActivity();
+    vi.advanceTimersByTime(10000);
+    expect(v.sockets[0].send).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    v.connection.dispose();
+  });
+});

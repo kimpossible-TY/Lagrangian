@@ -86,6 +86,29 @@ enum NativeBrandMark {
             context.addPath(path); context.strokePath()
         }
     }
+    static func orbitalDialImage(pointSize: CGFloat = 20, preferences: NativeAppDesign.Preferences) -> NSImage {
+        let palette = NativeAppDesign.palette(preferences)
+        return NSImage(size: NSSize(width: pointSize, height: pointSize), flipped: true) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.saveGState(); defer { context.restoreGState() }
+            context.translateBy(x: rect.minX, y: rect.minY)
+            context.scaleBy(x: rect.width / 24, y: rect.height / 24)
+            context.setStrokeColor(palette.ink.cgColor)
+            context.setLineWidth(1.6)
+            context.strokeEllipse(in: CGRect(x: 4.5, y: 4.5, width: 15, height: 15))
+            context.saveGState()
+            context.translateBy(x: 12, y: 12); context.rotate(by: -38 * .pi / 180)
+            context.setLineWidth(1.5)
+            context.strokeEllipse(in: CGRect(x: -10.2, y: -4.4, width: 20.4, height: 8.8))
+            context.restoreGState()
+            context.setFillColor(palette.ink.cgColor)
+            context.fillEllipse(in: CGRect(x: 18.45, y: 4.15, width: 3.1, height: 3.1))
+            context.setFillColor(palette.accent.cgColor); context.setLineWidth(1.25)
+            context.addEllipse(in: CGRect(x: 13.4, y: 12.9, width: 4, height: 4))
+            context.drawPath(using: .fillStroke)
+            return true
+        }
+    }
     /// Monochrome menu-bar adapter of the canonical path. AppKit supplies its tint.
     static func statusImage(phase: Phase) -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rect in

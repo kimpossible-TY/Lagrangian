@@ -6,7 +6,7 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 
 from flow_reader.server.home import handler_for_home
-from flow_reader.server.http import handler_for
+from flow_reader.server.http import handler_for, reject_get_body
 from flow_reader.services.homepage import document_prefix, preview_prefix, reader_url
 
 
@@ -48,7 +48,11 @@ def peer_registry(documents, profiles=(), parents=()):
 
 
 def redirect(handler, destination):
+    if handler.command == "POST":
+        handler.close_connection = True
     handler.send_response(307)
+    if handler.command == "POST":
+        handler.send_header("Connection", "close")
     handler.send_header("Location", destination)
     handler.send_header("Cache-Control", "no-store")
     handler.send_header("Content-Length", "0")
@@ -73,6 +77,8 @@ def handler_for_reader(documents, inventory, account, *, capability, ingress="ad
 
     class Handler(home):
         def dispatch(self, method):
+            if reject_get_body(self):
+                return
             if not self.trusted():
                 return self.respond({"error": "Unrecognized host"}, 421)
             url = urlsplit(self.path)
@@ -111,9 +117,13 @@ def handler_for_reader(documents, inventory, account, *, capability, ingress="ad
                     # parsing the request twice. Its response writes to this connection.
                     child = document_handler.__new__(document_handler)
                     child.__dict__ = dict(self.__dict__)
+                    child._headers_buffer = []
                     child.path = (local + ("?" + url.query if url.query else "")
                                   + ("#" + url.fragment if "#" in self.path else ""))
-                    return getattr(child, "do_" + method)()
+                    try:
+                        return getattr(child, "do_" + method)()
+                    finally:
+                        self.close_connection = child.close_connection
                 return self.respond({"error": "Unknown document"}, 404)
             return getattr(super(), "do_" + method)()
 
@@ -149,7 +159,15 @@ def handler_for_legacy(identifier, destination, *, public_origin=None):
     prefix = document_prefix(identifier)
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def send_error(self, code, message=None, explain=None):
+            self.close_connection = True
+            return self.reply((message or "Request failed").encode(), code)
+
         def dispatch(self):
+            if reject_get_body(self):
+                return
             hosts = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
             if public:
                 hosts.add(urlsplit(public).netloc)
@@ -168,12 +186,17 @@ def handler_for_legacy(identifier, destination, *, public_origin=None):
                             + ("?" + url.query if url.query else ""))
 
         def reply(self, body, status, mime="text/plain"):
+            if self.command == "POST":
+                self.close_connection = True
             self.send_response(status)
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self.send_header("Content-Type", mime)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != "HEAD":
+                self.wfile.write(body)
 
         do_GET = dispatch
         do_POST = dispatch

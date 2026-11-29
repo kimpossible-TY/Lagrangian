@@ -1,11 +1,19 @@
+import { LatestRequestCoordinator, ScrollBurstDebounce } from "../../features/session/transport.js";
 // Keep mathematical glyphs semantic. Original Typst callbacks draw only the paint
 // around their measured fragments, so line breaking never has to split an image.
 import { setLanguage, uiLanguage } from "../../ui/language.js";
 import { localDecorationPaint } from "./decoration-paint.js";
 
 export class MathDecorations {
-  constructor(article, getRevision, changed, preserve, selectionActive = () => false) {
-    Object.assign(this, { article, getRevision, changed, preserve, selectionActive });
+  constructor(
+    article,
+    getRevision,
+    changed,
+    preserve,
+    selectionActive = () => false,
+    { getRttMs = () => null } = {},
+  ) {
+    Object.assign(this, { article, getRevision, changed, preserve, selectionActive, getRttMs });
     this.records = new Map();
     this.cache = new Map();
     this.notices = new Map();
@@ -19,15 +27,53 @@ export class MathDecorations {
     this.intersection = new IntersectionObserver(() => this.schedule(), { rootMargin: "1000px" });
     document.fonts.ready.then(() => this.schedule());
     document.fonts.addEventListener("loadingdone", () => this.schedule());
-    article.addEventListener("scroll", () => this.schedule(), true);
+    this.bindScroll();
     window
       .matchMedia("(prefers-color-scheme: dark)")
       .addEventListener("change", () => this.schedule());
   }
 
+  get scrollBurst() {
+    return (this.scrollDebounce ??= new ScrollBurstDebounce(
+      this.article,
+      () => this.schedule(),
+      () => this.getRttMs?.(),
+    ));
+  }
+
+  bindScroll() {
+    this.scrollBurst.attach();
+  }
+
+  scrollDelay() {
+    return this.scrollBurst.delay();
+  }
+
+  get requests() {
+    return LatestRequestCoordinator.for(this);
+  }
+
+  cancelObsolete(pending) {
+    return this.requests.abortIfStale(
+      (inFlight) =>
+        inFlight.revision !== this.getRevision() ||
+        inFlight.items.some(
+          ({ record, measurement }) =>
+            this.records.get(record.id) !== record || this.measure(record)?.key !== measurement.key,
+        ) ||
+        pending?.some(
+          ({ record, measurement }) =>
+            !inFlight.items.some(
+              (item) => item.record === record && item.measurement.key === measurement.key,
+            ),
+        ),
+    );
+  }
+
   clear() {
     this.sequence++;
-    this.controller?.abort();
+    this.requests.abort();
+    this.scrollBurst.dispose();
     clearTimeout(this.timer);
     this.resize.disconnect();
     this.intersection.disconnect();
@@ -54,6 +100,7 @@ export class MathDecorations {
   }
 
   sync() {
+    this.bindScroll();
     const groups = new Map();
     for (const node of this.article.querySelectorAll("[data-flow-decoration]")) {
       if (node.closest("mjx-assistive-mml,.flow-math-stage")) continue;
@@ -224,13 +271,17 @@ export class MathDecorations {
     }
     if (changed) this.changed();
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.render(), 150);
+    if (this.cancelObsolete() || this.scrollDelay()) void this.render();
+    else this.timer = setTimeout(() => this.render(), 150);
   }
 
   async render() {
     if (this.selectionActive?.()) return;
     const revision = this.getRevision();
-    if (!revision) return;
+    if (!revision) {
+      this.cancelObsolete();
+      return;
+    }
     const pending = [];
     for (const record of this.records.values()) {
       const measurement = this.measure(record);
@@ -250,59 +301,73 @@ export class MathDecorations {
       }
     }
     this.status();
+    this.cancelObsolete(pending);
     if (!pending.length) return;
-    if (this.busy) {
-      this.again = true;
+    if (this.requests.deferIfBusy()) return;
+    const delay = this.scrollDelay();
+    if (delay) {
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.render(), delay);
       return;
     }
-    this.busy = true;
     const sequence = this.sequence;
-    this.controller = new AbortController();
-    try {
-      for (let start = 0; start < pending.length; start += 32) {
-        if (this.selectionActive?.()) {
-          this.again = true;
-          return;
+    return this.requests.run(
+      { revision, items: pending },
+      async (controller) => {
+        try {
+          for (let start = 0; start < pending.length; start += 32) {
+            if (this.selectionActive?.() || this.scrollDelay()) {
+              this.requests.again = true;
+              return;
+            }
+            if (!this.requests.owns(controller)) return;
+            const batch = pending.slice(start, start + 32);
+            const response = await fetch("api/decorations", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              signal: controller.signal,
+              body: JSON.stringify({
+                revision,
+                decorations: Object.fromEntries(
+                  batch.map(({ record, measurement }) => [record.id, measurement.request]),
+                ),
+              }),
+            });
+            if (!response.ok) throw new Error("Decoration rendering failed");
+            const result = await response.json();
+            if (
+              !this.requests.owns(controller) ||
+              sequence !== this.sequence ||
+              result.revision !== this.getRevision()
+            )
+              return;
+            for (const { record, measurement } of batch) {
+              if (!this.requests.owns(controller)) return;
+              const drawing = result.decorations[record.id];
+              this.cache.set(measurement.signature, drawing);
+              if (this.records.get(record.id) !== record) continue;
+              const current = this.measure(record);
+              if (!this.selectionActive?.() && current?.key === measurement.key)
+                this.apply(record, drawing, current);
+              else this.requests.again = true;
+            }
+            while (this.cache.size > 128) this.cache.delete(this.cache.keys().next().value);
+          }
+        } catch (error) {
+          if (
+            this.requests.owns(controller) &&
+            error.name !== "AbortError" &&
+            sequence === this.sequence
+          ) {
+            for (const { record } of pending)
+              for (const node of record.nodes) node.dataset.decorationState = "error";
+            this.status();
+            this.timer = setTimeout(() => this.render(), 5000);
+          }
         }
-        const batch = pending.slice(start, start + 32);
-        const response = await fetch("api/decorations", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: this.controller.signal,
-          body: JSON.stringify({
-            revision,
-            decorations: Object.fromEntries(
-              batch.map(({ record, measurement }) => [record.id, measurement.request]),
-            ),
-          }),
-        });
-        if (!response.ok) throw new Error("Decoration rendering failed");
-        const result = await response.json();
-        if (sequence !== this.sequence || result.revision !== this.getRevision()) return;
-        for (const { record, measurement } of batch) {
-          const drawing = result.decorations[record.id];
-          this.cache.set(measurement.signature, drawing);
-          if (this.records.get(record.id) !== record) continue;
-          const current = this.measure(record);
-          if (!this.selectionActive?.() && current?.key === measurement.key)
-            this.apply(record, drawing, current);
-          else this.again = true;
-        }
-        while (this.cache.size > 128) this.cache.delete(this.cache.keys().next().value);
-      }
-    } catch (error) {
-      if (error.name !== "AbortError" && sequence === this.sequence) {
-        for (const { record } of pending)
-          for (const node of record.nodes) node.dataset.decorationState = "error";
-        this.status();
-        this.timer = setTimeout(() => this.render(), 5000);
-      }
-    } finally {
-      this.busy = false;
-      if (this.again || sequence !== this.sequence) {
-        this.again = false;
-        this.schedule();
-      }
-    }
+      },
+      () => this.schedule(),
+      () => sequence !== this.sequence,
+    );
   }
 }

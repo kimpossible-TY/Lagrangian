@@ -796,13 +796,72 @@ The updater launch-window signal owner correction registers the following 3 path
 `scripts/mac/test-auto-update-engine.sh`.
 Hashes are Git-derived.
 
-The source-map recovery cancellation owner correction registers the following 6 paths from
+The unified native and web home owner correction registers the following 21 non-delivery paths from
 `160eae957fa1413124e1668e9d73719e17092816` →
-`d30b978e774c08cfc19ec4b70e01358153219639`:
-`openspec/changes/add-responsive-reader/specs/responsive-reader/spec.md`,
-`tools/flow-reader/flow_reader/compiler/build.py`,
-`tools/flow-reader/flow_reader/compiler/execution.py`,
+`f67c32185009c70e3f9e36e264672fdd269f066d`:
+`apps/macos/FlowApp.swift`,
+`apps/macos/NativeAppDesign.swift`,
+`apps/macos/NativeBrandMark.swift`,
+`apps/macos/NativeHomeView.swift`,
+`apps/macos/NativeReaderWindowController.swift`,
+`apps/macos/ReadingSessionController.swift`,
+`openspec/changes/unify-native-web-home/design.md`,
+`openspec/changes/unify-native-web-home/proposal.md`,
+`openspec/changes/unify-native-web-home/specs/flow-macos-app/spec.md`,
+`openspec/changes/unify-native-web-home/specs/reader-architecture/spec.md`,
+`openspec/changes/unify-native-web-home/tasks.md`,
+`tests/flow-app/FlowAppTests.swift`,
+`tests/flow-app/ReadingSessionTests.swift`,
+`tests/flow-app/native-reader-app/test_app_integration.py`,
+`tests/flow-app/test_flow_ui.py`,
+`tools/flow-reader/tests/test_home_account.mjs`,
+`tools/flow-reader/tests/test_home_hover_contrast.mjs`,
+`tools/flow-reader/tests/test_homepage.py`,
+`tools/flow-reader/web/home/home.css`,
+`tools/flow-reader/web/home/home.js`,
+`tools/flow-reader/web/home/index.html`.
+Hashes are Git-derived. The 6 new files have null base digests.
+
+The GCP Linux Rust check workflow owner correction registers the following 1 non-delivery path from
+`5b5f55a8e61a558e519cbe39550b50763c362f3e` →
+`a045fda3d4b1526f4d1d3f1b7af97855773e6370`:
+`.github/workflows/linux-rust-check.yml`.
+Hashes are Git-derived. The 1 new file has a null base digest.
+
+The PR #40 merge-with-main owner correction registers the following 33 non-delivery paths from
+`d37c294df54416a6f988bf2fca326abad7b2c3e5` →
+`a82961c448b1ff77b795679bf101cc7b7fd2ed80`. The commits `a045fda3` (PR #42) and `5c5e9d3d` shared base `5b5f55a8`:
+`crates/tinymist/src/tool/preview/http.rs`,
 `tools/flow-reader/flow_reader/compiler/pool.py`,
+`tools/flow-reader/flow_reader/compiler/snapshot.py`,
+`tools/flow-reader/flow_reader/document/sections.py`,
+`tools/flow-reader/flow_reader/server/cli.py`,
+`tools/flow-reader/flow_reader/server/compiler_assets.py`,
+`tools/flow-reader/flow_reader/server/home.py`,
+`tools/flow-reader/flow_reader/server/http.py`,
+`tools/flow-reader/flow_reader/server/preview_proxy.py`,
+`tools/flow-reader/flow_reader/server/routing.py`,
 `tools/flow-reader/flow_reader/server/state.py`,
-`tools/flow-reader/tests/test_source_mapping.py`.
-Hashes are Git-derived.
+`tools/flow-reader/terminal/host.mjs`,
+`tools/flow-reader/terminal/sixel.mjs`,
+`tools/flow-reader/tests/test_perf_integration.py`,
+`tools/flow-reader/tests/test_server_transport_perf.py`,
+`tools/flow-reader/tests/test_terminal_perf.mjs`,
+`tools/flow-reader/tests/test_wasm_delta_client.mjs`,
+`tools/flow-reader/tests/test_wasm_delta_sync.py`,
+`tools/flow-reader/tests/test_web_reader_perf.mjs`,
+`tools/flow-reader/web/compiler/client.js`,
+`tools/flow-reader/web/compiler/runtime.js`,
+`tools/flow-reader/web/compiler/worker.js`,
+`tools/flow-reader/web/features/session/continuous-sections.js`,
+`tools/flow-reader/web/features/session/offline-worker.js`,
+`tools/flow-reader/web/features/session/recovery.js`,
+`tools/flow-reader/web/features/session/transport.js`,
+`tools/flow-reader/web/reader.js`,
+`tools/flow-reader/web/rendering/graphics/annotations.js`,
+`tools/flow-reader/web/rendering/graphics/canvases.js`,
+`tools/flow-reader/web/rendering/math/decorations.js`,
+`tools/typst-preview-frontend/src/features/session/preview-connection.test.ts`,
+`tools/typst-preview-frontend/src/features/session/preview-connection.ts`,
+`tools/typst-preview-frontend/src/ws.ts`.
+Hashes are Git-derived. The 6 new test files have null base digests.

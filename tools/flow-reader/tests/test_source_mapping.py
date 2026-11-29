@@ -536,12 +536,50 @@ class RecoveryCancellationTests(unittest.TestCase):
         self.poll(ready.exists, "Recovery child/grandchild never became ready")
         pids = json.loads(ready.read_text())
         revision, document = state.revision, state.document
-        if owner == "compile":
-            state.compile()
-        elif owner == "close":
-            state.close()
-        else:
-            state.load_result(state.source_stamp)
+        stopping, finish = threading.Event(), threading.Event()
+        cancellation = requests[0].cancellation
+        stop = cancellation._stop
+        errors = []
+
+        def paused_stop(process):
+            stopping.set()
+            if not finish.wait(10):
+                raise AssertionError("Process teardown was not released")
+            stop(process)
+
+        def cancel():
+            try:
+                if owner == "compile":
+                    state.compile()
+                elif owner == "close":
+                    state.close()
+                else:
+                    state.load_result(state.source_stamp)
+            except Exception as error:
+                errors.append(error)
+
+        version = state.event_version
+        with patch.object(cancellation, "_stop", side_effect=paused_stop):
+            thread = threading.Thread(target=cancel, daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(stopping.wait(10), "Cancellation never reached process teardown")
+                self.assertTrue(thread.is_alive(), "Owner returned before process teardown")
+                acquired = state.lock.acquire(timeout=1)
+                self.assertTrue(acquired, f"{owner} held the publication/event lock during teardown")
+                if acquired:
+                    try:
+                        self.assertGreater(state.wait_for_event(version, 0), version)
+                        self.assertIsNone(state.source_map_cancellation)
+                        self.assertTrue(cancellation._cancelled.is_set())
+                        self.assertEqual(state.public()["revision"], revision)
+                    finally:
+                        state.lock.release()
+            finally:
+                finish.set()
+                thread.join(10)
+            self.assertFalse(thread.is_alive(), "Cancellation owner did not finish")
+            self.assertEqual(errors, [])
         self.poll(lambda: all(self.gone(pid) for pid in pids),
                   f"{owner} left recovery child/grandchild running: {pids}")
         self.assertTrue(self.spawn.call_args.kwargs.get("start_new_session"),

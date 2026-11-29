@@ -24,6 +24,7 @@
   ],
   "native": [
     "NativeAppDesign.swift",
+    "NativeHomeView.swift",
     "NativeCrossProjectPreviewPopover.swift",
     "NativeBrandMark.swift",
     "NativeOutlineDrawerView.swift",

@@ -53,6 +53,29 @@ class ReadingUI(unittest.TestCase):
         result = subprocess.run([self.executable, name], capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_reader_find_dispatches_show_find_interface_sender(self): self.scenario('library-reader-find')
+    def test_settings_profile_switch_clears_cancelled_preparation(self): self.scenario('library-cancel-preparation')
+    def test_inventory_generation_discards_stale_scan_and_coalesces_refresh(self): self.scenario('library-inventory-generation')
+    def test_inactive_card_selection_save_failure_targets_requested_profile(self): self.scenario('library-selection-save-failure')
+    def test_app_appearance_uses_reader_theme_owner_and_precedence(self): self.scenario('library-reader-appearance')
+    def test_failure_then_selection_change_preserves_banner_log_target(self): self.scenario('library-failure-selection-logs')
+    def test_original_pdf_settings_appearance_survives_reflow_round_trip(self): self.scenario('library-original-reader-appearance')
+    def test_preparation_failure_survives_automatic_inventory_until_retry(self): self.scenario('library-preparation-failure-refresh')
+    def test_failure_observes_external_stop(self): self.scenario('library-failure-external-stop')
+    def test_failure_observes_external_start(self): self.scenario('library-failure-external-start')
+    def test_inactive_selection_failure_preserves_running_session_and_delayed_observation(self): self.scenario('library-selection-failure-session-isolation')
+    def test_passive_probe_failure_preserves_foreign_failure_and_reconciles_replacements(self): self.scenario('library-passive-probe-failure-isolation')
+    def test_invalid_port_read_replaces_foreign_failure_before_mutation(self): self.scenario('library-invalid-port-replaces-foreign-failure')
+    def test_project_add_discovery_failure_replaces_foreign_failure_before_mutation(self): self.scenario('library-add-discovery-replaces-foreign-failure')
+    def test_settings_project_switch_discards_valid_and_invalid_unsaved_fields(self): self.scenario('library-settings-switch-discards-edits')
+
+    def test_library_visual_refinements(self): self.scenario('library-visual-refinements')
+    def test_library_live_search_and_empty_states(self): self.scenario('library-search')
+    def test_library_card_scoped_actions_and_keyboard(self): self.scenario('library-cards')
+    def test_library_refresh_preserves_focus_and_scroll(self): self.scenario('library-refresh')
+    def test_library_settings_without_profile_and_appearance(self): self.scenario('library-settings')
+    def test_library_failed_project_logs_and_reduced_motion(self): self.scenario('library-failure')
+
     def test_cross_project_navigation(self):
         self.scenario('cross-project-navigation')
 
@@ -197,6 +220,22 @@ class OptimizedStartup(unittest.TestCase):
             serialized=json.dumps(rows)
             self.assertNotIn(str(project),serialized);self.assertNotIn('Startup',serialized)
             self.assertTrue(next(r for r in rows if r['event']=='completion-owner')['weakOwnerPresent'])
+
+
+def load_tests(loader, tests, pattern):
+    """Allow the documented CLI's OR-separated -k names to select real tests."""
+    patterns = loader.testNamePatterns
+    if not patterns or not any(' or ' in name for name in patterns):
+        return tests
+    loader.testNamePatterns = [
+        '*' + name.strip().strip('*') + '*'
+        for expression in patterns for name in expression.split(' or ')
+    ]
+    try:
+        return unittest.TestSuite(loader.loadTestsFromTestCase(case) for case in
+                                  (ReadingUI, NativeShell, OptimizedStartup))
+    finally:
+        loader.testNamePatterns = patterns
 
 
 if __name__ == '__main__':

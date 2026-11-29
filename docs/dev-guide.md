@@ -100,9 +100,20 @@ target/debug/tinymist --version
 
 Retain dependency and build caches in Cloud. Await the actual job result and report the checked SHA, commands, exit statuses and test results; submission alone is not a successful build. Local Git operations, source inspection, preinstalled formatters, JavaScript checks and prebuilt Typst/typlite tools can still run locally without rebuilding Rust caches.
 
-The configured Cloud environment produces Linux binaries. A Linux build does not validate or supply a macOS executable. Native macOS artifacts are built by the `flow-engine` GitHub Actions workflow on an Apple Silicon `macos-latest` runner. Local app packaging reuses that executable with `--engine`.
+The configured Cloud environment produces Linux binaries. On this workstation, the default remote Linux Rust/WASM build host is the Seoul GCP 16-vCPU Spot VM (`lagrangian-builder-icn`, `asia-northeast3-b`, 30-minute idle auto-shutdown) operated through `~/.local/bin/lagrangian-builder`:
 
-`.github/workflows/flow-engine.yml` is the only GitHub Actions workflow. It runs on every push to `main` and when someone dispatches it (`workflow_dispatch`). It does not run on pull requests. A push that only changes `docs/**`, `openspec/**`, or Markdown does not start the job. Dispatch it on the same ref that `fetch-engine --branch` will search: a run started with `--ref main` is a successful run for `--branch main`. Push runs are included because `fetch-engine` does not filter on the event.
+```sh
+lagrangian-builder rust-check /path/to/worktree
+lagrangian-builder wasm-build /path/to/worktree
+lagrangian-builder cargo /path/to/worktree -- clippy --locked -p tinymist-preview --lib -- -D warnings
+lagrangian-builder status   # or start / stop
+```
+
+The CLI starts the VM on demand, incrementally syncs the target worktree into a per-worktree remote directory with shared Cargo/`sccache`/`mold` caches, and runs under a remote build lock. `omb-runner` gating automatically invokes `lagrangian-builder rust-check .` whenever `crates/**`, `Cargo.toml`, `Cargo.lock`, or `rust-toolchain.toml` change. A Linux build does not validate or supply a macOS executable. Native macOS artifacts are built by the `flow-engine` GitHub Actions workflow on an Apple Silicon `macos-latest` runner. Local app packaging reuses that executable with `--engine`.
+
+`.github/workflows/flow-engine.yml` is the macOS release and delivery GitHub Actions workflow. It runs on every push to `main` and when someone dispatches it (`workflow_dispatch`). It does not run on pull requests. A push that only changes `docs/**`, `openspec/**`, or Markdown does not start the job. Dispatch it on the same ref that `fetch-engine --branch` will search: a run started with `--ref main` is a successful run for `--branch main`. Push runs are included because `fetch-engine` does not filter on the event.
+
+`.github/workflows/linux-rust-check.yml` is an optional `workflow_dispatch`-only Linux verification workflow targeting the isolated self-hosted Seoul runner (`runs-on: [self-hosted, linux, x64, gcp-seoul-builder]`). Because this repository is public, it never triggers on `pull_request` or fork events, and its VM carries no GCP service account scopes. Start the Spot VM first (`lagrangian-builder start`) before manually dispatching it via `gh workflow run linux-rust-check.yml --ref <branch>`.
 
 Before building, the job hashes engine inputs: Rust sources, every `Cargo.toml` and `Cargo.lock`, `rust-toolchain.toml`, the scripts the workflow uses to stage assets and build, the preview and localization sources those scripts embed, other crate and vendor inputs, and the runner OS and architecture. It looks through the newest successful runs on `main`, and on the current ref when that ref is not `main`, for a retained artifact with that hash. The hash is a separate artifact named `flow-engine-input-<hash>`. The artifact `fetch-engine` downloads stays `flow-engine-darwin-arm64`. It transports `native-delivery-artifact.tar` and `native-delivery-artifact.json`. The checksum/source/run-bound tar contains `flow-engine`, `flow-engine.sha256`, `release.json` (including retained `engineBuild`), and `Lagrangian.app` with exact file/directory modes, internal relative links and hidden signature files. GitHub v4 zip permission loss applies only to the two envelope files. Fetch verifies raw tar bytes before bounded extraction and separately records its authenticated external-engine chmod.
 

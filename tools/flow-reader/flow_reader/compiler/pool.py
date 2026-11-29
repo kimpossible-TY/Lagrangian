@@ -16,6 +16,18 @@ RELEASE_REASONS = {"page-hidden", "page-exit", "offline", "disabled", "disposed"
 
 PROGRESS_PHASES = {"ready", "received", "fonts", "files", "evaluating", "output", "sending-result"}
 
+MAX_KNOWN_DIGESTS = 8192
+
+
+def checked_known_digests(value):
+    if value is None:
+        return None
+    if (not isinstance(value, (list, tuple, set, frozenset)) or len(value) > MAX_KNOWN_DIGESTS
+            or any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item)
+                   for item in value)):
+        raise ValueError("Invalid known digests")
+    return value
+
 
 def checked_progress(value):
     if value is None:
@@ -83,6 +95,7 @@ class BrowserCompilePool:
         self.fallbacks = 0
         self.worker_info = {}
         self.worker_progress = {}
+        self.worker_digests = {}
         self.history = deque(maxlen=64)
 
     def record(self, **values):
@@ -126,6 +139,7 @@ class BrowserCompilePool:
         self.workers.pop(token, None)
         self.worker_info.pop(token, None)
         self.worker_progress.pop(token, None)
+        self.worker_digests.pop(token, None)
         for job in self.jobs.values():
             if job.target == token:
                 job.failed = True
@@ -160,6 +174,7 @@ class BrowserCompilePool:
                 raise ValueError("Compiler unavailable or incompatible")
             token = secrets.token_urlsafe(24)
             self.workers[token] = self.clock()
+            self.worker_digests[token] = {}
             self.worker_info[token] = {"id": secrets.token_hex(4), "name": name.strip(), "diagnosticsVersion": diagnostics_version}
             if recovery:
                 evidence = {**recovery, "device": dict(self.worker_info[token])}
@@ -195,9 +210,12 @@ class BrowserCompilePool:
             self._remove_worker(worker, reason)
             self.condition.notify_all()
 
-    def poll(self, worker):
+    def poll(self, worker, known_digests=None):
+        known = checked_known_digests(known_digests)
         with self.condition:
             self.heartbeat(worker)
+            if known is not None:
+                self.worker_digests[worker] = dict.fromkeys(known)
             if any(job.worker == worker for job in self.jobs.values()):
                 return None
             for identifier, job in self.jobs.items():
@@ -208,7 +226,9 @@ class BrowserCompilePool:
                         job.record.pop(key, None)
                     job.record.update(status="working", device=dict(self.worker_info[worker]),
                                       **self._evidence(worker))
-                    return {"job": identifier, "lease": job.lease, "snapshot": job.snapshot.wire(),
+                    return {"job": identifier, "lease": job.lease,
+                            "snapshot": (job.snapshot.wire(None) if known is None else
+                                         job.snapshot.wire(known_digests=known)),
                             "timeoutMs": max(1, int((job.deadline - self.clock()) * 1000))}
             return None
 
@@ -237,6 +257,11 @@ class BrowserCompilePool:
                 dependencies = job.snapshot.dependencies(names)
                 job.result = CompileResult(code, diagnostics, data, dependencies, 0,
                                            executor="browser")
+                known = self.worker_digests[worker]
+                for file in (*job.snapshot.files, *job.snapshot.fonts):
+                    known.setdefault(file.digest, None)
+                    if len(known) > MAX_KNOWN_DIGESTS:
+                        del known[next(iter(known))]
             except (ValueError, TypeError, SnapshotUnavailable):
                 job.failed = True
                 job.record["status"] = "invalid-result"
@@ -347,4 +372,5 @@ class BrowserCompilePool:
             self.workers.clear()
             self.worker_info.clear()
             self.worker_progress.clear()
+            self.worker_digests.clear()
             self.condition.notify_all()

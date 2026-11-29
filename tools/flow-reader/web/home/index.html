@@ -40,7 +40,38 @@
           /></svg
         ><span>Lagrangian</span></a
       >
-      <button id="settings-open" type="button">설정</button>
+      <button id="settings-open" type="button" aria-label="설정" title="설정">
+        <svg
+          class="settings-dial-icon"
+          viewBox="0 0 24 24"
+          width="20"
+          height="20"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+          <ellipse
+            cx="12"
+            cy="12"
+            rx="10.2"
+            ry="4.4"
+            transform="rotate(-38 12 12)"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+          />
+          <circle cx="20" cy="5.7" r="1.55" fill="currentColor" />
+          <circle
+            class="settings-dial-accent"
+            cx="15.4"
+            cy="14.9"
+            r="2"
+            fill="var(--accent)"
+            stroke="currentColor"
+            stroke-width="1.25"
+          />
+        </svg>
+        <span class="sr-only">설정</span>
+      </button>
     </header>
     <main>
       <section id="documents" aria-labelledby="documents-title" tabindex="-1">
@@ -68,73 +99,88 @@
           <h2 id="settings-title">설정</h2>
           <button id="settings-close" type="button" aria-label="설정 닫기">닫기</button>
         </div>
-        <label class="theme-label" for="reader-theme"
-          >화면 모드
-          <select id="reader-theme">
-            <option value="system">기기 설정 따름</option>
-            <option value="light">라이트</option>
-            <option value="dark">다크</option>
-          </select>
-        </label>
-        <div id="connection" tabindex="-1">
-          <section class="panel" aria-labelledby="account-title">
-            <h2 id="account-title">
-              <span class="connection-icon" aria-hidden="true">◎</span> ChatGPT 연결
-            </h2>
-            <div id="account-state" class="connection-state">
-              <strong id="account-label">상태 확인 중</strong>
-              <p id="plan-label">연결 정보를 확인하고 있습니다.</p>
-            </div>
-            <p id="account-notice" class="feedback" role="status"></p>
-            <p id="management-hint">계정 관리는 이 Mac에서 할 수 있어요.</p>
-            <form id="unlock" hidden>
-              <label for="host-proof">이 Mac의 호스트 확인값</label
-              ><input
-                id="host-proof"
-                type="password"
-                autocomplete="off"
-                spellcheck="false"
-              /><button type="submit">이 Mac에서 관리</button>
-              <p class="help">
-                계정 선택과 로그인 취소에는 홈 서버의 비공개 파일에 있는 capability 값을 입력하세요.
-                확인값은 브라우저에 저장하지 않습니다.
-              </p>
-            </form>
-            <div id="account-controls" hidden>
-              <label id="account-picker-label" for="account-picker" hidden>ChatGPT 계정</label
-              ><select id="account-picker" aria-label="ChatGPT 계정" hidden></select
-              ><button id="login" type="button" data-oai-siwc-button>Continue with ChatGPT</button
-              ><button id="cancel" class="secondary" type="button" hidden>로그인 취소</button
-              ><button id="logout" class="secondary" type="button" hidden>로그아웃</button>
-              <p class="help">
-                이 Mac의 모든 문서에서 공유하는 연결입니다. 대화 기록과 초안은 보존됩니다.
-              </p>
-            </div>
-            <a id="login-link" target="_blank" rel="noopener noreferrer" hidden
-              >이 Mac의 브라우저에서 로그인 계속하기 ↗</a
-            >
-            <button id="models" class="text-button" type="button" hidden>모델 목록 확인</button>
-            <p id="model-notice" class="help"></p>
-            <ul id="model-list"></ul>
+        <div class="settings-body">
+          <section class="panel appearance-panel" aria-labelledby="appearance-title">
+            <h2 id="appearance-title">화면 설정</h2>
+            <label class="theme-label" for="reader-theme"
+              >화면 모드
+              <select id="reader-theme">
+                <option value="system">기기 설정 따름</option>
+                <option value="light">라이트</option>
+                <option value="dark">다크</option>
+              </select>
+            </label>
           </section>
-          <details class="panel service-panel">
-            <summary id="service-title">서비스 상태</summary>
-            <dl>
-              <div>
-                <dt>호스트</dt>
-                <dd id="host-state">확인 중</dd>
+          <div id="connection" tabindex="-1">
+            <section class="panel" aria-labelledby="account-title">
+              <h2 id="account-title">
+                <span class="connection-icon" aria-hidden="true">◎</span> ChatGPT 연결
+              </h2>
+              <div id="account-state" class="connection-state">
+                <strong id="account-label">상태 확인 중</strong>
+                <p id="plan-label">연결 정보를 확인하고 있습니다.</p>
               </div>
-              <div>
-                <dt>HTML 문서</dt>
-                <dd id="document-state">확인 중</dd>
+              <p id="account-notice" class="feedback" role="status"></p>
+              <p id="management-hint">계정 관리는 이 Mac에서 할 수 있어요.</p>
+              <form id="unlock" hidden>
+                <details class="host-unlock">
+                  <summary>이 Mac에서 직접 관리</summary>
+                  <div class="host-unlock-body">
+                    <label for="host-proof">이 Mac의 호스트 확인값</label
+                    ><input
+                      id="host-proof"
+                      type="password"
+                      autocomplete="off"
+                      spellcheck="false"
+                    /><button type="submit">이 Mac에서 관리</button>
+                    <p class="help">
+                      계정 선택과 로그인 취소에는 홈 서버의 비공개 파일에 있는 capability 값을
+                      입력하세요. 확인값은 브라우저에 저장하지 않습니다.
+                    </p>
+                  </div>
+                </details>
+              </form>
+              <div id="account-controls" hidden>
+                <label id="account-picker-label" for="account-picker" hidden>ChatGPT 계정</label
+                ><select id="account-picker" aria-label="ChatGPT 계정" hidden></select>
+                <div class="account-actions">
+                  <button id="login" type="button" data-oai-siwc-button>
+                    Continue with ChatGPT</button
+                  ><button id="cancel" class="secondary" type="button" hidden>로그인 취소</button
+                  ><button id="logout" class="secondary" type="button" hidden>로그아웃</button>
+                </div>
+                <p class="help">
+                  이 Mac의 모든 문서에서 공유하는 연결입니다. 대화 기록과 초안은 보존됩니다.
+                </p>
               </div>
-              <div>
-                <dt>마지막 확인</dt>
-                <dd id="last-checked">아직 확인하지 않음</dd>
+              <a id="login-link" target="_blank" rel="noopener noreferrer" hidden
+                >이 Mac의 브라우저에서 로그인 계속하기 ↗</a
+              >
+              <div class="model-section">
+                <button id="models" class="text-button" type="button" hidden>모델 목록 확인</button>
+                <p id="model-notice" class="help"></p>
+                <ul id="model-list"></ul>
               </div>
-            </dl>
-            <p class="help">마지막 관찰 이후 문서 상태가 달라질 수 있어요.</p>
-          </details>
+            </section>
+            <details class="panel service-panel">
+              <summary id="service-title">서비스 상태</summary>
+              <dl>
+                <div>
+                  <dt>호스트</dt>
+                  <dd id="host-state">확인 중</dd>
+                </div>
+                <div>
+                  <dt>HTML 문서</dt>
+                  <dd id="document-state">확인 중</dd>
+                </div>
+                <div>
+                  <dt>마지막 확인</dt>
+                  <dd id="last-checked">아직 확인하지 않음</dd>
+                </div>
+              </dl>
+              <p class="help">마지막 관찰 이후 문서 상태가 달라질 수 있어요.</p>
+            </details>
+          </div>
         </div>
       </dialog>
     </main>
