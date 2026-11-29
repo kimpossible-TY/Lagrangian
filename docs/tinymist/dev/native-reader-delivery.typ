@@ -795,3 +795,29 @@ The updater launch-window signal owner correction registers the following 3 path
 `scripts/mac/auto-update-engine.sh`,
 `scripts/mac/test-auto-update-engine.sh`.
 Hashes are Git-derived.
+
+The unified native and web home owner correction registers the following 21 non-delivery paths from
+`160eae957fa1413124e1668e9d73719e17092816` →
+`f67c32185009c70e3f9e36e264672fdd269f066d`:
+`apps/macos/FlowApp.swift`,
+`apps/macos/NativeAppDesign.swift`,
+`apps/macos/NativeBrandMark.swift`,
+`apps/macos/NativeHomeView.swift`,
+`apps/macos/NativeReaderWindowController.swift`,
+`apps/macos/ReadingSessionController.swift`,
+`openspec/changes/unify-native-web-home/design.md`,
+`openspec/changes/unify-native-web-home/proposal.md`,
+`openspec/changes/unify-native-web-home/specs/flow-macos-app/spec.md`,
+`openspec/changes/unify-native-web-home/specs/reader-architecture/spec.md`,
+`openspec/changes/unify-native-web-home/tasks.md`,
+`tests/flow-app/FlowAppTests.swift`,
+`tests/flow-app/ReadingSessionTests.swift`,
+`tests/flow-app/native-reader-app/test_app_integration.py`,
+`tests/flow-app/test_flow_ui.py`,
+`tools/flow-reader/tests/test_home_account.mjs`,
+`tools/flow-reader/tests/test_home_hover_contrast.mjs`,
+`tools/flow-reader/tests/test_homepage.py`,
+`tools/flow-reader/web/home/home.css`,
+`tools/flow-reader/web/home/home.js`,
+`tools/flow-reader/web/home/index.html`.
+Hashes are Git-derived. The 6 new files have null base digests.
