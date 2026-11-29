@@ -537,18 +537,19 @@ class TransportTests(unittest.TestCase):
 
     def test_poll_known_digests_forwarding_and_legacy_fallback(self):
         calls = []
+        valid_digest = 'a' * 64
         def modern(worker, *, known_digests=None):
             calls.append((worker, known_digests))
             return {'source': 'x' * 1000}
         for poll in (modern, lambda worker: calls.append(worker)):
             self.state.compiler_pool = SimpleNamespace(poll=poll, close=lambda: None)
             server = self.serve(http.handler_for(self.state))
-            response, data = self.post(server, '/api/compiler/poll', {'worker': 'w', 'knownDigests': ['abc']},
+            response, data = self.post(server, '/api/compiler/poll', {'worker': 'w', 'knownDigests': [valid_digest]},
                                        {'Accept-Encoding': 'gzip'})
             self.assertEqual(response.status, 200)
             self.assertIn('task', json.loads(gzip.decompress(data)))
             self.assertEqual(response.getheader('Cache-Control'), 'no-store')
-        self.assertEqual(calls, [('w', ['abc']), 'w'])
+        self.assertEqual(calls, [('w', [valid_digest]), 'w'])
 
     def test_poll_fallback_for_opaque_and_positional_signatures(self):
         class OpaquePoll:
@@ -568,13 +569,26 @@ class TransportTests(unittest.TestCase):
         pool = SimpleNamespace(poll=Mock(return_value=None), close=lambda: None)
         self.state.compiler_pool = pool
         server = self.serve(http.handler_for(self.state))
-        for value in (None, {}, 'abc', [1], ['a' * 129], ['a'] * 8193):
+        valid_digest = 'a' * 64
+        for value in (None, {}, 'abc', [1], ['abc'], ['a' * 63], ['a' * 65], ['A' * 64], ['g' * 64], ['a' * 128]):
             response, _ = self.post(server, '/api/compiler/poll', {'worker': 'w', 'knownDigests': value})
             self.assertEqual(response.status, 400)
+        oversized = json.dumps({'worker': 'w', 'knownDigests': [valid_digest] * 8193}).encode()
+        client = self.connect(server)
+        client.putrequest('POST', '/api/compiler/poll')
+        client.putheader('Content-Type', 'application/json')
+        client.putheader('Content-Length', str(len(oversized)))
+        client.endheaders()  # Oversized poll must fail with 413 before reading the body.
+        response = client.getresponse()
+        self.assertEqual(response.status, 413)
+        self.assertEqual(response.getheader('Connection'), 'close')
+        response.read()
         pool.poll.assert_not_called()
-        for value in ([], ['a' * 128], ['a'] * 8192):
+        for value in ([], [valid_digest], [valid_digest] * 3500):
             response, _ = self.post(server, '/api/compiler/poll', {'worker': 'w', 'knownDigests': value})
             self.assertEqual(response.status, 200)
+        with self.assertRaises(ValueError):
+            http.checked_known_digests([valid_digest] * 8193)
         def fails(worker, *, known_digests=None):
             raise TypeError('Backend rejected request')
         pool.poll = Mock(side_effect=fails)
@@ -610,6 +624,7 @@ class TransportTests(unittest.TestCase):
         response.read()
 
     def test_result_exact_wire_limit_rejected_before_body_read(self):
+        self.state.compiler_pool = SimpleNamespace(close=lambda: None)
         server = self.serve(http.handler_for(self.state))
         client = self.connect(server)
         client.putrequest('POST', '/api/compiler/result')
@@ -621,6 +636,23 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(response.status, 413)
         self.assertEqual(response.getheader('Connection'), 'close')
         response.read()
+
+    def test_disabled_compiler_rejects_before_body_read(self):
+        self.state.compiler_pool = None
+        server = self.serve(http.handler_for(self.state))
+        for path in ('/api/compiler/register', '/api/compiler/poll', '/api/compiler/result'):
+            client = self.connect(server)
+            client.putrequest('POST', path)
+            client.putheader('Content-Type', 'application/json')
+            client.putheader('Content-Encoding', 'gzip')
+            client.putheader('Content-Length', str(http.MAX_COMPILER_RESULT))
+            client.endheaders()  # Intentionally never send the body.
+            response = client.getresponse()
+            self.assertEqual(response.status, 503)
+            self.assertEqual(response.getheader('Connection'), 'close')
+            self.assertEqual(response.getheader('Cache-Control'), 'no-store')
+            response.read()
+            self.assertIsNone(client.sock)
 
     def test_result_decompression_overflow_closes_without_draining(self):
         # One gzip member expands beyond the limit while the claimed wire body
@@ -718,7 +750,9 @@ class TransportTests(unittest.TestCase):
             _, response = self.event_response(mounted=True)
             initial = self.event_data(response)
             self.assertEqual(initial['revision'], 'revision')
-            self.assertIn(b': keepalive\n\n', response.read())
+            trailing = response.read()
+            self.assertIn(b': keepalive\n\n', trailing)
+            self.assertIn(b'event: rotate\ndata: {}\n\n', trailing)
             self.assertLess(time.monotonic() - started, 1)
 
     def test_sse_close_wakes_immediately_and_does_not_parse_pipelined_request(self):
@@ -1132,10 +1166,12 @@ class InMemoryTransportTests(unittest.TestCase):
         def post(path, value, encoding=None):
             body = value if isinstance(value, bytes) else json.dumps(value).encode()
             return self.request(handler, path, 'POST', body, {'Content-Encoding': encoding} if encoding else {})[0]
-        self.assertEqual(post('/api/compiler/poll', {'worker': 'w', 'knownDigests': ['abc']}), 200)
-        self.assertEqual(calls, [('w', ['abc'])])
-        for bad in (None, [1], ['x' * 129], ['x'] * 8193):
+        valid_digest = 'a' * 64
+        self.assertEqual(post('/api/compiler/poll', {'worker': 'w', 'knownDigests': [valid_digest]}), 200)
+        self.assertEqual(calls, [('w', [valid_digest])])
+        for bad in (None, [1], ['abc'], ['x' * 63], ['g' * 64], ['a' * 128]):
             self.assertEqual(post('/api/compiler/poll', {'worker': 'w', 'knownDigests': bad}), 400)
+        self.assertEqual(post('/api/compiler/poll', {'worker': 'w', 'knownDigests': [valid_digest] * 8193}), 413)
         self.assertEqual(len(calls), 1)
         self.assertEqual(http.MAX_COMPILER_RESULT, 90 * 1024 * 1024)
         prefix = b'{"worker":"w","job":"j","lease":"l"}'

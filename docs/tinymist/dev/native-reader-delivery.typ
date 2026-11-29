@@ -878,3 +878,20 @@ The source-map recovery cancellation owner correction registers the following 8 
 `tools/flow-reader/tests/test_server_transport_perf.py`,
 `tools/flow-reader/tests/test_source_mapping.py`.
 Hashes are Git-derived.
+
+The PR #40 review remediation (S1--S5) owner correction registers the following 12 paths from
+`cecf8ea30f1c4b44bb65a82ad182358c902300b5` →
+`2b38c69dd9ca9626db45c9d0d356494bb0b229aa`:
+`openspec/changes/optimize-tailnet-viewer-transport/.openspec.yaml`,
+`openspec/changes/optimize-tailnet-viewer-transport/design.md`,
+`openspec/changes/optimize-tailnet-viewer-transport/proposal.md`,
+`openspec/changes/optimize-tailnet-viewer-transport/specs/responsive-reader/spec.md`,
+`openspec/changes/optimize-tailnet-viewer-transport/specs/shared-flow-preview/spec.md`,
+`openspec/changes/optimize-tailnet-viewer-transport/specs/terminal-reader/spec.md`,
+`openspec/changes/optimize-tailnet-viewer-transport/tasks.md`,
+`tools/flow-reader/flow_reader/server/home.py`,
+`tools/flow-reader/flow_reader/server/http.py`,
+`tools/flow-reader/tests/test_server_transport_perf.py`,
+`tools/flow-reader/tests/test_web_reader_perf.mjs`,
+`tools/flow-reader/web/features/session/recovery.js`.
+Hashes are Git-derived. The 7 new OpenSpec files have null base digests.
