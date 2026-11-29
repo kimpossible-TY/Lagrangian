@@ -3120,6 +3120,17 @@
             "sha256": "20387f136c8b4646e3614cabf77cb44eddd8a044c5be0837790fd66d6b123d0f"
           }
         ]
+      },
+      {
+        "revision": "e741ead08a5879a585f7376e613620fb53a914e8",
+        "baseRevision": "56ad95faaee5d64789c1014a185045d70c05b108",
+        "files": [
+          {
+            "path": "crates/tinymist/src/tool/preview/http.rs",
+            "baseSHA256": "82116044e78e9b7aea243e2922c02ce9253e85036bd48c42863db99c69bc970e",
+            "sha256": "c5fdf643770f905b1309ff210a833bae076685f598c4405ef852a65e3f6bbca9"
+          }
+        ]
       }
     ]
   }

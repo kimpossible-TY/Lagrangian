@@ -833,3 +833,9 @@ The tailnet viewer performance owner correction registers the following 33 paths
 `tools/typst-preview-frontend/src/features/session/preview-connection.ts`,
 `tools/typst-preview-frontend/src/ws.ts`.
 The 6 new test files have null base digests. Hashes are Git-derived.
+
+The preview nodelay type owner correction registers the following path from
+`56ad95faaee5d64789c1014a185045d70c05b108` →
+`e741ead08a5879a585f7376e613620fb53a914e8`:
+`crates/tinymist/src/tool/preview/http.rs`.
+Hashes are Git-derived.
