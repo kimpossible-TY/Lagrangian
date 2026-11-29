@@ -563,7 +563,13 @@ test("alternative ordinals use only safe menu peers and preserve destinations, n
   inventory[0].variants.push(third, pagedB, pagedA);
   await click("refresh");
   checkMenu(
-    ["Lagrangian Web Viewer 1", "Lagrangian Web Viewer 2", "Paged Reader 1", "Paged Reader 2", "Paged Reader 3"],
+    [
+      "Lagrangian Web Viewer 1",
+      "Lagrangian Web Viewer 2",
+      "Paged Reader 1",
+      "Paged Reader 2",
+      "Paged Reader 3",
+    ],
     [second.url, third.url, pagedA.url, pagedB.url, pagedA.url],
   );
   const retained = items().map((item) => ({ item, link: item.children[0] }));

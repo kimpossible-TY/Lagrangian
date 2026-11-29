@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import CryptoKit
 
 private func check(_ condition: @autoclosure () -> Bool, _ message: String) {
   if !condition() { fatalError(message) }
@@ -50,15 +51,48 @@ private final class CompletionCounter: @unchecked Sendable {
   var count: Int { lock.lock(); defer { lock.unlock() }; return value }
 }
 
-private final class Services: ProjectControlling {
+private final class FindSenderTextView: NSTextView {
+  var receivedTag: Int?
+  override func performTextFinderAction(_ sender: Any?) {
+    receivedTag = (sender as? NSMenuItem)?.tag
+  }
+}
+
+// AppKit does not key invisible windows. Override only that lookup so Find
+// exercises NSApp's real responder dispatch without displaying or activating UI.
+private final class OffscreenApplication: NSApplication {
+  var readerKeyWindow: NSWindow?
+  override var keyWindow: NSWindow? { readerKeyWindow ?? super.keyWindow }
+}
+
+private final class PIDGate {
+  let entered = CompletionCounter()
+  let release = DispatchSemaphore(value: 0)
+}
+
+// Every mutable field is protected by lock, including gated PID observations.
+private final class Services: ProjectControlling, @unchecked Sendable {
   private let lock = NSLock()
   private var running: [String: Int] = [:]
   private var commands: [String] = []
+  private var gates: [String: [PIDGate]] = [:]
+  private var observations: [String: Int] = [:]
+  func holdNextPID(_ label: String) -> PIDGate {
+    lock.lock(); defer { lock.unlock() }
+    let gate = PIDGate(); gates[label, default: []].append(gate); return gate
+  }
+  func observationCount(_ label: String) -> Int {
+    lock.lock(); defer { lock.unlock() }; return observations[label, default: 0]
+  }
   func jobPID(_ label: String) -> Int? {
     check(!Thread.isMainThread, "PID observation blocked the UI thread")
     lock.lock()
-    defer { lock.unlock() }
-    return running[label]
+    let pid = running[label]
+    observations[label, default: 0] += 1
+    let gate = gates[label]?.isEmpty == false ? gates[label]?.removeFirst() : nil
+    lock.unlock()
+    if let gate { gate.entered.increment(); _ = gate.release.wait(timeout: .now() + 5) }
+    return pid
   }
   func control(_ action: String, _ profile: Profile) throws {
     check(!Thread.isMainThread, "service command blocked the UI thread")
@@ -66,6 +100,10 @@ private final class Services: ProjectControlling {
     defer { lock.unlock() }
     commands.append(action)
     running[profile.label] = action == "stop" ? nil : 712
+  }
+  func setRunningExternally(_ profile: Profile, running isRunning: Bool) {
+    lock.lock(); defer { lock.unlock() }
+    running[profile.label] = isRunning ? 712 : nil
   }
   var actions: [String] {
     lock.lock()
@@ -79,18 +117,30 @@ private final class BlockingStore: SettingsPersisting {
   let entered = DispatchSemaphore(value: 0)
   let release = DispatchSemaphore(value: 0)
   var blocked = false
+  var failSave = false
   init(_ store: SettingsStore) { self.store = store }
   func save(_ settings: Settings) throws {
     if blocked {
       entered.signal()
       _ = release.wait(timeout: .now() + 5)
     }
+    if failSave { throw FlowError(message: "injected selection save failure") }
     try store.save(settings)
   }
 }
 
 private func allDescendants(of view: NSView) -> [NSView] {
   [view] + view.subviews.flatMap { allDescendants(of: $0) }
+}
+
+// AppKit discards dirty regions for invisible windows; retain invalidation requests
+// while still forwarding them to the real view implementation.
+private final class OffscreenSettingsCard: SettingsCardView {
+  private var displayRequested = false
+  override var needsDisplay: Bool {
+    get { displayRequested }
+    set { displayRequested = newValue; super.needsDisplay = newValue }
+  }
 }
 
 private func verifyOverflow(_ app: FlowApp) {
@@ -108,7 +158,7 @@ private func verifyStatusMenu(_ app: FlowApp) {
   check(items.dropFirst().map(\.title) == [
     "", "홈 열기", "읽기 시작", "웹 브라우저에서 열기", "오프라인 문서 열기", "",
     app.snapshot?.pid != nil ? "미리보기 중지" : "미리보기 시작", "미리보기 재시작", "에디터 연결…", "미리보기 주소 복사", "로그 보기", "",
-    "프로젝트 설정…", "로그인 시 자동 실행", "사용·업데이트·복구 안내", "Lagrangian 정보", "", "Lagrangian 종료 (미리보기 유지)",
+    "설정…", "상태 새로고침", "로그인 시 자동 실행", "사용·업데이트·복구 안내", "Lagrangian 정보", "", "Lagrangian 종료 (미리보기 유지)",
   ], "Korean status menu order")
   for (selector, key) in [(#selector(FlowApp.showWindow), "0"), (#selector(FlowApp.openPreview), "o"), (#selector(FlowApp.showSettings), ","), (#selector(FlowApp.quit), "q")] {
     let item = items.first { $0.action == selector }
@@ -122,51 +172,32 @@ private func verifyStatusMenu(_ app: FlowApp) {
 private func verifyMinimalHome(_ app: FlowApp, profile: Profile) {
   let root = app.window.contentView!
   root.layoutSubtreeIfNeeded()
+  let home = app.homeView!
   let views = allDescendants(of: root)
-  check(app.window.titleVisibility == .hidden && app.window.titlebarAppearsTransparent, "Home chrome")
-  check(app.window.frame.size == NSSize(width: 452, height: 228), "compact Home geometry")
-  let cards = views.compactMap { $0 as? NativeDesignSurface }.filter { $0.role == .panel }
-  check(cards.count == 1 && cards[0].identifier?.rawValue == "home.noteCard", "Home needs one Note Card")
-  check(!views.contains { $0 is NSTabView }, "legacy tabs")
+  check(app.window.titleVisibility == .hidden && app.window.titlebarAppearsTransparent && app.window.titlebarSeparatorStyle == .none, "Home chrome")
+  check(app.window.styleMask.contains(.resizable) && app.window.minSize == NSSize(width: 520, height: 440), "resizable Home minimum")
+  check(app.window.frame.size == NSSize(width: 760, height: 656), "library default geometry")
+  check(home.header.frame.height == 56 && home.header.frame.minY >= root.bounds.height - app.window.contentLayoutRect.height, "traffic-light-safe header")
+  check(app.brandMark.frame.size == NSSize(width: 32, height: 30), "brand size")
+  let headerButtons = allDescendants(of: home.header).compactMap { $0 as? NativeDesignButton }
+  check(headerButtons.map(\.title) == ["프로젝트 추가", ""], "header actions only")
+  check(headerButtons.allSatisfy { $0.designRole == .standard }, "standard header roles")
+  check(!allDescendants(of: home.header).contains { $0.identifier?.rawValue.contains("appearance") == true }, "header theme toggle")
+  check(home.heading.stringValue == "내 문서" && home.heading.font?.pointSize == 22, "section typography")
+  check(home.documentCount.stringValue == String(app.settings.profiles.count), "document count")
+  check(home.searchField.placeholderString == "문서 제목으로 검색하기…" && home.searchField.frame.width <= 320, "search presentation")
+  check(app.window.firstResponder !== home.searchField && app.window.firstResponder !== home.searchField.currentEditor(), "search must not autofocus")
+  check(home.cards.count == app.settings.profiles.count && home.visibleIDs == app.settings.profiles.map(\.id), "one card per profile")
+  check(home.scrollView.frame.width == root.bounds.width, "scrollbar at trailing edge")
+  let card = home.cards[profile.id]!
+  check(card.openButton.superview === card && card.overflowButton.superview === card, "sibling card controls")
+  check(card.overflowButton.frame.size == NSSize(width: 40, height: 40) && card.overflowButton.radius == 8, "overflow target and concentric radius")
+  check(card.titleLabel.maximumNumberOfLines == 3 && card.openButton.toolTip == "\(profile.name)\n\(profile.path(profile.entry))", "wrapping card and tooltip")
+  check(card.openButton.accessibilityLabel() == "\(profile.name), 미리보기 중지됨, 열기", "unique open AX")
+  check(card.overflowButton.accessibilityLabel() == "\(profile.name) 작업 메뉴", "unique overflow AX")
   let labels = views.compactMap { $0 as? NSTextField }.filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
   check(!labels.contains { $0.contains(profile.root) || $0.contains(profile.url) || $0.contains("127.0.0.1") || $0.contains("https://") }, "raw Home path/address")
-  check(app.picker.toolTip == "\(profile.name)\n\(profile.path(profile.entry))", "project tooltip")
-  let buttons = views.compactMap { $0 as? NSButton }.filter { !($0 is NSPopUpButton) && !$0.isHiddenOrHasHiddenAncestor }
-  check(buttons.filter { !$0.title.isEmpty }.map(\.title) == ["읽기"], "only primary action has a text label")
-  let read = app.controls[#selector(FlowApp.openPreview)] as! NativeDesignButton
-  check(read.keyEquivalent == "\r" && read.symbolName == "book", "primary icon/Return")
-  check(allDescendants(of: cards[0]).filter { $0 is NSPopUpButton }.count == 1, "one popup")
-  for (selector, size, symbol, tooltip) in [
-    (#selector(FlowApp.addProject), CGFloat(28), "plus", "프로젝트 추가"),
-    (#selector(FlowApp.showSettings), 28, "gearshape", "프로젝트 설정 (⌘,)"),
-    (#selector(FlowApp.openExternalPreview), 32, "globe", "웹 브라우저에서 열기"),
-    (#selector(FlowApp.copyPreviewAddress), 32, "link", "미리보기 주소 복사"),
-    (#selector(FlowApp.openOffline), 32, "doc.text", "오프라인 문서 열기"),
-  ] {
-    let button = app.controls[selector] as! NativeDesignButton
-    check(button.frame.size == NSSize(width: size, height: size), "icon target dimensions")
-    check(button.designRole == .ghost && button.symbolName == symbol, "ghost SF Symbol")
-    check(button.toolTip == tooltip && button.accessibilityLabel() == tooltip, "Korean tooltip/AX")
-    check(button.target === app && button.action == selector, "icon target/action")
-    button.preferencesOverride = .init(theme: .light)
-    check(button.paint.edge.alphaComponent == 0 && button.paint.fill.alphaComponent == 0, "ghost rest paint")
-    button.mouseEntered(with: NSEvent())
-    check(button.paint.fill.alphaComponent > 0 || !button.isEnabled, "hover tint")
-    button.mouseExited(with: NSEvent())
-    button.preferencesOverride = .init(theme: .light, increasedContrast: true)
-    check(button.paint.edge.alphaComponent == 1 && button.paint.lineWidth == 1, "Increase Contrast hairline")
-    button.preferencesOverride = nil
-  }
-  check(app.overflowButton.symbolName == "ellipsis" && app.overflowButton.toolTip == "더 보기", "single overflow")
-  verifyOverflow(app)
-  for button in buttons {
-    check(root.bounds.contains(button.convert(button.bounds, to: root)), "clipped compact control")
-    for other in buttons where other !== button {
-      check(!button.convert(button.bounds, to: root).intersects(other.convert(other.bounds, to: root)), "overlapping compact controls")
-    }
-  }
-  let markFrame = app.brandMark.convert(app.brandMark.bounds, to: root)
-  check(abs(markFrame.midX - root.bounds.midX) < 0.5, "centered brand mark")
+  check(!views.contains { $0 is NSTabView || $0 is NSPopUpButton }, "legacy tabs or picker in Home")
 }
 
 private actor EditorRevocationTrace {
@@ -323,7 +354,7 @@ private func verifyManagedRevocation() async throws {
 @main
 struct FlowAppTests {
   @MainActor static func main() throws {
-    _ = NSApplication.shared
+    _ = OffscreenApplication.shared
     NSApp.setActivationPolicy(.prohibited)
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -343,9 +374,12 @@ struct FlowAppTests {
     let store = SettingsStore(directory: environment.support)
     let storage = BlockingStore(store)
     let services = Services()
+    let appearanceDomain = "nhu.tests." + UUID().uuidString
+    let appearanceDefaults = UserDefaults(suiteName: appearanceDomain)!
+    defer { appearanceDefaults.removePersistentDomain(forName: appearanceDomain) }
     let delegate = FlowApp(
       environment: environment,
-      projectService: ProjectService(store: storage, launchAgents: services))
+      projectService: ProjectService(store: storage, launchAgents: services), appearanceDefaults: appearanceDefaults)
     var opens: [URL] = []
     var probes: [(PreviewReadiness) -> Void] = []
     delegate.session = ReadingSessionController(
@@ -363,8 +397,8 @@ struct FlowAppTests {
     delegate.settings = Settings(selectedID: profile.id, profiles: [profile, other])
     try store.save(delegate.settings)
     delegate.buildWindow()
-    check(delegate.window.frame.size == NSSize(width: 452, height: 228), "initial Home frame before session snapshot")
-    check(delegate.status.isHiddenOrHasHiddenAncestor, "initial Home banner must be collapsed")
+    check(delegate.window.frame.size == NSSize(width: 760, height: 656), "initial Home frame before session snapshot")
+    check(delegate.status.isHiddenOrHasHiddenAncestor, "initial populated Home banner must be collapsed")
     delegate.populate()
     defer {
       delegate.session.dispose()
@@ -715,6 +749,727 @@ struct FlowAppTests {
       check(delegate.active?.entry == "document.typ" && delegate.active?.projectRefKey == nil, "file registration changed")
       let savedFile = try store.load()
       check(sameSettings(savedFile, delegate.settings), "file registration not persisted")
+    case "library-reader-find":
+      let identity = NativeDocumentIdentity(documentID: "find", serviceID: "fixture", revision: "rev", scope: .fixture)
+      let document = NativeReaderDocument(schemaVersion: 1, identity: identity, generation: 1,
+        requiredCapabilities: ["semantic-tree-v1"], blocks: [], assets: [], diagnostics: [])
+      for offline in [false, true] {
+        let reader = NativeReaderWindowController(provider: CrossProjectTestProvider(documentValue: document, fail: false),
+          target: { _ in identity }, show: false, avoidActivation: true, fixtureMode: true)
+        reader.hostWindow.initialize()
+        if offline { delegate.offlineWindow = reader } else { delegate.nativeWindow = reader }
+        let window = reader.hostWindow.window!, responder = FindSenderTextView()
+        window.contentView!.addSubview(responder)
+        window.makeFirstResponder(responder)
+        let application = NSApp as! OffscreenApplication
+        application.readerKeyWindow = window
+        check(NSApp.keyWindow === window && !window.isVisible, "offscreen Reader key window")
+        delegate.focusHomeSearch()
+        check(responder.receivedTag == NSTextFinder.Action.showFindInterface.rawValue, "Reader Find sender lost showFindInterface tag")
+        application.readerKeyWindow = nil
+        reader.dispose()
+        delegate.nativeWindow = nil; delegate.offlineWindow = nil
+      }
+      check(NSApp.activationPolicy() == .prohibited && NSApp.windows.allSatisfy { !$0.isVisible }, "find remains headless")
+    case "library-cancel-preparation":
+      delegate.openPreview()
+      waitUntil("A preparation") { !probes.isEmpty && delegate.homeView.cards[profile.id]?.state == .preparing }
+      delegate.showProjectSettings()
+      delegate.picker.selectItem(at: 1); delegate.selectProfile()
+      waitUntil("Settings selects B") { !delegate.mutating && delegate.active?.id == other.id }
+      delegate.refreshHomeStatus()
+      waitUntil("post-cancellation inventory") { !delegate.refreshingStatus }
+      check(delegate.homeView.cards[profile.id]?.state == .running, "cancelled A stayed preparing despite running PID")
+      probes[0](.ready)
+      RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+      check(opens.isEmpty, "cancelled preparation opened A")
+      // Also cover cancellation before a service ever starts.
+      delegate.render(.init(profileID: other.id, phase: .requested, isBusy: true))
+      delegate.session.select(nil); delegate.refreshHomeStatus()
+      waitUntil("stopped cancellation inventory") { !delegate.refreshingStatus }
+      check(delegate.homeView.cards[other.id]?.state == .stopped, "cancelled stopped card stayed preparing")
+      delegate.closeSettings()
+    case "library-inventory-generation":
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      let lastCheck = delegate.lastStatusCheck
+      let baseline = services.observationCount(other.label)
+      let stale = services.holdNextPID(other.label)
+      delegate.refreshHomeStatus()
+      waitUntil("stale scan captured stopped B") { stale.entered.count == 1 }
+      let followup = services.holdNextPID(other.label)
+      // A lifecycle mutation overlaps the old inventory, while B starts externally.
+      delegate.start()
+      waitUntil("start requested document") { !probes.isEmpty }
+      probes.last?(.ready)
+      waitUntil("start completed") { delegate.snapshot?.phase == .ready }
+      let changed = CompletionCounter(), startedProfile = other
+      DispatchQueue.global().async { try! services.control("start", startedProfile); changed.increment() }
+      waitUntil("B started") { changed.count == 1 }
+      delegate.refreshHomeStatus(); delegate.refreshHomeStatus(); delegate.refreshHomeStatus()
+      stale.release.signal()
+      waitUntil("coalesced follow-up scan") { followup.entered.count == 1 }
+      check(delegate.lastStatusCheck == lastCheck, "stale generation published a check time")
+      check(delegate.homeView.cards[other.id]?.state == .stopped, "stale generation published card state")
+      followup.release.signal()
+      waitUntil("follow-up published running B") { !delegate.refreshingStatus && delegate.homeView.cards[other.id]?.state == .running }
+      check(services.observationCount(other.label) == baseline + 2, "refresh requests did not coalesce into one follow-up")
+    case "library-preparation-failure-refresh":
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      delegate.session.dispose()
+      var progress: ((NativeReadProgress) -> Void)?
+      var published: [ReadingSessionSnapshot] = []
+      let attempts = CompletionCounter()
+      delegate.session = ReadingSessionController(launchAgents: services,
+        onChange: { published.append($0); delegate.render($0) }, openBrowser: { _ in false },
+        nativeRead: { _, callback in progress = callback; return {} },
+        validate: { _ in
+          attempts.increment()
+          if attempts.count == 1 { throw FlowError(message: "injected native preparation failure") }
+        })
+      delegate.session.select(profile)
+      waitUntil("native session stopped") { delegate.snapshot?.phase == .stopped }
+      let inventory = services.holdNextPID(profile.label)
+      let priorCheck = delegate.lastStatusCheck
+      delegate.openPreview()
+      check(delegate.snapshot?.isBusy == true, "Read never entered preparation")
+      waitUntil("automatic post-failure inventory entered") { inventory.entered.count == 1 }
+      check(published.suffix(2).first?.isBusy == true && published.last?.phase == .failed, "failure did not follow actual busy preparation")
+      inventory.release.signal()
+      waitUntil("automatic post-failure inventory completed") { !delegate.refreshingStatus && delegate.lastStatusCheck != priorCheck }
+      // Also cover another passive refresh after the automatic completion.
+      delegate.refreshHomeStatus()
+      waitUntil("subsequent passive inventory completed") { !delegate.refreshingStatus }
+      check(delegate.homeView.cards[profile.id]?.state == .failed, "inventory erased preparation failure")
+      check(delegate.controls[#selector(FlowApp.openPreview)]?.title == "다시 읽기", "inventory erased retry button")
+      check(delegate.homeBrandPhase == .error && delegate.homeView.banner.isError && !delegate.homeView.banner.isHidden, "inventory erased error chrome")
+      check(delegate.failedProfile?.id == profile.id && delegate.failureDetail == "injected native preparation failure" && delegate.status.stringValue.contains(profile.name), "inventory erased failure target/detail")
+      var effects: [URL] = []
+      delegate.openExternalURL = { effects.append($0); return true }
+      delegate.openFailedLogs()
+      check(effects == [environment.logRoot.appendingPathComponent("test.err.log")], "failure logs lost A")
+      progress = nil
+      delegate.openPreview()
+      waitUntil("manual retry starts new preparation") { progress != nil && delegate.snapshot?.isBusy == true }
+      check(delegate.failedProfile == nil && delegate.homeView.cards[profile.id]?.state == .preparing && !delegate.homeView.banner.isError, "manual retry retained obsolete failure")
+      check(NSApp.activationPolicy() == .prohibited && NSApp.windows.allSatisfy { !$0.isVisible }, "preparation fixture remains headless")
+    case "library-failure-external-stop", "library-failure-external-start":
+      let initiallyRunning = CommandLine.arguments[1] == "library-failure-external-stop"
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      if initiallyRunning {
+        delegate.start()
+        waitUntil("readiness probe after start") { !probes.isEmpty }
+        let inventory = services.holdNextPID(profile.label)
+        probes.last?(.failed("injected readiness failure"))
+        waitUntil("failure and automatic inventory") {
+          delegate.failedProfile?.id == profile.id && inventory.entered.count == 1
+        }
+        check(delegate.snapshot?.phase == .failed && delegate.snapshot?.pid != nil, "readiness failure lost observed PID")
+        check(delegate.snapshot?.isPassiveObservation == false, "explicit start readiness failure was tagged passive")
+        services.setRunningExternally(profile, running: false)
+        inventory.release.signal()
+      } else {
+        delegate.session.dispose()
+        delegate.session = ReadingSessionController(launchAgents: services,
+          onChange: { delegate.render($0) }, openBrowser: { _ in true },
+          probe: { _, completion in probes.append(completion); return {} },
+          validate: { _ in throw FlowError(message: "injected no-PID failure") })
+        delegate.session.select(profile)
+        waitUntil("replacement session stopped") { delegate.snapshot?.phase == .stopped }
+        let inventory = services.holdNextPID(profile.label)
+        delegate.openPreview()
+        waitUntil("failure and automatic inventory") {
+          delegate.failedProfile?.id == profile.id && inventory.entered.count == 1
+        }
+        check(delegate.snapshot?.phase == .failed && delegate.snapshot?.pid == nil, "expected no-PID failure")
+        services.setRunningExternally(profile, running: true)
+        inventory.release.signal()
+      }
+      waitUntil("automatic inventory settles") { !delegate.refreshingStatus }
+      delegate.refreshHomeStatus()
+      waitUntil("external service observation") {
+        !delegate.refreshingStatus && delegate.snapshot?.pid == (initiallyRunning ? nil : 712)
+      }
+      let expectedAction: Selector = initiallyRunning ? #selector(FlowApp.start) : #selector(FlowApp.stop)
+      let expectedLabel = initiallyRunning ? "미리보기 시작" : "미리보기 중지"
+      check(delegate.brandMark.showsRunningIndicator == !initiallyRunning &&
+        delegate.serviceToggleButton.showsRunningIndicator == !initiallyRunning &&
+        delegate.serviceToggleButton.action == expectedAction && delegate.serviceToggleButton.toolTip == expectedLabel,
+        "service controls did not reflect external change")
+      check(delegate.homeView.cards[profile.id]?.state == .failed &&
+        delegate.controls[#selector(FlowApp.openPreview)]?.title == "다시 읽기" && delegate.homeBrandPhase == .error,
+        "passive observation erased failure presentation")
+      check(delegate.failedProfile?.id == profile.id && delegate.failureDetail != nil &&
+        delegate.homeView.banner.isError && delegate.status.stringValue.contains(profile.name), "failure target lost")
+      var effects: [URL] = []
+      delegate.openExternalURL = { effects.append($0); return true }
+      delegate.openFailedLogs()
+      check(effects == [environment.logRoot.appendingPathComponent("test.err.log")], "failure logs lost profile")
+      delegate.openPreview()
+      check(delegate.failedProfile == nil && delegate.controls[#selector(FlowApp.openPreview)]?.title == "읽기", "retry did not clear failure")
+      check(NSApp.activationPolicy() == .prohibited && NSApp.windows.allSatisfy { !$0.isVisible }, "fixture remains headless")
+    case "library-selection-failure-session-isolation":
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      delegate.start()
+      waitUntil("A running probe") { !probes.isEmpty }
+      probes.last?(.ready)
+      waitUntil("A ready and inventory settled") { delegate.snapshot?.phase == .ready && !delegate.refreshingStatus }
+      let pid = delegate.snapshot!.pid
+      check(pid != nil && delegate.serviceToggleButton.isEnabled, "A service not running")
+      storage.failSave = true
+      let inventoryOrSession = services.holdNextPID(profile.label)
+      let sessionOrInventory = services.holdNextPID(profile.label)
+      delegate.performCardAction(.native, profile: other)
+      waitUntil("B failure with delayed A observations") {
+        !delegate.mutating && delegate.failedProfile?.id == other.id &&
+          inventoryOrSession.entered.count == 1 && sessionOrInventory.entered.count == 1
+      }
+      func verifyIsolation() throws {
+        let session = delegate.session.snapshot
+        check(delegate.snapshot?.profileID == profile.id && delegate.snapshot?.pid == pid &&
+          delegate.snapshot?.phase == session.phase && delegate.snapshot?.isBusy == session.isBusy &&
+          delegate.snapshot?.detail == session.detail, "B failure replaced controller-owned A snapshot")
+        let persisted = try store.load()
+        check(delegate.active?.id == profile.id && persisted.selectedID == profile.id, "B failure changed persisted A selection")
+        check(delegate.brandMark.showsRunningIndicator && delegate.serviceToggleButton.showsRunningIndicator &&
+          delegate.serviceToggleButton.action == #selector(FlowApp.stop) && delegate.serviceToggleButton.isEnabled, "B failure erased A service controls")
+        check(delegate.homeView.cards[other.id]?.state == .failed && delegate.homeView.cards[profile.id]?.state != .failed, "B failure contaminated A card")
+        check(delegate.failedProfile?.id == other.id && delegate.failureDetail?.contains("injected selection save failure") == true &&
+          delegate.homeView.banner.isError && delegate.status.stringValue.contains(other.name), "A observation erased B failure display")
+      }
+      try verifyIsolation()
+      let probeCount = probes.count
+      inventoryOrSession.release.signal(); sessionOrInventory.release.signal()
+      waitUntil("delayed A PID completion") { probes.count > probeCount }
+      probes.last?(.ready)
+      waitUntil("delayed A ready and inventory settled") { delegate.snapshot?.phase == .ready && !delegate.refreshingStatus }
+      try verifyIsolation()
+      check(delegate.homeView.cards[profile.id]?.state == .running &&
+        delegate.controls[#selector(FlowApp.openPreview)]?.title == "읽기", "B failure changed A card or read button")
+      var effects: [URL] = []
+      delegate.openExternalURL = { effects.append($0); return true }
+      delegate.openFailedLogs()
+      check(effects == [environment.logRoot.appendingPathComponent("other.err.log")] && services.actions == ["start"], "B failure logs/continuation changed service A")
+      delegate.stop()
+      check(delegate.failedProfile == nil && delegate.homeView.cards[other.id]?.state == .stopped, "new operation retained B failure")
+      check(NSApp.activationPolicy() == .prohibited && NSApp.windows.allSatisfy { !$0.isVisible }, "selection fixture remains headless")
+    case "library-invalid-port-replaces-foreign-failure", "library-add-discovery-replaces-foreign-failure":
+      let invalidPort = CommandLine.arguments[1] == "library-invalid-port-replaces-foreign-failure"
+      let emptyDirectory = root.appendingPathComponent("empty-project")
+      try FileManager.default.createDirectory(at: emptyDirectory, withIntermediateDirectories: true)
+      var effects: [URL] = []
+      delegate.openExternalURL = { effects.append($0); return true }
+      for running in [false, true] {
+        services.setRunningExternally(other, running: running)
+        delegate.refreshHomeStatus()
+        waitUntil("A non-busy and B inventory settled") {
+          !delegate.refreshingStatus && delegate.snapshot?.phase == .stopped &&
+            delegate.homeView.cards[other.id]?.state == (running ? .running : .stopped)
+        }
+        storage.failSave = true
+        delegate.performCardAction(.native, profile: other)
+        waitUntil("foreign B failure preserved with non-busy A") {
+          !delegate.mutating && !delegate.refreshingStatus && delegate.failedProfile?.id == other.id &&
+            delegate.snapshot?.phase == .stopped && delegate.snapshot?.isBusy == false
+        }
+        let oldDetail = delegate.failureDetail
+        let logs = delegate.homeView.banner.subviews.first { $0.identifier?.rawValue == "home.errorLogs" } as! NSButton
+        logs.performClick(nil)
+        check(effects.last == environment.logRoot.appendingPathComponent("other.err.log"), "initial B log target lost")
+        storage.failSave = false
+        if invalidPort {
+          delegate.showProjectSettings()
+          delegate.fields["port"]!.stringValue = "not-a-number"
+          delegate.openPreview()
+        } else {
+          delegate.registerProjectSelection(at: emptyDirectory, chooseEntry: { _, _ in
+            fatalError("empty directory must fail discovery before entry selection")
+          })
+        }
+        // Both failures occur synchronously before mutate() or a busy snapshot.
+        check(!delegate.mutating && delegate.snapshot?.phase == .failed &&
+          delegate.snapshot?.isPassiveObservation == false, "explicit pre-mutation failure was tagged passive")
+        check(delegate.failedProfile?.id == profile.id && delegate.failureDetail == delegate.snapshot?.detail &&
+          delegate.failureDetail != oldDetail && delegate.failureDetail?.contains(invalidPort ? "포트를 숫자로" : ".typ") == true,
+          "new pre-mutation error did not replace B detail/attribution")
+        check(delegate.status.stringValue == "「Reading fixture」 작업을 완료하지 못했습니다. 로그를 확인해 주세요." &&
+          delegate.homeView.banner.isError && delegate.homeView.cards[profile.id]?.state == .failed &&
+          delegate.controls[#selector(FlowApp.openPreview)]?.title == "다시 읽기", "new A failure banner/card/retry missing")
+        check(delegate.homeView.cards[other.id]?.state == (running ? .running : .stopped),
+          "B failed card was not reconciled to its observed service state")
+        check(!logs.isHidden, "new failure log action hidden")
+        logs.performClick(nil)
+        check(effects.last == environment.logRoot.appendingPathComponent("test.err.log"), "new error retained B log target")
+        let persisted = try store.load()
+        check(persisted.selectedID == profile.id && persisted.profiles == [profile, other] &&
+          delegate.active == profile && services.actions.isEmpty && opens.isEmpty,
+          "pre-mutation failure changed profiles, service or browser")
+        if invalidPort { delegate.closeSettings() }
+        delegate.session.refresh()
+        waitUntil("post-failure passive A observation") { delegate.snapshot?.phase == .stopped }
+        check(delegate.snapshot?.isPassiveObservation == false, "nonfailure snapshot retained passive failure tag")
+        check(delegate.failedProfile?.id == profile.id && delegate.homeView.cards[other.id]?.state == (running ? .running : .stopped),
+          "passive observation changed replacement failure")
+      }
+      check(NSApp.activationPolicy() == .prohibited && NSApp.windows.allSatisfy { !$0.isVisible }, "pre-mutation fixture remains headless")
+    case "library-passive-probe-failure-isolation":
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      delegate.start()
+      waitUntil("A running probe") { !probes.isEmpty }
+      probes.last?(.ready)
+      waitUntil("A ready") { delegate.snapshot?.phase == .ready && !delegate.refreshingStatus }
+      storage.failSave = true
+      let beforeSelectionProbeCount = probes.count
+      delegate.performCardAction(.native, profile: other)
+      waitUntil("B selection-save failure and passive A probe") {
+        !delegate.mutating && delegate.failedProfile?.id == other.id && probes.count > beforeSelectionProbeCount
+      }
+      let detail = delegate.failureDetail
+      var effects: [URL] = []
+      delegate.openExternalURL = { effects.append($0); return true }
+      func verifyPassiveIsolation(running: Bool) throws {
+        check(delegate.failedProfile?.id == other.id && delegate.failureDetail == detail,
+          "passive A probe overwrote B failure attribution or detail")
+        check(delegate.status.stringValue == "「Other project」 작업을 완료하지 못했습니다. 로그를 확인해 주세요." &&
+          delegate.homeView.banner.isError && delegate.homeView.cards[other.id]?.state == .failed,
+          "passive A probe erased B banner/card")
+        check(delegate.homeView.cards[profile.id]?.state == (running ? .running : .stopped) &&
+          delegate.serviceToggleButton.showsRunningIndicator == running,
+          "passive A probe contaminated observed service state")
+        let persisted = try store.load()
+        check(delegate.active?.id == profile.id && persisted.selectedID == profile.id,
+          "failed selection changed active A")
+        let logs = delegate.homeView.banner.subviews.first { $0.identifier?.rawValue == "home.errorLogs" } as! NSButton
+        check(!logs.isHidden, "B banner logs hidden")
+        logs.performClick(nil)
+        check(effects.last == environment.logRoot.appendingPathComponent("other.err.log"), "passive probe retargeted B logs")
+      }
+      check(delegate.snapshot?.isBusy == false, "readiness probe must be passive")
+      probes.last?(.failed("passive A readiness failure"))
+      waitUntil("passive A probe failed") { delegate.snapshot?.phase == .failed }
+      check(delegate.snapshot?.isPassiveObservation == true, "passive session probe lacked origin tag")
+      try verifyPassiveIsolation(running: true)
+      let probeCount = probes.count
+      delegate.refreshHomeStatus()
+      waitUntil("Home refresh probes A") { !delegate.refreshingStatus && probes.count > probeCount }
+      probes.last?(.failed("another passive A readiness failure"))
+      waitUntil("Home refresh probe failed") { delegate.snapshot?.detail == "another passive A readiness failure" }
+      check(delegate.snapshot?.isPassiveObservation == true, "passive Home probe lacked origin tag")
+      try verifyPassiveIsolation(running: true)
+      services.setRunningExternally(profile, running: false)
+      delegate.session.refresh()
+      waitUntil("passive A stop observation") { delegate.snapshot?.phase == .stopped }
+      try verifyPassiveIsolation(running: false)
+
+      delegate.session.reportFailure(FlowError(message: "explicit A report without a busy transition"))
+      check(delegate.snapshot?.isPassiveObservation == false && delegate.failedProfile?.id == profile.id &&
+        delegate.failureDetail == "explicit A report without a busy transition" &&
+        delegate.homeView.cards[other.id]?.state == .stopped, "explicit reportFailure was treated as a passive probe")
+
+      // Explicit selection-save failures also replace attribution and reconcile
+      // prior cards, even though successful Settings selection preserves H4.
+      delegate.showProjectSettings()
+      delegate.picker.selectItem(at: 0); delegate.selectProfile()
+      waitUntil("explicit A selection-save failure") { !delegate.mutating && delegate.failedProfile?.id == profile.id }
+      check(delegate.homeView.cards[other.id]?.state == .stopped && delegate.homeView.cards[profile.id]?.state == .failed,
+        "replacing stopped B failure left two failed cards")
+      services.setRunningExternally(profile, running: true)
+      let replacementProbeCount = probes.count
+      delegate.session.refresh()
+      waitUntil("observe running A with retained failure") { probes.count > replacementProbeCount }
+      probes.last?(.ready)
+      waitUntil("running A observation ready") { delegate.snapshot?.phase == .ready }
+      delegate.performCardAction(.native, profile: other)
+      waitUntil("explicit B selection-save failure replaces A") { !delegate.mutating && delegate.failedProfile?.id == other.id }
+      check(delegate.homeView.cards[profile.id]?.state == .running && delegate.homeView.cards[other.id]?.state == .failed,
+        "replacing running A failure left two failed cards")
+      delegate.closeSettings()
+      check(services.actions == ["start"] && NSApp.activationPolicy() == .prohibited &&
+        NSApp.windows.allSatisfy { !$0.isVisible }, "fixture escaped injected headless operations")
+    case "library-settings-switch-discards-edits":
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      delegate.showProjectSettings()
+      let pendingRoot = root.appendingPathComponent("pending-project")
+      try FileManager.default.createDirectory(at: pendingRoot, withIntermediateDirectories: true)
+      try Data("Pending".utf8).write(to: pendingRoot.appendingPathComponent("pending.typ"))
+      let pendingFields = ["name": "Unsaved project", "root": pendingRoot.path, "entry": "pending.typ",
+        "fonts": pendingRoot.path, "packages": pendingRoot.path, "port": "23700", "publicURL": "https://localhost:23700"]
+      func verifyFields(_ expected: Profile) throws {
+        let persistedFields = ["name": expected.name, "root": expected.root, "entry": expected.entry,
+          "fonts": expected.fonts.joined(separator: "; "), "packages": expected.packages,
+          "port": String(expected.port), "publicURL": expected.publicURL]
+        check(persistedFields.allSatisfy { delegate.fields[$0.key]?.stringValue == $0.value }, "picker did not reload all seven persisted fields")
+        let edited = try delegate.editedProfile()
+        check(edited == expected, "editedProfile is not bound to newly selected profile")
+        let persisted = try store.load()
+        check(persisted.profiles == [profile, other] && delegate.settings.profiles == persisted.profiles,
+          "switch persisted pending edits into a profile")
+      }
+      for invalid in [false, true] {
+        let target = invalid ? profile : other
+        for (key, value) in pendingFields { delegate.fields[key]!.stringValue = value }
+        if invalid {
+          delegate.fields["port"]!.stringValue = "invalid-port"
+          do { _ = try delegate.editedProfile(); fatalError("invalid pending fields accepted") }
+          catch { /* Switching must discard these without requiring validation. */ }
+        } else {
+          let edited = try delegate.editedProfile()
+          try edited.validate(checkFiles: true)
+        }
+        delegate.picker.selectItem(at: invalid ? 0 : 1); delegate.selectProfile()
+        check(delegate.fields["name"]!.stringValue != pendingFields["name"], "switch retained pending edits during persistence")
+        waitUntil("Settings picker selected target") { !delegate.mutating && delegate.active?.id == target.id }
+        try verifyFields(target)
+        let persisted = try store.load()
+        check(persisted.selectedID == target.id, "picker target not persisted")
+      }
+      storage.failSave = true
+      for (key, value) in pendingFields { delegate.fields[key]!.stringValue = value }
+      delegate.picker.selectItem(at: 1); delegate.selectProfile()
+      waitUntil("failed selection returns to prior profile") { !delegate.mutating && delegate.failedProfile?.id == other.id }
+      check(delegate.active?.id == profile.id && delegate.picker.indexOfSelectedItem == 0, "failed picker selection did not revert")
+      try verifyFields(profile)
+      delegate.closeSettings()
+      check(services.actions.isEmpty && NSApp.activationPolicy() == .prohibited &&
+        NSApp.windows.allSatisfy { !$0.isVisible }, "Settings fixture escaped headless isolation")
+    case "library-original-reader-appearance":
+      let identity = NativeDocumentIdentity(documentID: "original-theme", serviceID: "fixture", revision: "rev", scope: .fixture)
+      let document = NativeReaderDocument(schemaVersion: 1, identity: identity, generation: 1,
+        requiredCapabilities: ["semantic-tree-v1"], blocks: [], assets: [], diagnostics: [])
+      let reader = NativeReaderWindowController(provider: CrossProjectTestProvider(documentValue: document, fail: false),
+        target: { _ in identity }, show: false, avoidActivation: true, fixtureMode: true)
+      let host = reader.hostWindow
+      host.initialize(); host.installOriginal(reader.originalPageView)
+      delegate.nativeWindow = reader
+      defer { reader.dispose(); delegate.nativeWindow = nil }
+      delegate.showSettings()
+      for setting in [2, 1, 0] {
+        host.displayMode(.originalPages)
+        let prior = reader.textView.textAppearance
+        let pdfGeneration = reader.originalPageView.store.viewGeneration
+        delegate.appearanceMode.selectItem(at: setting); delegate.changeAppearanceMode()
+        let expectedIndex = setting == 2 ? 1 : (setting == 1 ? 0 : 2)
+        let expectedChrome: NSAppearance.Name? = setting == 2 ? .darkAqua : (setting == 1 ? .aqua : nil)
+        check(reader.textView.isHidden && host.selectedThemeIndex == expectedIndex && host.window?.appearance?.name == expectedChrome, "Original PDF ignored Settings appearance")
+        check(reader.textView.textAppearance == prior && reader.originalPageView.store.viewGeneration == pdfGeneration, "Original PDF appearance mutated document rendering")
+        host.updateStatus(state: .reading, failed: false, allowsModeSwitch: false)
+        check(host.selectedThemeIndex == expectedIndex && host.window?.appearance?.name == expectedChrome, "offline PDF status reset app chrome")
+        host.updateStatus(state: .reading, failed: false)
+        host.displayMode(.nativeReflow)
+        let expectedTheme: NativeReaderTextAppearance.Theme = setting == 2 ? .dark : (setting == 1 ? .light :
+          (host.window!.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light))
+        check(!reader.textView.isHidden && host.selectedThemeIndex == expectedIndex && host.window?.appearance?.name == expectedChrome &&
+          reader.textView.textAppearance.theme == expectedTheme, "Reflow lost retained Settings appearance")
+      }
+      delegate.closeSettings()
+      check(NSApp.activationPolicy() == .prohibited && NSApp.windows.allSatisfy { !$0.isVisible }, "appearance fixture remains headless")
+    case "library-selection-save-failure":
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      storage.failSave = true
+      var effects: [URL] = []
+      delegate.openExternalURL = { effects.append($0); return true }
+      delegate.performCardAction(.native, profile: other)
+      waitUntil("B selection save failed") { !delegate.mutating && delegate.failedProfile?.id == other.id }
+      let persisted = try store.load()
+      check(delegate.active?.id == profile.id && persisted.selectedID == profile.id, "failed save changed active selection")
+      check(delegate.status.stringValue == "「Other project」 작업을 완료하지 못했습니다. 로그를 확인해 주세요.", "B save failure banner attributed to A")
+      check(delegate.homeView.cards[other.id]?.state == .failed && delegate.homeView.cards[profile.id]?.state != .failed, "B failure marked A")
+      delegate.openFailedLogs()
+      check(effects == [environment.logRoot.appendingPathComponent("other.err.log")] && services.actions.isEmpty, "B failure logs/continuation wrong")
+    case "library-reader-appearance":
+      let identity = NativeDocumentIdentity(documentID: "theme", serviceID: "fixture", revision: "rev", scope: .fixture)
+      let document = NativeReaderDocument(schemaVersion: 1, identity: identity, generation: 1,
+        requiredCapabilities: ["semantic-tree-v1"], blocks: [], assets: [], diagnostics: [])
+      delegate.nativeWindowControllerFactory = { _ in
+        NativeReaderWindowController(provider: CrossProjectTestProvider(documentValue: document, fail: false),
+          target: { _ in identity }, show: false, avoidActivation: true, fixtureMode: true)
+      }
+      let reader = delegate.makeNativeReaderWindowController(for: profile)!
+      delegate.nativeWindow = reader
+      defer { reader.dispose(); delegate.offlineWindow?.dispose() }
+      delegate.showSettings()
+      delegate.appearanceMode.selectItem(at: 2); delegate.changeAppearanceMode()
+      check(reader.hostWindow.selectedThemeIndex == 1 && reader.hostWindow.window?.appearance?.name == .darkAqua, "Settings dark bypassed Reader theme owner")
+      reader.hostWindow.prepareForOpen()
+      check(reader.hostWindow.selectedThemeIndex == 1 && reader.hostWindow.window?.appearance?.name == .darkAqua, "Reader state update reverted dark to aqua")
+      let initialized = delegate.makeNativeReaderWindowController(for: other)!
+      defer { initialized.dispose() }
+      check(initialized.hostWindow.selectedThemeIndex == 1 && initialized.hostWindow.window?.appearance?.name == .darkAqua, "new Reader ignored app theme")
+      reader.hostWindow.selectLightTheme()
+      delegate.performCardAction(.offline, profile: other)
+      check(reader.hostWindow.selectedThemeIndex == 0 && reader.hostWindow.window?.appearance?.name == .aqua, "opening offline reset explicit Reader Aa choice")
+      check(delegate.offlineWindow?.hostWindow.selectedThemeIndex == 1, "new offline Reader ignored app theme")
+      reader.hostWindow.prepareForOpen()
+      check(reader.hostWindow.selectedThemeIndex == 0, "state update reset Reader Aa choice")
+      delegate.changeAppearanceMode()
+      check(reader.hostWindow.selectedThemeIndex == 1, "new Settings choice did not override Reader Aa")
+      delegate.appearanceMode.selectItem(at: 0); delegate.changeAppearanceMode()
+      check(reader.hostWindow.selectedThemeIndex == 2 && reader.hostWindow.window?.appearance == nil, "system setting bypassed automatic Reader theme")
+      delegate.appearanceMode.selectItem(at: 1); delegate.changeAppearanceMode()
+      check(reader.hostWindow.selectedThemeIndex == 0 && reader.hostWindow.window?.appearance?.name == .aqua, "light setting bypassed Reader theme")
+      delegate.closeSettings()
+    case "library-failure-selection-logs":
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      var effects: [URL] = []
+      delegate.openExternalURL = { effects.append($0); return true }
+      delegate.session.reportFailure(FlowError(message: "A failed"))
+      check(delegate.failedProfile?.id == profile.id, "A failure missing")
+      delegate.showProjectSettings()
+      delegate.picker.selectItem(at: 1); delegate.selectProfile()
+      waitUntil("H4 selection switched to B") { !delegate.mutating && delegate.active?.id == other.id && delegate.snapshot?.phase == .stopped }
+      check(delegate.status.stringValue == "「Reading fixture」 작업을 완료하지 못했습니다. 로그를 확인해 주세요.", "selection lost A failure banner")
+      let logs = delegate.homeView.banner.subviews.first { $0.identifier?.rawValue == "home.errorLogs" } as! NSButton
+      check(!logs.isHidden && delegate.homeView.cards[profile.id]?.state == .failed, "H4 A failure UI lost")
+      logs.performClick(nil)
+      check(effects == [environment.logRoot.appendingPathComponent("test.err.log")] && delegate.active?.id == other.id, "H4 banner logs did not open A")
+      delegate.closeSettings()
+    case "library-visual-refinements":
+      let home = delegate.homeView!
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      delegate.window.contentView!.layoutSubtreeIfNeeded()
+      let settings = allDescendants(of: home.header).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "home.settings" }!
+      check(settings.frame.size == NSSize(width: 36, height: 36) && settings.title.isEmpty && settings.imagePosition == .imageOnly, "settings icon geometry")
+      check(settings.accessibilityLabel() == "설정" && settings.toolTip == "설정" && settings.image?.size == NSSize(width: 20, height: 20), "settings icon accessibility")
+      check(abs(home.documentCount.frame.minX - home.heading.frame.maxX - 8) < 0.1, "heading count gap")
+      let card = home.cards[profile.id]!
+      let shortHeight = card.preferredHeight(width: 300)
+      var longProfile = profile; longProfile.name = String(repeating: "긴 문서 이름 ", count: 12)
+      card.update(profile: longProfile, state: .stopped, active: false, disambiguate: false, enabled: true)
+      check(shortHeight < 94 && card.preferredHeight(width: 300) > shortHeight, "card measured height")
+      card.update(profile: profile, state: .stopped, active: false, disambiguate: true, enabled: true)
+      check(card.preferredHeight(width: 300) > shortHeight, "duplicate subtitle height")
+      var duplicate = profile; duplicate.id = "duplicate"; duplicate.root = root.appendingPathComponent("duplicate").path
+      var fourth = other; fourth.id = "fourth"; fourth.name = "Fourth project"
+      home.reconcile([profile, duplicate, other, fourth], activeID: profile.id, states: [:], busy: false)
+      home.layoutSubtreeIfNeeded()
+      let viewport = home.scrollView.contentView.bounds
+      check(home.visibleIDs.count == 4 && home.refreshButton.frame.maxY <= viewport.maxY &&
+        home.refreshButton.frame.minX == home.documentList.frame.minX, "four cards and refresh fit initial viewport")
+      home.reconcile([profile, other], activeID: profile.id, states: [:], busy: false)
+      home.frame.size.width = 520; home.layout()
+      check(abs(home.searchField.frame.width - home.documentList.frame.width) < 0.1, "compact search width")
+      check(home.refreshButton.frame.minX == home.documentList.frame.minX && home.refreshButton.designRole == .accentGhost, "refresh alignment")
+      home.searchField.stringValue = "no matching document"
+      home.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+      home.layout(); home.banner.layoutSubtreeIfNeeded()
+      let banner = home.banner
+      check(!banner.isHidden && banner.frame.height == banner.preferredHeight(width: banner.frame.width), "banner measured height")
+      let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(banner.bounds.width), pixelsHigh: Int(banner.bounds.height),
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+      NSGraphicsContext.saveGraphicsState()
+      NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+      banner.draw(banner.bounds)
+      NSGraphicsContext.restoreGraphicsState()
+      let fill = bitmap.colorAt(x: Int(banner.bounds.width / 2), y: 5)!.usingColorSpace(.deviceRGB)!
+      let expectedFill = NativeAppDesign.palette(.current(appearance: banner.effectiveAppearance)).panel.usingColorSpace(.deviceRGB)!
+      check(abs(fill.redComponent - expectedFill.redComponent) < 0.02 && abs(fill.greenComponent - expectedFill.greenComponent) < 0.02, "banner surface fill")
+      check(bitmap.colorAt(x: 0, y: 0)!.alphaComponent < 0.1, "banner rounded corners")
+      let shortBannerHeight = banner.preferredHeight(width: banner.frame.width)
+      delegate.status.stringValue = String(repeating: "긴 상태 메시지 ", count: 30)
+      check(banner.preferredHeight(width: banner.frame.width) > shortBannerHeight, "banner expands for text")
+      let light = NativeAppDesign.Preferences(theme: .light), dark = NativeAppDesign.Preferences(theme: .dark)
+      home.preferencesOverride = light
+      let lightImage = settings.image!.tiffRepresentation!
+      home.preferencesOverride = dark
+      check(settings.image!.tiffRepresentation! != lightImage, "orbital image retints")
+      home.preferencesOverride = NativeAppDesign.Preferences(theme: .dark, increasedContrast: true)
+      check(settings.image!.tiffRepresentation! != NativeBrandMark.orbitalDialImage(preferences: dark).tiffRepresentation!, "orbital high contrast retints")
+      check(!delegate.window.isVisible, "offscreen visual review")
+    case "library-search":
+      let home = delegate.homeView!
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      verifyMinimalHome(delegate, profile: profile)
+      var announcements: [String] = []
+      home.announce = { _, text in announcements.append(text) }
+      let card = home.cards[profile.id]!
+      home.searchField.stringValue = "OTHER"
+      home.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+      check(home.visibleIDs == [other.id] && home.documentCount.stringValue == "1 / 2", "live case-insensitive search")
+      check(home.cards[profile.id] === card && card.isHidden, "search must retain cards")
+      home.searchField.stringValue = "일치하지 않는 검색어"
+      home.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+      check(delegate.status.stringValue == "검색 결과가 없습니다." && home.documentCount.stringValue == "0 / 2", "search empty state")
+      let emptyAdd = home.banner.subviews.first { $0.identifier?.rawValue == "home.emptyAdd" }!
+      let clear = home.banner.subviews.first { $0.identifier?.rawValue == "home.clearSearch" } as! NSButton
+      check(emptyAdd.isHidden && !clear.isHidden, "search empty actions")
+      clear.performClick(nil)
+      check(home.query.isEmpty && home.visibleIDs.count == 2 && home.banner.isHidden, "clear search restores library")
+      check(announcements.count == 3 && announcements[0].contains("1 / 2"), "search announcement payload")
+      let editor = NSTextView()
+      home.searchField.stringValue = "Other"
+      check(home.control(home.searchField, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))), "Escape handles search")
+      check(home.query.isEmpty && delegate.window.firstResponder === card.openButton, "Escape clears and focuses list")
+      delegate.buildMenu()
+      let find = NSApp.mainMenu?.items[1].submenu?.items.first { $0.title == "Find" }?.submenu?.items.first
+      check(find?.keyEquivalent == "f" && find?.keyEquivalentModifierMask == .command, "Command-F menu binding")
+      check(find?.action == #selector(FlowApp.focusHomeSearch) && find?.target === delegate, "Command-F target")
+      check(NSApp.sendAction(#selector(FlowApp.focusHomeSearch), to: find?.target, from: find), "Command-F dispatch")
+      check(delegate.window.firstResponder === home.searchField || (home.searchField.currentEditor() != nil && delegate.window.firstResponder === home.searchField.currentEditor()), "Command-F search focus")
+      check(home.control(home.searchField, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))), "empty Escape")
+      check(delegate.window.firstResponder === card.openButton, "empty Escape focuses list")
+      delegate.settings = Settings(); delegate.populate()
+      check(home.documentCount.stringValue == "0" && delegate.status.stringValue.contains("아직 등록된 문서"), "library empty differs from search empty")
+      check(!emptyAdd.isHidden && clear.isHidden && (emptyAdd as! NativeDesignButton).designRole == .primary, "library empty primary CTA")
+      check(!delegate.window.isVisible, "offscreen search")
+    case "library-cards":
+      let home = delegate.homeView!
+      waitUntil("inventory ready") { !delegate.refreshingStatus }
+      var copied: [String] = [], effects: [URL] = [], announcements: [String] = []
+      delegate.copyText = { copied.append($0); return true }
+      delegate.openExternalURL = { effects.append($0); return true }
+      home.announce = { _, text in announcements.append(text) }
+      let first = home.cards[profile.id]!, second = home.cards[other.id]!
+      delegate.window.makeFirstResponder(first.openButton)
+      let menu = second.cardMenu()
+      check(menu.items.map(\.title) == ["네이티브 리더에서 열기", "웹 뷰어에서 열기", "오프라인 문서 열기", "", "미리보기 시작", "미리보기 재시작", "미리보기 주소 복사", "에디터 연결…", "", "프로젝트 설정…", "로그 보기"], "card menu contract")
+      check(!menu.items[1].isEnabled && !menu.items[5].isEnabled && menu.items[6].isEnabled, "stopped card permissions")
+      delegate.invokeCardMenu(menu.items[6])
+      check(copied == [other.url] && delegate.active?.id == profile.id, "copy targets non-active card without selection")
+      check(delegate.status.stringValue == "미리보기 주소를 복사했습니다" && announcements.last == delegate.status.stringValue, "copy toast and announcement")
+      waitUntil("two-second toast expires") { delegate.status.stringValue.isEmpty }
+      delegate.invokeCardMenu(menu.items[10])
+      check(effects.last == environment.logRoot.appendingPathComponent("other.err.log"), "non-active exact log")
+      second.menuWillOpen(menu); check(second.overflowButton.menuVisible, "overflow highlighted")
+      second.menuDidClose(menu)
+      check(!second.overflowButton.menuVisible && delegate.window.firstResponder === second.overflowButton, "menu close restores overflow focus")
+      check(second.menu(for: NSEvent())?.items.map(\.title) == menu.items.map(\.title), "context menu parity")
+      func key(_ code: UInt16) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: delegate.window.windowNumber,
+          context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
+      }
+      delegate.window.makeFirstResponder(first.openButton)
+      first.openButton.keyDown(with: key(125))
+      check(delegate.window.firstResponder === second.openButton && services.actions.isEmpty, "down moves focus only")
+      second.openButton.keyDown(with: key(124))
+      check(delegate.window.firstResponder === second.overflowButton, "right moves to overflow")
+      second.overflowButton.keyDown(with: key(123))
+      check(delegate.window.firstResponder === second.openButton, "left moves to primary")
+      // A captured card command must win over a different focused card.
+      delegate.window.makeFirstResponder(first.openButton)
+      storage.blocked = true
+      delegate.invokeCardMenu(menu.items[0])
+      waitUntil("card selection queued") { delegate.mutating }
+      first.openButton.performClick(nil)
+      storage.release.signal()
+      waitUntil("card opens selected project") { delegate.active?.id == other.id && !probes.isEmpty }
+      probes.last?(.ready)
+      waitUntil("non-active document delivered") { !opens.isEmpty }
+      check(opens.last == URL(string: other.url) && delegate.active?.id == other.id, "card primary must not use unrelated focus")
+      storage.blocked = false
+      delegate.performCardAction(.settings, profile: profile)
+      waitUntil("card settings opens exact project") { delegate.isSettingsPresented && delegate.active?.id == profile.id }
+      delegate.closeSettings()
+      check(!delegate.window.isVisible, "offscreen card operations")
+    case "library-refresh":
+      let home = delegate.homeView!
+      waitUntil("inventory ready") { !delegate.refreshingStatus }
+      var many = [profile, other]
+      for index in 0..<18 { var next = other; next.id = "doc-\(index)"; next.name = "문서 \(index)"; next.label = "test.\(index)"; many.append(next) }
+      delegate.settings.profiles = many; delegate.populate()
+      waitUntil("large inventory ready") { !delegate.refreshingStatus }
+      delegate.window.contentView!.layoutSubtreeIfNeeded()
+      let card = home.cards[other.id]!
+      delegate.window.makeFirstResponder(card.overflowButton)
+      home.scrollView.contentView.scroll(to: NSPoint(x: 0, y: 150))
+      let offset = home.scrollView.contentView.bounds.origin
+      delegate.refreshHomeStatus()
+      check(!home.refreshButton.isEnabled && home.refreshButton.attributedTitle.string == "상태 확인 중…", "refresh pending feedback")
+      waitUntil("refresh complete") { !delegate.refreshingStatus }
+      check(home.cards[other.id] === card && delegate.window.firstResponder === card.overflowButton, "refresh preserves keyed focus")
+      check(home.scrollView.contentView.bounds.origin == offset && delegate.lastStatusCheck != nil, "refresh preserves scroll")
+      for width: CGFloat in [520, 1200] {
+        delegate.window.setFrame(NSRect(x: 0, y: 0, width: width, height: 440), display: false)
+        home.needsLayout = true; home.layoutSubtreeIfNeeded()
+        let list = home.documentList.frame
+        check(list.width <= 880 && abs(list.midX - home.scrollView.contentSize.width / 2) < 0.5, "centered capped library column")
+        check(home.header.frame.height == 56 && home.scrollView.frame.maxX == home.bounds.maxX, "compact safe layout")
+      }
+      check(!delegate.window.isVisible, "offscreen refresh")
+    case "library-settings":
+      let before = try Data(contentsOf: environment.support.appendingPathComponent("profiles.json"))
+      delegate.settings = Settings(); delegate.populate()
+      delegate.window.setFrame(NSRect(x: 0, y: 0, width: 520, height: 440), display: false)
+      delegate.showSettings()
+      check(delegate.isSettingsPresented && delegate.enabled(#selector(FlowApp.showSettings)), "nil-active settings")
+      let sheet = delegate.settingsWindow!, root = delegate.settingsWindow!.contentView!
+      root.layoutSubtreeIfNeeded()
+      let views = allDescendants(of: root)
+      let scroll = views.first { $0.identifier?.rawValue == "settings.scrollView" } as! NSScrollView
+      check(sheet.frame.width == 440, "compact app sheet width")
+      check(scroll.contentView.bounds.origin == .zero, "app sheet starts at top")
+      let topCard = views.first { $0.identifier?.rawValue == "settings.section.화면 설정" }!
+      check(scroll.contentView.bounds.contains(topCard.convert(topCard.bounds, to: scroll.contentView)), "app top card clipped")
+      check(views.filter { ($0 as? NSButton)?.title == "닫기" }.count == 1, "single close")
+      check(!views.contains { $0.identifier?.rawValue == "settings.save" }, "app has no save")
+      let disclosure = views.first { $0.identifier?.rawValue == "settings.serviceDetails" } as! NSButton
+      check(!disclosure.isBordered && disclosure.alignment == .left && disclosure.imagePosition == .imageLeading && disclosure.imageHugsTitle, "disclosure layout")
+      check(disclosure.accessibilityLabel() == "서비스 상태" && disclosure.font?.pointSize == 13.5, "disclosure label and typography")
+      func luminance(_ color: NSColor) -> CGFloat {
+        let rgb = color.usingColorSpace(.sRGB)!
+        func linear(_ x: CGFloat) -> CGFloat { x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
+      }
+      for setting in [1, 2] {
+        delegate.appearanceMode.selectItem(at: setting); delegate.changeAppearanceMode()
+        let appearance = disclosure.effectiveAppearance
+        appearance.performAsCurrentDrawingAppearance {
+          let palette = NativeAppDesign.palette(.current(appearance: appearance))
+          let titleColor = disclosure.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as! NSColor
+          let ink = luminance(palette.ink), panel = luminance(palette.panel)
+          check(abs(luminance(titleColor) - ink) < 0.001 && abs(luminance(disclosure.contentTintColor!) - ink) < 0.001, "disclosure ink and icon tint")
+          check((max(ink, panel) + 0.05) / (min(ink, panel) + 0.05) >= 7, "disclosure contrast")
+        }
+      }
+      check(disclosure.image?.name() == NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?.name(), "collapsed chevron")
+      disclosure.performClick(nil)
+      check(disclosure.image?.name() == NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?.name(), "expanded chevron")
+      let reveal = views.first { $0.identifier?.rawValue == "settings.revealSettings" }!
+      let actions = reveal.superview as! NSStackView
+      check(actions.distribution == .fillEqually && actions.spacing == 8 && actions.arrangedSubviews.count == 2, "balanced service actions")
+      disclosure.performClick(nil)
+      check(disclosure.image?.name() == NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?.name(), "collapsed chevron after toggle")
+      check(delegate.fields.values.allSatisfy { !$0.isEnabled }, "empty fields disabled")
+      delegate.appearanceMode.selectItem(at: 2); delegate.changeAppearanceMode()
+      check(delegate.appearanceDefaults.string(forKey: "LagrangianAppearanceMode") == "dark", "appearance persisted")
+      check(NSApp.appearance?.name == .darkAqua && sheet.appearance?.name == .darkAqua && delegate.projectSettingsWindow?.appearance?.name == .darkAqua && delegate.window.appearance?.name == .darkAqua, "immediate native appearance")
+      delegate.closeSettings(); delegate.showSettings()
+      check(delegate.appearanceMode.indexOfSelectedItem == 2 && NSApp.appearance?.name == .darkAqua, "close retains immediate app setting")
+      let after = try Data(contentsOf: environment.support.appendingPathComponent("profiles.json"))
+      check(after == before, "appearance must not mutate profiles.json")
+      delegate.closeSettings()
+      let isolated = FlowApp(environment: environment, isolated: true)
+      isolated.buildWindow(); isolated.populate(); isolated.showSettings()
+      check(!isolated.controls[#selector(FlowApp.toggleLogin)]!.isEnabled, "isolated login disabled")
+      isolated.appearanceMode.selectItem(at: 1); isolated.changeAppearanceMode(); isolated.closeSettings()
+      let again = FlowApp(environment: environment, isolated: true)
+      check(again.appearanceDefaults.string(forKey: "LagrangianAppearanceMode") == "light", "isolated appearance survives instance")
+      check(delegate.appearanceDefaults.string(forKey: "LagrangianAppearanceMode") == "dark", "isolated defaults independent")
+      isolated.session.dispose(); isolated.settingsWindow?.close(); isolated.window.close()
+      isolated.appearanceDefaults.removePersistentDomain(forName: "Lagrangian.isolated." + SHA256.hash(data: Data(environment.userHome.path.utf8)).map { String(format: "%02x", $0) }.joined())
+    case "library-failure":
+      let home = delegate.homeView!, frame = delegate.window.frame
+      var effects: [URL] = []
+      delegate.openExternalURL = { effects.append($0); return true }
+      delegate.render(.init(profileID: other.id, phase: .failed, message: "raw English path /tmp/bad", detail: other.url, pid: nil, isBusy: false))
+      check(delegate.status.stringValue == "「Other project」 작업을 완료하지 못했습니다. 로그를 확인해 주세요.", "project-scoped safe error")
+      check(home.banner.isError && home.cards[other.id]?.state == .failed && delegate.failedProfile?.id == other.id, "error card state")
+      (home.banner.subviews.first { $0.identifier?.rawValue == "home.errorLogs" } as! NSButton).performClick(nil)
+      check(effects == [environment.logRoot.appendingPathComponent("other.err.log")] && delegate.active?.id == profile.id, "error logs bind failed non-active project")
+      home.preferencesOverride = .init(theme: .light, reduceMotion: true)
+      delegate.render(.init(profileID: other.id, phase: .requested, message: "", detail: "", pid: nil, isBusy: true))
+      check((home.banner.subviews.first { $0 is NSProgressIndicator }!).isHidden && delegate.status.stringValue == "문서를 준비하는 중…", "reduced motion static busy")
+      check(delegate.window.frame == frame, "banner never resizes Home")
+      for theme in NativeAppDesign.Theme.allCases {
+        for hc in [false, true] {
+          let palette = NativeAppDesign.palette(.init(theme: theme, increasedContrast: hc))
+          func luminance(_ color: NSColor) -> CGFloat {
+            let rgb = color.usingColorSpace(.sRGB)!
+            func linear(_ x: CGFloat) -> CGFloat { x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4) }
+            return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
+          }
+          let a = luminance(palette.accent), b = luminance(palette.panel)
+          check((max(a, b) + 0.05) / (min(a, b) + 0.05) >= 4.5, "running cue contrast")
+        }
+      }
     case "timeline-owner":
       let timeline = NativeStartupTimeline(root: root)
       var owner: NSObject? = NSObject()
@@ -836,7 +1591,7 @@ struct FlowAppTests {
         (.running, true, 712, .reconnecting, "준비 중"),
         (.ready, false, 712, .completed, "미리보기 실행 중"),
         (.failed, false, 712, .error, "오류"),
-        (.sleeping, false, nil, .held, "미리보기 중지됨"),
+        (.sleeping, false, nil, .error, "오류"),
       ]
       var images = Set<Data>()
       for (phase, busy, pid, brand, tooltip) in states {
@@ -848,13 +1603,19 @@ struct FlowAppTests {
         check(delegate.statusItem.button?.image?.isTemplate == true, "dynamic menu bar image lost template")
         images.insert(delegate.statusItem.button!.image!.tiffRepresentation!)
         verifyStatusMenu(delegate)
-        let showBanner = busy || phase == .failed
-        check(delegate.window.frame.size == NSSize(width: 452, height: showBanner ? 272 : 228), "banner-only window expansion")
+        // Passive state changes retain the captured failure and its log action.
+        let showFailure = phase == .failed || delegate.failedProfile != nil
+        let showBanner = busy || showFailure
+        check(delegate.window.frame.size == NSSize(width: 760, height: 656), "banner-only window expansion")
         check(delegate.status.isHiddenOrHasHiddenAncestor != showBanner, "banner visibility")
         check(!delegate.status.stringValue.contains("raw English") && !delegate.status.stringValue.contains(profile.url), "Home leaked diagnostic text")
-        check(delegate.controls[#selector(FlowApp.openLogs)]!.isHidden == (phase != .failed), "inline log action only on error")
+        check(delegate.controls[#selector(FlowApp.openLogs)]!.isHidden == !showFailure, "inline log action only on error")
       }
       check(images.count >= 4, "menu bar status cues must produce different images")
+      // A passive sleep observation retains the error; an explicit new
+      // preparation clears it before returning to the baseline/empty state.
+      delegate.render(.init(profileID: profile.id, phase: .requested, isBusy: true))
+      check(delegate.failedProfile == nil && delegate.homeBrandPhase == .busy, "new operation did not clear retained error")
       delegate.render(original)
       delegate.settings = Settings(); delegate.populate()
       check(delegate.brandMark.phase == .idle && delegate.brandMark.toolTip == "Lagrangian · 프로젝트 없음", "empty project identity")
@@ -864,7 +1625,7 @@ struct FlowAppTests {
       let external = delegate.controls[#selector(FlowApp.openExternalPreview)]!
       let copy = delegate.controls[#selector(FlowApp.copyPreviewAddress)] as! NativeDesignButton
       check(slot.action == #selector(FlowApp.start) && slot.symbolName == "play.fill" && slot.isEnabled, "stopped slot")
-      check(!external.isEnabled && !copy.isEnabled && !delegate.overflowButton.isHidden, "stopped dock availability")
+      check(!external.isEnabled && copy.isEnabled && !delegate.overflowButton.isHidden, "stopped dock availability")
       let stoppedCopy = FlowApp(environment: environment, isolated: true, fixture: root.appendingPathComponent("fixture.json"))
       stoppedCopy.settings = delegate.settings
       check(NSApp.sendAction(#selector(FlowApp.copyURL), to: stoppedCopy, from: nil), "copyURL selector")
@@ -884,14 +1645,14 @@ struct FlowAppTests {
       isolatedCopy.render(delegate.snapshot!)
       let privateCopy = isolatedCopy.controls[#selector(FlowApp.copyPreviewAddress)] as! NativeDesignButton
       privateCopy.performClick(nil)
-      check(privateCopy.symbolName == "checkmark" && privateCopy.toolTip == "미리보기 주소 복사됨", "copy confirmation missing")
+      check(privateCopy.symbolName == "checkmark" && isolatedCopy.status.stringValue == "미리보기 주소를 복사했습니다", "copy confirmation missing")
       check(NSPasteboard(name: FlowApp.isolatedCopyBoard(home: environment.userHome)).string(forType: .string) == profile.url, "copy address effect")
       waitUntil("copy confirmation resets") { privateCopy.symbolName == "link" }
       check(privateCopy.toolTip == "미리보기 주소 복사", "copy tooltip did not reset")
       slot.performClick(nil)
       waitUntil("service returned to stopped") { delegate.snapshot?.phase == .stopped }
       check(slot.action == #selector(FlowApp.start) && slot.symbolName == "play.fill" && !slot.showsRunningIndicator, "stop restores slot")
-      check(!external.isEnabled && !copy.isEnabled && !delegate.overflowButton.isHidden, "stopped dock remains visible")
+      check(!external.isEnabled && copy.isEnabled && !delegate.overflowButton.isHidden, "stopped dock remains visible")
       check(services.actions == ["start", "stop"], "dock actions changed lifecycle")
       fallthrough
     case "editor-consent-menu", "cross-project-consent", "cross-project-managed-consent":
@@ -1061,10 +1822,9 @@ struct FlowAppTests {
       check(!delegate.isSettingsPresented, "settings sheet should start closed")
       check(delegate.enabled(#selector(FlowApp.showSettings)), "showSettings should be enabled with active project")
       let saveButton = delegate.controls[#selector(FlowApp.save)]!
-      let revealButton = delegate.controls[#selector(FlowApp.revealSettings)]!
-      let closeButton = delegate.controls[#selector(FlowApp.closeSettings)]!
+            let closeButton = delegate.controls[#selector(FlowApp.closeProjectSettings)]!
       let browseButton = delegate.controls[#selector(FlowApp.browseRoot)]!
-      guard let sheetRoot = delegate.settingsWindow?.contentView else { fatalError("settings window missing") }
+      guard let sheetRoot = delegate.projectSettingsWindow?.contentView else { fatalError("settings window missing") }
       let sheetViews = allDescendants(of: sheetRoot)
       let nameLabel = sheetViews.first { $0.identifier?.rawValue == "settings.projectName" } as! NSTextField
       let pathLabel = sheetViews.first { $0.identifier?.rawValue == "settings.entryPath" } as! NSTextField
@@ -1072,20 +1832,45 @@ struct FlowAppTests {
       check(pathLabel.lineBreakMode == .byTruncatingHead, "Settings path truncation")
       let homeViews = allDescendants(of: delegate.window.contentView!)
       check(!homeViews.contains(saveButton), "save button must live only in settings sheet")
-      check(sheetViews.contains(saveButton) && sheetViews.contains(revealButton) && sheetViews.contains(closeButton) && sheetViews.contains(browseButton), "settings sheet controls missing")
+      check(sheetViews.contains(saveButton) && sheetViews.contains(closeButton) && sheetViews.contains(browseButton), "settings sheet controls missing")
       check(["name", "root", "entry", "fonts", "packages", "port", "publicURL"].allSatisfy { key in
         delegate.fields[key].map { sheetViews.contains($0) } == true
       }, "all 7 profile fields must live in settings sheet")
 
-      check(NSApp.sendAction(#selector(FlowApp.showSettings), to: delegate, from: nil), "showSettings action failed")
+      check(NSApp.sendAction(#selector(FlowApp.showProjectSettings), to: delegate, from: nil), "showSettings action failed")
       check(delegate.isSettingsPresented, "showSettings did not open settings sheet")
       check(!delegate.window.isVisible && NSApp.activationPolicy() == .prohibited, "showSettings violated offscreen policy")
 
+      sheetRoot.layoutSubtreeIfNeeded()
+      let scroll = sheetViews.first { $0.identifier?.rawValue == "settings.scrollView" } as! NSScrollView
+      check(scroll.contentView.bounds.origin == .zero, "project sheet starts at top")
+      let topCard = sheetViews.first { $0.identifier?.rawValue == "settings.section.기본 정보" }!
+      check(scroll.contentView.bounds.contains(topCard.convert(topCard.bounds, to: scroll.contentView)), "project top card clipped")
+      let projectCard = OffscreenSettingsCard(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
+      sheetRoot.addSubview(projectCard)
+      projectCard.needsDisplay = false
+      NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+      waitUntil("project settings card accessibility change") { projectCard.needsDisplay }
+      projectCard.needsDisplay = false
+      delegate.refreshAppearanceColors()
+      check(projectCard.needsDisplay, "project settings card did not refresh appearance")
+      let folder = delegate.fields["root"]!.convert(delegate.fields["root"]!.bounds, to: sheetRoot)
+      let browseFrame = browseButton.convert(browseButton.bounds, to: sheetRoot)
+      check(abs(folder.midY - browseFrame.midY) < 2 && browseFrame.minX >= folder.maxX, "browse inline")
+      let portFrame = delegate.fields["port"]!.convert(delegate.fields["port"]!.bounds, to: sheetRoot)
+      let urlFrame = delegate.fields["publicURL"]!.convert(delegate.fields["publicURL"]!.bounds, to: sheetRoot)
+      check(abs(portFrame.midY - urlFrame.midY) < 2 && urlFrame.minX >= portFrame.maxX, "port and URL columns")
+      check(!closeButton.isDescendant(of: scroll) && !saveButton.isDescendant(of: scroll), "fixed footer")
+      check(delegate.projectSettingsWindow?.contentMinSize == NSSize(width: 460, height: 440), "project minimum size")
       let homePhaseBeforeSettingsError = delegate.snapshot?.phase
       delegate.fields["port"]!.stringValue = "bad-port"
       saveButton.performClick(nil)
       check(delegate.isSettingsPresented, "invalid save should keep settings sheet open")
       check(!delegate.settingsStatus.isHidden && delegate.settingsStatus.stringValue.contains("포트"), "settings sheet inline error missing")
+      let errorInWindow = delegate.settingsStatus.convert(delegate.settingsStatus.bounds, to: sheetRoot)
+      let errorInClip = delegate.settingsStatus.convert(delegate.settingsStatus.bounds, to: scroll.contentView)
+      check(!errorInWindow.isEmpty && sheetRoot.bounds.contains(errorInWindow), "settings error outside window: \(errorInWindow)")
+      check(scroll.contentView.bounds.contains(errorInClip), "settings error outside visible scroll area: \(errorInClip)")
       check(delegate.snapshot?.phase == homePhaseBeforeSettingsError && delegate.snapshot?.phase != .failed,
             "settings sheet validation error polluted Home snapshot.phase")
 
@@ -1115,7 +1900,7 @@ struct FlowAppTests {
       probes.removeAll()
       opens.removeAll()
 
-      delegate.showSettings()
+      delegate.showProjectSettings()
       delegate.fields["port"]!.stringValue = String(profile.port)
       delegate.fields["name"]!.stringValue = "Sheet updated"
       saveButton.performClick(nil)
@@ -1130,19 +1915,21 @@ struct FlowAppTests {
       delegate.settings.profiles[0].root = longDir.path
       delegate.settings.profiles[0].name = String(repeating: "긴 프로젝트 이름 ", count: 30)
       delegate.populate()
-      delegate.showSettings()
+      delegate.showProjectSettings()
       check(delegate.isSettingsPresented, "reopening settings sheet failed")
       delegate.settingsStatus.stringValue = "1줄 오류 메시지: 경로 확인 필요\n2줄 오류 메시지: 프로젝트 설정을 다시 확인하세요\n3줄 오류 메시지: 포트와 진입 파일을 확인하세요"
       delegate.settingsStatus.isHidden = false
       sheetRoot.layoutSubtreeIfNeeded()
       let nameFrame = nameLabel.convert(nameLabel.bounds, to: sheetRoot)
       let pathFrame = pathLabel.convert(pathLabel.bounds, to: sheetRoot)
-      check(sheetRoot.bounds.contains(nameFrame) && sheetRoot.bounds.contains(pathFrame), "long Settings header clipped")
+      check(nameFrame.width <= sheetRoot.bounds.width && pathFrame.width <= sheetRoot.bounds.width, "long Settings header width clipped")
       check(!nameFrame.intersects(pathFrame), "Settings name and entry path collide")
-      check(delegate.settingsWindow!.frame.width <= 580, "settings sheet width blew up: \(delegate.settingsWindow!.frame.width)")
+      check(delegate.projectSettingsWindow!.frame.width <= 580, "settings sheet width blew up: \(delegate.projectSettingsWindow!.frame.width)")
       check(sheetRoot.bounds.width <= 580, "settings sheet content width blew up: \(sheetRoot.bounds.width)")
+      let settingsScroll = allDescendants(of: sheetRoot).first { $0.identifier?.rawValue == "settings.scrollView" } as! NSScrollView
+      check(settingsScroll.documentView!.frame.width <= settingsScroll.contentView.bounds.width + 0.5, "settings document exceeds scroll content width")
       let statusFrame = delegate.settingsStatus.convert(delegate.settingsStatus.bounds, to: sheetRoot)
-      for button in [revealButton, closeButton, saveButton] {
+      for button in [closeButton, saveButton] {
         let frame = button.convert(button.bounds, to: sheetRoot)
         check(sheetRoot.bounds.contains(frame), "settings button clipped: \(button.identifier?.rawValue ?? button.title)")
         check(!frame.intersects(statusFrame), "settings button overlapped 3-line status")
@@ -1152,9 +1939,19 @@ struct FlowAppTests {
 
       delegate.settings = Settings(selectedID: "", profiles: [])
       delegate.populate()
-      check(!delegate.enabled(#selector(FlowApp.showSettings)), "showSettings must be disabled when active == nil")
+      check(delegate.enabled(#selector(FlowApp.showSettings)), "showSettings must remain enabled when active == nil")
       delegate.showSettings()
-      check(!delegate.isSettingsPresented, "showSettings must not open when active == nil")
+      check(delegate.isSettingsPresented, "showSettings must open when active == nil")
+      let appCard = OffscreenSettingsCard(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
+      delegate.settingsWindow!.contentView!.addSubview(appCard)
+      appCard.needsDisplay = false
+      NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+      waitUntil("app settings card accessibility change") { appCard.needsDisplay }
+      appCard.needsDisplay = false
+      delegate.refreshAppearanceColors()
+      check(appCard.needsDisplay, "app settings card did not refresh appearance")
+      check(delegate.fields.values.allSatisfy { !$0.isEnabled }, "empty project fields disabled")
+      delegate.closeSettings()
     case "render":
       delegate.session.reportFailure(
         FlowError(

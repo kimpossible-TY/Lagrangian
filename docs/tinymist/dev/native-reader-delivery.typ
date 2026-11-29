@@ -796,46 +796,28 @@ The updater launch-window signal owner correction registers the following 3 path
 `scripts/mac/test-auto-update-engine.sh`.
 Hashes are Git-derived.
 
-The tailnet viewer performance owner correction registers the following 33 paths from
+The unified native and web home owner correction registers the following 21 non-delivery paths from
 `160eae957fa1413124e1668e9d73719e17092816` →
-`ef191279b9b97b125bd5b475440601618c56836d`:
-`crates/tinymist/src/tool/preview/http.rs`,
-`tools/flow-reader/flow_reader/compiler/pool.py`,
-`tools/flow-reader/flow_reader/compiler/snapshot.py`,
-`tools/flow-reader/flow_reader/document/sections.py`,
-`tools/flow-reader/flow_reader/server/cli.py`,
-`tools/flow-reader/flow_reader/server/compiler_assets.py`,
-`tools/flow-reader/flow_reader/server/home.py`,
-`tools/flow-reader/flow_reader/server/http.py`,
-`tools/flow-reader/flow_reader/server/preview_proxy.py`,
-`tools/flow-reader/flow_reader/server/routing.py`,
-`tools/flow-reader/flow_reader/server/state.py`,
-`tools/flow-reader/terminal/host.mjs`,
-`tools/flow-reader/terminal/sixel.mjs`,
-`tools/flow-reader/tests/test_perf_integration.py`,
-`tools/flow-reader/tests/test_server_transport_perf.py`,
-`tools/flow-reader/tests/test_terminal_perf.mjs`,
-`tools/flow-reader/tests/test_wasm_delta_client.mjs`,
-`tools/flow-reader/tests/test_wasm_delta_sync.py`,
-`tools/flow-reader/tests/test_web_reader_perf.mjs`,
-`tools/flow-reader/web/compiler/client.js`,
-`tools/flow-reader/web/compiler/runtime.js`,
-`tools/flow-reader/web/compiler/worker.js`,
-`tools/flow-reader/web/features/session/continuous-sections.js`,
-`tools/flow-reader/web/features/session/offline-worker.js`,
-`tools/flow-reader/web/features/session/recovery.js`,
-`tools/flow-reader/web/features/session/transport.js`,
-`tools/flow-reader/web/reader.js`,
-`tools/flow-reader/web/rendering/graphics/annotations.js`,
-`tools/flow-reader/web/rendering/graphics/canvases.js`,
-`tools/flow-reader/web/rendering/math/decorations.js`,
-`tools/typst-preview-frontend/src/features/session/preview-connection.test.ts`,
-`tools/typst-preview-frontend/src/features/session/preview-connection.ts`,
-`tools/typst-preview-frontend/src/ws.ts`.
-The 6 new test files have null base digests. Hashes are Git-derived.
-
-The preview nodelay type owner correction registers the following path from
-`56ad95faaee5d64789c1014a185045d70c05b108` →
-`e741ead08a5879a585f7376e613620fb53a914e8`:
-`crates/tinymist/src/tool/preview/http.rs`.
-Hashes are Git-derived.
+`f67c32185009c70e3f9e36e264672fdd269f066d`:
+`apps/macos/FlowApp.swift`,
+`apps/macos/NativeAppDesign.swift`,
+`apps/macos/NativeBrandMark.swift`,
+`apps/macos/NativeHomeView.swift`,
+`apps/macos/NativeReaderWindowController.swift`,
+`apps/macos/ReadingSessionController.swift`,
+`openspec/changes/unify-native-web-home/design.md`,
+`openspec/changes/unify-native-web-home/proposal.md`,
+`openspec/changes/unify-native-web-home/specs/flow-macos-app/spec.md`,
+`openspec/changes/unify-native-web-home/specs/reader-architecture/spec.md`,
+`openspec/changes/unify-native-web-home/tasks.md`,
+`tests/flow-app/FlowAppTests.swift`,
+`tests/flow-app/ReadingSessionTests.swift`,
+`tests/flow-app/native-reader-app/test_app_integration.py`,
+`tests/flow-app/test_flow_ui.py`,
+`tools/flow-reader/tests/test_home_account.mjs`,
+`tools/flow-reader/tests/test_home_hover_contrast.mjs`,
+`tools/flow-reader/tests/test_homepage.py`,
+`tools/flow-reader/web/home/home.css`,
+`tools/flow-reader/web/home/home.js`,
+`tools/flow-reader/web/home/index.html`.
+Hashes are Git-derived. The 6 new files have null base digests.

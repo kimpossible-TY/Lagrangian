@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import base64
 import hashlib
+from html.parser import HTMLParser
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
@@ -325,6 +326,62 @@ class HomeTests(unittest.TestCase):
         homepage = home_assets()["/"].read_text()
         pattern = r'class="reader-logo-base".*?d="([^"]+)"'
         self.assertEqual(re.search(pattern, actual, re.S)[1], re.search(pattern, homepage, re.S)[1])
+
+    def test_settings_trigger_and_card_structure(self):
+        class Elements(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.stack = []
+                self.elements = []
+
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                self.elements.append((tag, attrs, tuple(self.stack)))
+                if tag not in {"input", "link", "meta", "br"}:
+                    self.stack.append((tag, attrs))
+
+            def handle_startendtag(self, tag, attrs):
+                self.elements.append((tag, dict(attrs), tuple(self.stack)))
+
+            def handle_endtag(self, tag):
+                for i in range(len(self.stack) - 1, -1, -1):
+                    if self.stack[i][0] == tag:
+                        del self.stack[i:]
+                        break
+
+        parsed = Elements()
+        parsed.feed(home_assets()["/"].read_text())
+        by_id = {attrs["id"]: (tag, attrs, parents) for tag, attrs, parents in parsed.elements if "id" in attrs}
+        tag, trigger, _ = by_id["settings-open"]
+        self.assertEqual((tag, trigger["type"], trigger["aria-label"], trigger["title"]), ("button", "button", "설정", "설정"))
+        inside = [(tag, attrs) for tag, attrs, parents in parsed.elements if any(a.get("id") == "settings-open" for _, a in parents)]
+        svg = next(attrs for tag, attrs in inside if tag == "svg")
+        self.assertEqual((svg["class"], svg["viewbox"], svg["width"], svg["height"], svg["aria-hidden"]), ("settings-dial-icon", "0 0 24 24", "20", "20", "true"))
+        shapes = [(tag, attrs) for tag, attrs in inside if tag in {"circle", "ellipse", "path"}]
+        self.assertEqual(shapes, [
+            ("circle", {"cx": "12", "cy": "12", "r": "7.5", "fill": "none", "stroke": "currentColor", "stroke-width": "1.6"}),
+            ("ellipse", {"cx": "12", "cy": "12", "rx": "10.2", "ry": "4.4", "transform": "rotate(-38 12 12)", "fill": "none", "stroke": "currentColor", "stroke-width": "1.5"}),
+            ("circle", {"cx": "20", "cy": "5.7", "r": "1.55", "fill": "currentColor"}),
+            ("circle", {"class": "settings-dial-accent", "cx": "15.4", "cy": "14.9", "r": "2", "fill": "var(--accent)", "stroke": "currentColor", "stroke-width": "1.25"}),
+        ])
+        for element_id in ("reader-theme", "account-title", "service-title"):
+            self.assertTrue(any("panel" in a.get("class", "").split() for _, a in by_id[element_id][2]))
+        self.assertTrue(any(tag == "details" and "service-panel" in attrs.get("class", "").split() for tag, attrs, _ in parsed.elements))
+        direct = [(tag, attrs.get("class")) for tag, attrs, parents in parsed.elements
+                  if parents and parents[-1][1].get("id") == "settings"]
+        self.assertEqual(direct, [("div", "settings-heading"), ("div", "settings-body")])
+        for element_id in ("reader-theme", "account-title", "service-title"):
+            self.assertTrue(any(a.get("class") == "settings-body" for _, a in by_id[element_id][2]))
+        unlock = by_id["unlock"]
+        self.assertIn("hidden", unlock[1])
+        host_details = next((attrs for tag, attrs, parents in parsed.elements
+                             if tag == "details" and attrs.get("class") == "host-unlock"
+                             and any(a.get("id") == "unlock" for _, a in parents)), None)
+        self.assertIsNotNone(host_details)
+        self.assertNotIn("open", host_details)
+        self.assertTrue(any(a.get("class") == "host-unlock-body" for _, a in by_id["host-proof"][2]))
+        for element_id in ("login", "cancel", "logout"):
+            self.assertTrue(any(a.get("class") == "account-actions" for _, a in by_id[element_id][2]))
 
     def test_exact_host_origin_and_proxy_locality(self):
         for host in ("attacker.invalid", "127.0.0.1", "home.example", "home.example:8443@attacker.invalid"):
