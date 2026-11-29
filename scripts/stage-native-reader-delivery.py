@@ -375,23 +375,57 @@ def integrated_sources(root):
     root = Path(root).resolve(strict=True)
     def git(*args):
         return subprocess.check_output(['git', '-C', str(root), *args])
+    verified_revisions, verified_ancestors, trees, blob_digests = set(), set(), {}, {}
     def revision(value):
         require(isinstance(value, str) and re.fullmatch('[0-9a-f]{40}', value), 'full fixed source revision required')
-        require(git('rev-parse', value + '^{commit}').decode().strip() == value, 'source revision is not a commit')
+        if value not in verified_revisions:
+            require(git('rev-parse', value + '^{commit}').decode().strip() == value, 'source revision is not a commit')
+            verified_revisions.add(value)
         return value
     def ancestor(before, after):
-        run(['git', '-C', root, 'merge-base', '--is-ancestor', before, after])
+        if before != after and (before, after) not in verified_ancestors:
+            run(['git', '-C', root, 'merge-base', '--is-ancestor', before, after])
+            verified_ancestors.add((before, after))
     def changed(before, after):
         return set(git('diff', '--no-renames', '--name-only', '-z', before, after).decode().split('\0')) - {''}
     def blob(rev, name, absent=False):
         relative(name)
         require(all(ord(c) >= 32 and ord(c) != 127 for c in name), 'unsafe owner path')
-        entry = git('ls-tree', '-z', rev, '--', name).decode().split('\0')
-        if absent and entry == ['']:
+        if rev not in trees:
+            entries, dirs = {}, set()
+            for entry in git('ls-tree', '-r', '-t', '-z', rev).split(b'\0'):
+                if not entry:
+                    continue
+                info, path = entry.split(b'\t', 1)
+                mode, obj_type, oid = info.decode().split()
+                path = path.decode()
+                entries[path] = (mode, obj_type, oid)
+                if obj_type == 'tree':
+                    dirs.add(path)
+                parts = path.split('/')
+                dirs.update('/'.join(parts[:i]) for i in range(1, len(parts)))
+            trees[rev] = entries, dirs
+        entries, dirs = trees[rev]
+        entry = entries.get(name)
+        if absent and entry is None and name not in dirs:
             return None
-        require(len(entry) == 2 and entry[1] == '' and entry[0].split('\t')[-1] == name
-                and entry[0].split()[0] in ('100644', '100755'), 'owner source must be one regular tracked file: ' + name)
-        return hashlib.sha256(git('show', rev + ':' + name)).hexdigest()
+        diagnostic = 'owner source must be one regular tracked file: ' + name
+        require(entry is not None and entry[0] in ('100644', '100755') and entry[1] == 'blob', diagnostic)
+        oid = entry[2]
+        if oid not in blob_digests:
+            process.stdin.write((oid + '\n').encode())
+            process.stdin.flush()
+            header = process.stdout.readline().split()
+            require(len(header) == 3 and header[0].decode() == oid and header[1] == b'blob', diagnostic)
+            try:
+                size = int(header[2])
+            except ValueError:
+                raise ValueError(diagnostic) from None
+            require(size >= 0, diagnostic)
+            payload = process.stdout.read(size)
+            require(len(payload) == size and process.stdout.read(1) == b'\n', diagnostic)
+            blob_digests[oid] = hashlib.sha256(payload).hexdigest()
+        return blob_digests[oid]
     def current(name, rev):
         path = root / name
         digest = blob(rev, name, absent=name not in DELIVERY_SOURCE_PATHS)
@@ -403,101 +437,116 @@ def integrated_sources(root):
         require(sha(path) == digest, 'integrated owner source drift: ' + name)
         return digest
 
-    head = revision(git('rev-parse', 'HEAD').decode().strip())
-    require(not git('status', '--porcelain', '--untracked-files=all').strip(), 'integrated source requires a clean checkout')
-    metadata = read(root / RUNTIME_POLICY / 'backend-delivery.json')
-    capabilities = metadata['capabilities']
-    core, pages = revision(capabilities['coreSource']), revision(capabilities['originalPagesSource'])
-    gui, published = revision(capabilities['guiPreparationSource']), revision(capabilities['publishedReaderSource'])
-    base = '9b2dc87651eb16a809bb48dbe4539614cfe30d6a'
-    baseline = '09c5186bff1850b17f6e85fe2f3115153520bc94'
-    for before, after in [(base, core), (core, pages), (pages, baseline), (gui, baseline),
-                          (published, baseline), (baseline, head)]:
-        ancestor(before, after)
-    history, originals, revisions = [], {}, {}
-    for role, before, rev in [('core', base, core), ('pages', core, pages),
-                             ('gui', gui + '^', gui),
-                             ('published', '5d71618e7ee320edbe759511fe634024fc8104a6', published)]:
-        files = {name:blob(rev, name) for name in sorted(changed(before, rev))}
-        history.append({'role':role, 'revision':rev, 'files':files})
-        for name, digest in files.items():
-            originals.setdefault(name, []).append({'revision':rev, 'sha256':digest})
-            revisions[name] = rev
+    process = subprocess.Popen(['git', '-C', str(root), 'cat-file', '--batch'],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        head = revision(git('rev-parse', 'HEAD').decode().strip())
+        require(not git('status', '--porcelain', '--untracked-files=all').strip(), 'integrated source requires a clean checkout')
+        metadata = read(root / RUNTIME_POLICY / 'backend-delivery.json')
+        capabilities = metadata['capabilities']
+        core, pages = revision(capabilities['coreSource']), revision(capabilities['originalPagesSource'])
+        gui, published = revision(capabilities['guiPreparationSource']), revision(capabilities['publishedReaderSource'])
+        base = '9b2dc87651eb16a809bb48dbe4539614cfe30d6a'
+        baseline = '09c5186bff1850b17f6e85fe2f3115153520bc94'
+        for before, after in [(base, core), (core, pages), (pages, baseline), (gui, baseline),
+                              (published, baseline), (baseline, head)]:
+            ancestor(before, after)
+        history, originals, revisions = [], {}, {}
+        for role, before, rev in [('core', base, core), ('pages', core, pages),
+                                 ('gui', gui + '^', gui),
+                                 ('published', '5d71618e7ee320edbe759511fe634024fc8104a6', published)]:
+            files = {name:blob(rev, name) for name in sorted(changed(before, rev))}
+            history.append({'role':role, 'revision':rev, 'files':files})
+            for name, digest in files.items():
+                originals.setdefault(name, []).append({'revision':rev, 'sha256':digest})
+                revisions[name] = rev
 
-    provenance = metadata.get('sourceProvenance')
-    require(isinstance(provenance, dict) and set(provenance) == {'schemaVersion', 'baselineRevision', 'ownerCorrections'}
-            and type(provenance['schemaVersion']) is int and provenance['schemaVersion'] == 1
-            and provenance['baselineRevision'] == baseline, 'source provenance schema/baseline mismatch')
-    corrections = provenance['ownerCorrections']
-    require(isinstance(corrections, list) and corrections, 'fixed owner correction inventory missing')
-    approved, seen_revisions, corrected_paths = [], set(), set()
-    def apply_correction(correction, previous, *, split_delivery=False):
-        require(isinstance(correction, dict) and set(correction) == {'revision', 'baseRevision', 'files'}, 'owner correction fields')
-        rev, before = revision(correction['revision']), revision(correction['baseRevision'])
-        require(rev not in seen_revisions and rev != before, 'duplicate/empty owner correction')
-        seen_revisions.add(rev)
-        for first, second in [(baseline, before), (before, rev), (rev, head)]: ancestor(first, second)
-        ancestor(previous, before)
-        files = correction['files']
-        require(isinstance(files, list) and files, 'owner correction files missing')
-        records, seen_paths = [], set()
-        for item in files:
-            require(isinstance(item, dict) and set(item) == {'path', 'baseSHA256', 'sha256'}, 'owner correction file fields')
+        provenance = metadata.get('sourceProvenance')
+        require(isinstance(provenance, dict) and set(provenance) == {'schemaVersion', 'baselineRevision', 'ownerCorrections'}
+                and type(provenance['schemaVersion']) is int and provenance['schemaVersion'] == 1
+                and provenance['baselineRevision'] == baseline, 'source provenance schema/baseline mismatch')
+        corrections = provenance['ownerCorrections']
+        require(isinstance(corrections, list) and corrections, 'fixed owner correction inventory missing')
+        approved, seen_revisions, corrected_paths = [], set(), set()
+        def apply_correction(correction, previous, *, split_delivery=False):
+            require(isinstance(correction, dict) and set(correction) == {'revision', 'baseRevision', 'files'}, 'owner correction fields')
+            rev, before = revision(correction['revision']), revision(correction['baseRevision'])
+            require(rev not in seen_revisions and rev != before, 'duplicate/empty owner correction')
+            seen_revisions.add(rev)
+            for first, second in [(baseline, before), (before, rev), (rev, head)]: ancestor(first, second)
+            ancestor(previous, before)
+            files = correction['files']
+            require(isinstance(files, list) and files, 'owner correction files missing')
+            records, seen_paths = [], set()
+            for item in files:
+                require(isinstance(item, dict) and set(item) == {'path', 'baseSHA256', 'sha256'}, 'owner correction file fields')
+                name = relative(item['path'])
+                require(name not in seen_paths and name not in DELIVERY_SOURCE_PATHS, 'duplicate or delivery-owned correction path')
+                seen_paths.add(name)
+                original, corrected = blob(before, name, absent=True), blob(rev, name, absent=True)
+                require(item['baseSHA256'] == original and item['sha256'] == corrected and original != corrected,
+                        'owner correction original/corrected digest mismatch: ' + name)
+                records.append({**item, 'overrides':originals.get(name, [])})
+                revisions[name] = rev
+            # Post-H19 native snapshots exclude only existing delivery-owned paths;
+            # those remain separately checked against exact HEAD blobs below.
+            expected_paths = changed(before, rev)
+            if split_delivery: expected_paths -= set(DELIVERY_SOURCE_PATHS)
+            require(seen_paths == expected_paths, 'owner correction exact path inventory mismatch')
+            corrected_paths.update(seen_paths)
+            approved.append({'revision':rev, 'baseRevision':before, 'files':records})
+            return rev
+
+        fixed = FIXED_APPLICATION_SOURCES
+        fixed_base, fixed_rev = revision(fixed['baseRevision']), revision(fixed['revision'])
+        ancestor(fixed_base, fixed_rev); ancestor(fixed_rev, head)
+        original_provenance = json.loads(git('show', fixed_rev + ':' + str(RUNTIME_POLICY / 'backend-delivery.json')))
+        original_corrections = original_provenance['sourceProvenance']['ownerCorrections']
+        previous = baseline
+        for correction in corrections[:len(original_corrections)]:
+            previous = apply_correction(correction, previous)
+        require(corrections[:len(original_corrections)] == original_corrections,
+                'unregistered source changes / owner source drift in historical correction chain')
+        ancestor(previous, fixed_base)
+        require({f['path'] for f in fixed['files']} == changed(fixed_base, fixed_rev) - set(DELIVERY_SOURCE_PATHS),
+                'fixed application exact path inventory mismatch')
+        for item in fixed['files']:
             name = relative(item['path'])
-            require(name not in seen_paths and name not in DELIVERY_SOURCE_PATHS, 'duplicate or delivery-owned correction path')
-            seen_paths.add(name)
-            original, corrected = blob(before, name, absent=True), blob(rev, name, absent=True)
-            require(item['baseSHA256'] == original and item['sha256'] == corrected and original != corrected,
-                    'owner correction original/corrected digest mismatch: ' + name)
-            records.append({**item, 'overrides':originals.get(name, [])})
-            revisions[name] = rev
-        # Post-H19 native snapshots exclude only existing delivery-owned paths;
-        # those remain separately checked against exact HEAD blobs below.
-        expected_paths = changed(before, rev)
-        if split_delivery: expected_paths -= set(DELIVERY_SOURCE_PATHS)
-        require(seen_paths == expected_paths, 'owner correction exact path inventory mismatch')
-        corrected_paths.update(seen_paths)
-        approved.append({'revision':rev, 'baseRevision':before, 'files':records})
-        return rev
+            require(item['baseSHA256'] == blob(fixed_base, name, absent=True)
+                    and item['sha256'] == blob(fixed_rev, name), 'fixed application source digest mismatch')
+            revisions[name] = fixed_rev
+            corrected_paths.add(name)
 
-    fixed = FIXED_APPLICATION_SOURCES
-    fixed_base, fixed_rev = revision(fixed['baseRevision']), revision(fixed['revision'])
-    ancestor(fixed_base, fixed_rev); ancestor(fixed_rev, head)
-    original_provenance = json.loads(git('show', fixed_rev + ':' + str(RUNTIME_POLICY / 'backend-delivery.json')))
-    original_corrections = original_provenance['sourceProvenance']['ownerCorrections']
-    previous = baseline
-    for correction in corrections[:len(original_corrections)]:
-        previous = apply_correction(correction, previous)
-    require(corrections[:len(original_corrections)] == original_corrections,
-            'unregistered source changes / owner source drift in historical correction chain')
-    ancestor(previous, fixed_base)
-    require({f['path'] for f in fixed['files']} == changed(fixed_base, fixed_rev) - set(DELIVERY_SOURCE_PATHS),
-            'fixed application exact path inventory mismatch')
-    for item in fixed['files']:
-        name = relative(item['path'])
-        require(item['baseSHA256'] == blob(fixed_base, name, absent=True)
-                and item['sha256'] == blob(fixed_rev, name), 'fixed application source digest mismatch')
-        revisions[name] = fixed_rev
-        corrected_paths.add(name)
+        previous = fixed_rev
+        for correction in corrections[len(original_corrections):]:
+            previous = apply_correction(correction, previous, split_delivery=True)
 
-    previous = fixed_rev
-    for correction in corrections[len(original_corrections):]:
-        previous = apply_correction(correction, previous, split_delivery=True)
+        # Current delivery edits are bounded by exact owner paths, never a prefix.
+        require(not (changed(baseline, head) - corrected_paths - set(DELIVERY_SOURCE_PATHS)),
+                'unregistered source changes require a fixed owner correction inventory')
+        for name in DELIVERY_SOURCE_PATHS:
+            revisions[name] = head
+        records = {name:current(name, rev) for name, rev in sorted(revisions.items())}
+        require(head == git('rev-parse', 'HEAD').decode().strip()
+                and not git('status', '--porcelain', '--untracked-files=all').strip(), 'source changed during owner binding')
+        return {'coreRevision':core, 'pageRevision':pages, 'guiRevision':gui,
+                'publishedReaderRevision':published, 'historicalBaseRevision':base,
+                'correctionBaselineRevision':baseline, 'historicalSources':history,
+                'ownerCorrections':approved, 'fixedApplicationSources':fixed,
+                'deliveryOwnedOverrides':list(DELIVERY_SOURCE_PATHS),
+                'files':records}
 
-    # Current delivery edits are bounded by exact owner paths, never a prefix.
-    require(not (changed(baseline, head) - corrected_paths - set(DELIVERY_SOURCE_PATHS)),
-            'unregistered source changes require a fixed owner correction inventory')
-    for name in DELIVERY_SOURCE_PATHS:
-        revisions[name] = head
-    records = {name:current(name, rev) for name, rev in sorted(revisions.items())}
-    require(head == git('rev-parse', 'HEAD').decode().strip()
-            and not git('status', '--porcelain', '--untracked-files=all').strip(), 'source changed during owner binding')
-    return {'coreRevision':core, 'pageRevision':pages, 'guiRevision':gui,
-            'publishedReaderRevision':published, 'historicalBaseRevision':base,
-            'correctionBaselineRevision':baseline, 'historicalSources':history,
-            'ownerCorrections':approved, 'fixedApplicationSources':fixed,
-            'deliveryOwnedOverrides':list(DELIVERY_SOURCE_PATHS),
-            'files':records}
+    finally:
+        try:
+            process.stdin.close()
+        except BrokenPipeError:
+            pass
+        process.stdout.close()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
 
 
 def verify(root, expected=None, signatures=True):
