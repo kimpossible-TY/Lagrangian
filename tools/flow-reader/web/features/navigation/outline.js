@@ -7,11 +7,17 @@ export function createOutline(article, outline, readManifest) {
       (level, node) => Math.min(level, node.level),
       Infinity,
     );
+    const occurrences = new Map();
     for (const node of nextManifest.outline) {
       const link = document.createElement("a");
       link.href = `#${encodeURIComponent(node.id)}`;
       link.textContent = node.title;
       link.dataset.level = node.level;
+      link.dataset.outlineTitle = node.title;
+      const key = JSON.stringify([node.level, node.title]);
+      const occurrence = occurrences.get(key) ?? 0;
+      link.dataset.outlineOccurrence = occurrence;
+      occurrences.set(key, occurrence + 1);
       link.style.setProperty("--outline-depth", node.level - rootLevel);
       setLanguage(link, nextManifest.language ?? "");
       outline.append(link);

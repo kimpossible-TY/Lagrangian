@@ -89,7 +89,7 @@ export class ResponsiveMath {
   prepare(root) {
     for (const math of [...root.querySelectorAll("math")]) {
       if (
-        math.closest("svg,mjx-assistive-mml,.flow-math-view") ||
+        math.closest('svg,mjx-assistive-mml,.flow-math-view,[role="doc-endnotes"]') ||
         math.parentElement.closest("math")
       )
         continue;

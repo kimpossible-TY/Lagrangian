@@ -19,6 +19,9 @@ import { OfflineSnapshots, runOfflineWorker } from "../web/features/session/offl
 import { MathDecorations } from "../web/rendering/math/decorations.js";
 import { GraphicalAnnotations } from "../web/rendering/graphics/annotations.js";
 import { AdaptiveCanvases } from "../web/rendering/graphics/canvases.js";
+import { createOutline } from "../web/features/navigation/outline.js";
+import { ReferenceReturn } from "../../reader-common/navigation/reference-return.js";
+import { installTerminalBridge } from "../web/features/editor-sync/terminal-bridge.js";
 
 function globalValue(t, name, value) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -1143,7 +1146,7 @@ function readerRefreshHarness(transport, offline, initialManifest = null) {
     "sameSession",
     "initialManifest",
     `
-    let manifest = initialManifest, pending = null, serverState = null;
+    let manifest = initialManifest, pending = null, pendingNavigation = null, serverState = null;
     let revision = manifest?.revision, loadSequence = 0, awaitingEntryChange = false;
     const noop = () => {};
     const activity = { state: { cancel: noop, update: noop }, refresh: noop };
@@ -1190,7 +1193,7 @@ test("open SSE retries failed section publication and respects selection holds",
     "isHeld",
     "onError",
     `
-    let manifest = null, pending = null, serverState = null, revision, loadSequence = 0;
+    let manifest = null, pending = null, pendingNavigation = null, serverState = null, revision, loadSequence = 0;
     let awaitingEntryChange = false, currentSection, disposed = false, shellRevision;
     const noop = () => {};
     const activity = { state: { cancel: noop, update: noop, begin: noop, error: onError }, refresh: noop };
@@ -1249,7 +1252,7 @@ test("open SSE retries failed section publication and respects selection holds",
     "candidate",
     "isHeld",
     `
-    let manifest = null, pending = null, serverState = null, revision, loadSequence = 0, awaitingEntryChange = false;
+    let manifest = null, pending = null, pendingNavigation = null, serverState = null, revision, loadSequence = 0, awaitingEntryChange = false;
     const noop = () => {};
     const activity = { state: { cancel: noop, update: noop }, refresh: noop };
     const crossProjects = { update: noop }, terminalEditor = { update: noop };
@@ -1835,4 +1838,486 @@ test("shared latest-request coordinator preserves legacy fields and isolates old
     () => true,
   );
   assert.equal(rescheduled, 2, "Renderer invalidation requests one follow-up");
+});
+
+// Execute the delivered composition functions with controlled transport and layout.
+// No desktop browser, installed reader or live service participates in this fixture.
+function navigationHarness(initial, ops = {}) {
+  const source = readFileSync(new URL("../web/reader.js", import.meta.url), "utf8");
+  const render = source.slice(source.indexOf("function renderDocument("), source.indexOf("async function jumpToChange("));
+  const referenceReturn = source.slice(source.indexOf("const references = new ReferenceReturn("), source.indexOf("const changes = new ReaderChangeNavigation("));
+  const jump = source.slice(source.indexOf("async function jumpToChange("), source.indexOf("function fragment("));
+  const navigation = source.slice(source.indexOf("async function fetchSection("), source.indexOf('window.addEventListener("popstate"'));
+  const refresh = source.slice(source.indexOf("async function fetchManifest("), source.indexOf("const recovery ="));
+  const popstate = source.slice(source.indexOf('window.addEventListener("popstate"'), source.indexOf('article.addEventListener("click"'));
+  const resume = source.slice(source.indexOf("  resume() {"), source.indexOf("\n});", source.indexOf("  resume() {")));
+  const terminalBridge = source.slice(source.indexOf("const disposeTerminalBridge ="), source.indexOf("\nrecovery.request();"));
+  return new Function("initial", "ops", "sameSnapshot", "sameSession", "sectionCacheKey", "cacheSection", "ReferenceReturn", "installTerminalBridge", `
+    let manifest = initial, revision = initial.revision, serverState = initial;
+    let pending = null, pendingNavigation = null, loadSequence = 0, currentSection = "chapter-3";
+    let shellRevision = null, crossProjectRestoration = null, awaitingEntryChange = false;
+    const disposed = false, noop = () => {};
+    const requests = [], frames = [], historyEntries = [], origins = [], errors = [], restores = [];
+    const locals = new Map(), listeners = new Map();
+    let y = 6000, held = false, requestedRefresh = 0, snapshot = initial;
+    const location = { href: "https://reader.test/book/", hash: "" };
+    const history = { state: null, replaceState: noop, pushState(_state, _title, url) { historyEntries.push(url); } };
+    const window = {
+      addEventListener(name, callback) { listeners.set(name, callback); },
+      scrollBy(x, delta) { y += typeof x === "object" ? x.top : delta; },
+      scrollTo(_x, top) { y = top; },
+    };
+    const referenceButton = new EventTarget();
+    const document = { getElementById: id => locals.get(id), querySelector: () => referenceButton };
+    const article = { contains: node => [...locals.values()].includes(node), setAttribute: noop, focus: noop,
+      querySelector: selector => [...locals.values()].find(node => selector === '[data-reader-key="' + node.dataset.readerKey + '"]') };
+    const activity = { state: { begin: noop, mounting: noop, rendered: noop, cancel: noop, update: noop,
+      error: sequence => errors.push(sequence) }, refresh: noop };
+    const rendering = { clear: noop, sync: noop, onDocument: noop, schedule: noop };
+    const annotations = { ...rendering, footnote: () => null };
+    const mathematics = rendering, graphics = rendering, decorations = rendering, canvases = rendering;
+    const readingAnchor = () => ops.anchor ?? ({ key: "old:1", text: "Chapter 3 text", section: currentSection, offset: 0 });
+    const restoreAnchor = anchor => {
+      restores.push(anchor);
+      if (!Number.isFinite(anchor.fraction) && anchor.text && ops.changedText) return false;
+      y = Number.isFinite(anchor.fraction) ? anchor.fraction * 10000 - (anchor.viewportY ?? 90) : 6000;
+      return true;
+    };
+    const readingPosition = { release: noop, capture: readingAnchor,
+      hold: anchor => ops.hold ? ops.hold(anchor) : true };
+    ${referenceReturn}
+    const rememberReference = references.remember.bind(references);
+    references.remember = origin => { if (origin) origins.push(origin); rememberReference(origin); };
+    const changes = { lastGesture: 0, queue: noop, afterRender: noop, hide: noop,
+      show: noop, allowPublication: () => true, recentGesture: () => false };
+    const sections = { entries: new Map(), schedule: noop, reset(next, section) {
+      y = 0; // Reproduce scroll clamping when mounted neighbors disappear.
+      locals.clear();
+      for (const heading of next.outline ?? []) {
+        if (heading.section !== section) continue;
+        locals.set(heading.id, { dataset: { readerKey: heading.id }, getBoundingClientRect: () => ({ top: 1200 - y, height: 100 }),
+          scrollIntoView() { y = 1200; }, focus: noop });
+      }
+      ops.onReset?.(changes);
+    } };
+    const requestAnimationFrame = action => frames.push(action);
+    const indexDocument = noop, outlineNavigation = { index: noop };
+    const preferences = { key: "flow-reader:book", read: () => null };
+    const compilerPreferences = preferences, compilerLevel = {}, browserCompiler = { setEnabled: noop };
+    const showCompilerLevel = noop, appearance = { restore: noop };
+    const terminalEditor = { update: noop }, selectionActions = { onDocument: noop, updateActions: noop, connectionChanged: noop };
+    const crossProjects = { update: noop, pendingReturn: () => null };
+    const sectionCache = new Map(), footnoteSections = new Map(), status = { dataset: {} };
+    const selectionActive = () => held, reusableSectionSlice = () => false;
+    const textSelectionActive = selectionActive, scheduleFontLayout = noop;
+    const performance = { getEntriesByType: () => [] }, DocumentStorage = class { read() { return null; } };
+    const offline = { save: async () => {} }, fragment = () => "";
+    const requestRefresh = () => requestedRefresh++;
+    const transport = { rttMs: null, async get(path, options) {
+      if (path === "api/state") return snapshot;
+      if (path.startsWith("api/manifest")) return ops.manifest ? ops.manifest(snapshot) : snapshot;
+      requests.push(path);
+      return ops.fetch ? ops.fetch(path, options) : "fixture";
+    } };
+    ${render}
+    ${jump}
+    ${navigation}
+    ${refresh}
+    ${popstate}
+    return {
+      navigate: navigateAnchor, resolve: resolveNavigation, sectionFor, requests, frames, historyEntries, origins, errors, restores,
+      installTerminal() {
+        const terminalParameters = new URLSearchParams("terminal=1"), textOf = node => node.textContent;
+        ${terminalBridge}
+        return disposeTerminalBridge;
+      },
+      jump: jumpToChange,
+      resume: ({ ${resume} }).resume,
+      returnTo(anchor) { references.remember(anchor); referenceButton.dispatchEvent(new Event("click")); },
+      refresh: next => { snapshot = next; return refresh(undefined, () => true, next); },
+      hold(value) { held = value; }, pending(next) { pending = next; serverState = next; snapshot = next; },
+      state(next) { serverState = next; snapshot = next; },
+      render(anchor, options = {}) { renderDocument("fixture", manifest, anchor?.section ?? currentSection, { anchor, ...options }); },
+      gesture() { changes.lastGesture++; }, popstate: event => listeners.get("popstate")(event),
+      inspect: () => ({ manifest, pending, pendingNavigation, currentSection, y, requestedRefresh }),
+    };
+  `)(initial, ops, sameSnapshot, sameSession, sectionCacheKey, cacheSection, ReferenceReturn, installTerminalBridge);
+}
+
+function chapterSnapshot(revision = "r1", chapter4 = "loc-664") {
+  return {
+    documentID: "book", revision, service: { pid: 1, startedAt: 1 },
+    sections: ["section-0", "chapter-3", "chapter-4", "appendix"].map(id => ({ id })),
+    anchors: { "loc-653": "chapter-3", [chapter4]: "chapter-4", stable: "appendix" }, blocks: {},
+    outline: [
+      { id: "loc-653", title: "Chapter 3", level: 1, section: "chapter-3" },
+      { id: chapter4, title: "Chapter 4", level: 1, section: "chapter-4" },
+      { id: "stable", title: "Appendix", level: 1, section: "appendix" },
+    ],
+  };
+}
+const chapter4Intent = { title: "Chapter 4", level: 1, occurrence: 0 };
+
+test("outline navigation uses the waiting manifest and resolves a reused loc ID by heading identity", async () => {
+  const old = chapterSnapshot(), next = chapterSnapshot("r2", "loc-680");
+  next.anchors["loc-664"] = "chapter-3";
+  const h = navigationHarness(old);
+  h.hold(true);
+  await h.refresh(next);
+  assert.equal(h.inspect().pending, next, "the open drawer holds publication");
+  assert.equal(h.requests.length, 0);
+  h.hold(false);
+  await h.navigate("loc-664", true, true, null, chapter4Intent);
+  assert.equal(h.inspect().currentSection, "chapter-4");
+  assert.equal(h.inspect().manifest.revision, "r2");
+  assert.deepEqual(h.requests, ["api/sections/chapter-4?revision=r2"]);
+  assert.equal(h.inspect().pendingNavigation, null);
+  assert.equal(h.inspect().pending, null);
+  assert.equal(h.inspect().y, 1110, "the target is restored before the animation frame");
+  assert.equal(h.historyEntries.length, 1);
+  assert.equal(h.historyEntries[0].hash, "#loc-680");
+  assert.equal(h.origins[0].section, "chapter-3");
+});
+
+test("outline navigation waits for a newer manifest instead of fetching the stale revision", async () => {
+  const h = navigationHarness(chapterSnapshot());
+  const next = chapterSnapshot("r2", "loc-680");
+  h.state(next);
+  await h.navigate("loc-664", true, true, null, chapter4Intent);
+  assert.equal(h.inspect().requestedRefresh, 1);
+  assert.equal(h.requests.length, 0);
+  assert.ok(h.inspect().pendingNavigation);
+  await h.refresh(next);
+  assert.equal(h.inspect().currentSection, "chapter-4");
+  assert.equal(h.inspect().pendingNavigation, null);
+  assert.deepEqual(h.requests, ["api/sections/chapter-4?revision=r2"]);
+});
+
+test("an SSE revision arriving mid-fetch carries explicit navigation into the new snapshot", async () => {
+  const first = deferred();
+  const h = navigationHarness(chapterSnapshot(), {
+    fetch: path => path.endsWith("revision=r1") ? first.promise : "new chapter",
+  });
+  const navigating = h.navigate("loc-664", true, true, null, chapter4Intent);
+  await flush();
+  assert.ok(h.inspect().pendingNavigation);
+  await h.refresh(chapterSnapshot("r2", "loc-680"));
+  assert.equal(h.inspect().currentSection, "chapter-4");
+  assert.equal(h.inspect().pendingNavigation, null);
+  first.resolve("obsolete chapter");
+  await navigating;
+  assert.equal(h.inspect().manifest.revision, "r2");
+  assert.equal(h.inspect().currentSection, "chapter-4");
+  assert.equal(h.historyEntries.length, 1, "cancelled navigation cannot write history");
+  assert.equal(h.errors.length, 0);
+  assert.deepEqual(h.requests, ["api/sections/chapter-4?revision=r1", "api/sections/chapter-4?revision=r2"]);
+});
+
+test("newer navigation supersedes queued intent; history and document changes discard it", async () => {
+  for (const action of ["supersede", "history", "document"]) {
+    const h = navigationHarness(chapterSnapshot());
+    const next = chapterSnapshot("r2", "loc-680");
+    h.state(next);
+    await h.navigate("loc-664", true, true, null, chapter4Intent);
+    if (action === "supersede") await h.navigate("stable");
+    if (action === "history") h.popstate({ state: null });
+    if (action === "document") next.documentID = "other-book";
+    await h.refresh(next);
+    assert.equal(h.inspect().pendingNavigation, null);
+    assert.equal(h.inspect().currentSection, action === "supersede" ? "appendix" : action === "document" ? "section-0" : "chapter-3");
+    assert.ok(!h.historyEntries.some(url => url.hash === "#loc-680"));
+  }
+});
+
+test("outline intent prefers stable labels and matches duplicate titles by level and occurrence", () => {
+  const h = navigationHarness(chapterSnapshot());
+  const next = chapterSnapshot("r2", "loc-680");
+  next.outline.push({ id: "loc-681", title: "Chapter 4", level: 2, section: "appendix" },
+    { id: "loc-682", title: "Chapter 4", level: 1, section: "appendix" });
+  next.anchors["loc-682"] = "appendix";
+  const intent = { target: "loc-664", outline: { ...chapter4Intent, occurrence: 1 } };
+  assert.equal(h.resolve(next, intent), "loc-682");
+  assert.equal(h.resolve(next, { ...intent, target: "stable" }), "stable");
+  assert.equal(h.resolve(next, { ...intent, target: "removed-label" }), "loc-682");
+  assert.equal(h.resolve(next, { ...intent, outline: { ...intent.outline, occurrence: 2 } }), null);
+});
+
+test("section routing ignores shifted loc IDs while preserving stable keys and labels", () => {
+  const next = chapterSnapshot("r2");
+  const h = navigationHarness(next);
+  const anchor = { id: "loc-653", key: "edited-key", section: "chapter-4" };
+  assert.equal(h.sectionFor(next, anchor), "chapter-4");
+  assert.equal(h.sectionFor(next, { ...anchor, id: "stable" }), "appendix");
+  next.blocks[anchor.key] = "chapter-3";
+  assert.equal(h.sectionFor(next, anchor), "chapter-3");
+});
+
+test("render restores edited blocks by section fraction synchronously even if mounting observes input", () => {
+  const h = navigationHarness(chapterSnapshot(), { changedText: true, onReset: changes => changes.lastGesture++ });
+  const anchor = { key: "edited", text: "old bibliography item", section: "chapter-4", sectionFraction: 0.5, viewportY: 90 };
+  h.render(anchor, { update: true });
+  assert.equal(h.inspect().currentSection, "chapter-4");
+  assert.equal(h.inspect().y, 4910, "synchronous restoration repairs the reset's clamped scroll");
+  assert.equal(h.restores.length, 2, "try exact text, then update-only section fraction");
+  h.frames.shift()();
+  assert.equal(h.restores.length, 2, "the animation frame cannot undo input after mounting");
+  assert.equal(h.inspect().y, 4910);
+});
+
+test("pure section anchors restore synchronously; frame refinement stops after a later gesture", () => {
+  const h = navigationHarness(chapterSnapshot());
+  h.render({ section: "chapter-4", fraction: 0.8, viewportY: 150 }, { update: true });
+  assert.equal(h.inspect().y, 7850);
+  h.gesture();
+  h.frames.shift()();
+  assert.equal(h.restores.length, 1);
+  const strict = navigationHarness(chapterSnapshot(), { changedText: true });
+  strict.render({ section: "chapter-4", key: "edited", text: "old", sectionFraction: 0.5 });
+  assert.equal(strict.restores.length, 1, "non-update reference restoration still requires matching text");
+});
+
+test("outline links carry title, level and occurrence independently of generated IDs", (t) => {
+  globalValue(t, "document", { createElement: () => ({ dataset: {}, style: { setProperty() {} },
+    removeAttribute() {}, removeAttributeNS() {}, setAttributeNS() {},
+  }) });
+  const links = [];
+  const outline = { replaceChildren() { links.length = 0; }, append: link => links.push(link) };
+  const controller = createOutline({}, outline, () => null);
+  const snapshot = { outline: [
+    { id: "loc-1", title: "Repeated", level: 1 },
+    { id: "loc-2", title: "Repeated", level: 2 },
+    { id: "loc-3", title: "Different", level: 1 },
+    { id: "loc-4", title: "Repeated", level: 1 },
+  ] };
+  controller.index(snapshot);
+  assert.deepEqual(links.map(link => Number(link.dataset.outlineOccurrence)), [0, 0, 0, 1]);
+  assert.deepEqual(links.map(link => link.dataset.outlineTitle), ["Repeated", "Repeated", "Different", "Repeated"]);
+  assert.deepEqual(links.map(link => Number(link.dataset.level)), [1, 2, 1, 1]);
+  controller.index({ outline: [snapshot.outline[3]] });
+  assert.equal(Number(links[0].dataset.outlineOccurrence), 0, "each revision rebuilds occurrence counts");
+});
+
+test("document indexing anchors plain list items and excludes endnotes and nested list containers", () => {
+  const source = readFileSync(new URL("../web/reader.js", import.meta.url), "utf8");
+  const index = source.slice(source.indexOf("function indexDocument("), source.indexOf("function containWideMathematics("));
+  const node = (tag, text, { endnote = false, children = false } = {}) => ({
+    tagName: tag.toUpperCase(), id: "", dataset: {}, text,
+    matches: selector => selector.split(",").includes(tag),
+    closest: selector => endnote && selector.includes('[role="doc-endnotes"]') ? {} : null,
+    querySelector: () => children ? {} : null,
+    classList: { contains: () => false },
+  });
+  const plain = node("li", "Bibliography entry"), nested = node("li", "Nested", { children: true });
+  const paragraph = node("p", "Nested paragraph"), endnote = node("li", "Hidden footnote", { endnote: true });
+  const hiddenParagraph = node("p", "Hidden paragraph", { endnote: true });
+  const article = { querySelectorAll(selector) {
+    assert.ok(selector.split(",").includes("li"), "plain lists must participate in indexing");
+    return [plain, nested, paragraph, endnote, hiddenParagraph];
+  } };
+  const result = new Function("article", `
+    let blocks;
+    const headingSelector = "h1,h2,h3,h4,h5,h6", textOf = node => node.text, fingerprint = text => text;
+    ${index}
+    indexDocument();
+    return blocks;
+  `)(article);
+  assert.deepEqual(result, [plain, paragraph]);
+  assert.ok(plain.dataset.readerKey);
+  assert.equal(endnote.dataset.readerKey, undefined);
+});
+
+test("a live update from a list boundary stays in its section instead of routing to section zero", async () => {
+  const h = navigationHarness(chapterSnapshot(), {
+    anchor: { section: "chapter-4", fraction: 0.7, viewportY: 90 },
+  });
+  await h.refresh(chapterSnapshot("r2", "loc-680"));
+  assert.deepEqual(h.requests, ["api/sections/chapter-4?revision=r2"]);
+  assert.equal(h.inspect().currentSection, "chapter-4");
+  assert.equal(h.inspect().y, 6910);
+  assert.equal(h.inspect().pending, null);
+  assert.equal(h.errors.length, 0);
+});
+
+test("a mounted navigation cancels an older fetch without reviving its pending intent", async () => {
+  const first = deferred();
+  const h = navigationHarness(chapterSnapshot(), { fetch: () => first.promise });
+  h.render({ section: "appendix", fraction: 0.2 });
+  const older = h.navigate("loc-664", true, true, null, chapter4Intent);
+  await flush();
+  await h.navigate("stable");
+  assert.equal(h.inspect().pendingNavigation, null);
+  assert.equal(h.inspect().y, 1200);
+  first.resolve("obsolete chapter");
+  await older;
+  assert.equal(h.inspect().currentSection, "appendix");
+  assert.equal(h.inspect().pendingNavigation, null);
+  assert.equal(h.historyEntries.length, 1);
+  assert.equal(h.errors.length, 0);
+});
+
+for (const mounted of [true, false]) {
+  for (const waiting of [true, false]) {
+    test(`editor follow preserves explicit outline priority (${mounted ? "mounted" : "remote"}, ${waiting ? "waiting for manifest" : "fetching"})`, async t => {
+      globalValue(t, "flowReaderTerminal", undefined);
+      globalValue(t, "CSS", { escape: value => value });
+      const old = chapterSnapshot(), next = chapterSnapshot("r2", "loc-680");
+      old.blocks.stable = next.blocks.stable = "appendix";
+      const first = deferred();
+      const h = navigationHarness(old, {
+        fetch: path => path.includes("chapter-4?revision=r1") ? first.promise : "section",
+      });
+      if (mounted) h.render({ section: "appendix", fraction: 0.2 });
+      t.after(h.installTerminal());
+      const bridge = globalThis.flowReaderTerminal;
+      if (waiting) h.state(next);
+      const navigating = h.navigate("loc-664", true, true, null, chapter4Intent);
+      await flush();
+      const intent = h.inspect().pendingNavigation;
+      const requestsBefore = h.requests.length;
+      assert.ok(intent);
+      assert.equal(await bridge.follow({ status: "located", revision: "r1", key: "stable", section: "appendix" }), false);
+      assert.equal(h.inspect().pendingNavigation, intent, "automatic follow must preserve explicit intent");
+      assert.equal(h.requests.length, requestsBefore, "rejected follow must not load another section");
+      await h.refresh(next);
+      first.resolve("obsolete chapter");
+      await navigating;
+      await h.refresh(next);
+      assert.equal(h.inspect().currentSection, "chapter-4");
+      assert.equal(h.inspect().pendingNavigation, null);
+      assert.equal(h.historyEntries.length, 1);
+      assert.equal(h.historyEntries[0].hash, "#loc-680");
+      assert.equal(await bridge.follow({ status: "located", revision: "r2", key: "stable", section: "appendix" }), true,
+        "editor following resumes after explicit navigation finishes");
+      assert.equal(h.inspect().currentSection, "appendix");
+      await h.refresh(next);
+      assert.equal(h.inspect().currentSection, "appendix", "completed intent must not replay after accepted follow");
+      assert.equal(h.historyEntries.length, 1, "editor following must not add outline history");
+      assert.equal(h.errors.length, 0);
+    });
+  }
+}
+
+for (const mounted of [true, false]) {
+  test(`reference return supersedes an in-flight outline intent (${mounted ? "mounted" : "remote"})`, async () => {
+    const first = deferred();
+    let holds = 0;
+    const h = navigationHarness(chapterSnapshot(), {
+      fetch: path => path.includes("/chapter-4?") ? first.promise : "return section",
+      hold: () => mounted || ++holds > 1,
+    });
+    const older = h.navigate("loc-664", true, true, null, chapter4Intent);
+    await flush();
+    const section = mounted ? "chapter-3" : "appendix";
+    h.returnTo({ section, fraction: 0.3, url: "https://reader.test/book/?return" });
+    await flush();
+    assert.equal(h.inspect().pendingNavigation, null);
+    assert.equal(h.inspect().currentSection, section);
+    first.resolve("obsolete chapter");
+    await older;
+    await h.refresh(chapterSnapshot("r2", "loc-680"));
+    assert.equal(h.inspect().currentSection, section, "a later revision must preserve the return");
+    assert.equal(h.historyEntries.length, 0, "the superseded outline must never push history");
+    assert.ok(!h.requests.some(path => path.includes("chapter-4?revision=r2")));
+  });
+
+  test(`change-location jump supersedes an in-flight outline intent (${mounted ? "mounted" : "remote"})`, async () => {
+    const first = deferred();
+    const h = navigationHarness(chapterSnapshot(), {
+      fetch: path => path.includes("/chapter-4?") ? first.promise : "change section",
+    });
+    if (mounted) h.render({ section: "appendix", fraction: 0.2 });
+    const older = h.navigate("loc-664", true, true, null, chapter4Intent);
+    await flush();
+    await h.jump({ target: "stable", section: "appendix", token: "edit-1" });
+    assert.equal(h.inspect().pendingNavigation, null);
+    first.resolve("obsolete chapter");
+    await older;
+    await h.refresh(chapterSnapshot("r2", "loc-680"));
+    assert.equal(h.inspect().currentSection, "appendix");
+    assert.equal(h.historyEntries.length, 0);
+    assert.ok(!h.requests.some(path => path.includes("chapter-4?revision=r2")));
+  });
+}
+
+test("same-revision service restart retries navigation without waiting for another revision", async () => {
+  const first = deferred();
+  const h = navigationHarness(chapterSnapshot(), {
+    fetch: () => h.requests.length === 1 ? first.promise : "restarted chapter",
+  });
+  const older = h.navigate("loc-664", true, true, null, chapter4Intent);
+  await flush();
+  const restarted = { ...chapterSnapshot(), service: { pid: 2, startedAt: 2 } };
+  await h.refresh(restarted);
+  assert.equal(h.inspect().currentSection, "chapter-4");
+  assert.equal(h.inspect().pendingNavigation, null);
+  assert.equal(h.inspect().pending, null);
+  first.resolve("obsolete chapter");
+  await older;
+  await h.refresh(restarted);
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.historyEntries.length, 1);
+  assert.equal(h.errors.length, 0);
+});
+
+test("a failed section request retries on refresh with backoff until the same snapshot succeeds", async () => {
+  const h = navigationHarness(chapterSnapshot(), {
+    fetch: () => {
+      if (h.requests.length < 3) throw new Error("temporary section failure");
+      return "recovered chapter";
+    },
+  });
+  await h.navigate("loc-664", true, true, null, chapter4Intent);
+  assert.equal(h.inspect().requestedRefresh, 1, "failure wakes recovery even with healthy SSE");
+  assert.ok(h.inspect().pendingNavigation);
+  assert.deepEqual(await h.refresh(chapterSnapshot()), { retry: true });
+  assert.equal(h.inspect().requestedRefresh, 1, "refresh failures use recovery backoff instead of immediate requests");
+  await h.refresh(chapterSnapshot());
+  assert.equal(h.inspect().currentSection, "chapter-4");
+  assert.equal(h.inspect().pendingNavigation, null);
+  assert.equal(h.requests.length, 3);
+  assert.equal(h.historyEntries.length, 1);
+});
+
+test("refresh of the same session leaves an active navigation request running once", async () => {
+  const first = deferred();
+  const h = navigationHarness(chapterSnapshot(), { fetch: () => first.promise });
+  const navigating = h.navigate("loc-664", true, true, null, chapter4Intent);
+  await flush();
+  await h.refresh(chapterSnapshot());
+  assert.equal(h.requests.length, 1, "routine refresh must not duplicate the active request");
+  first.resolve("chapter");
+  await navigating;
+  assert.equal(h.inspect().currentSection, "chapter-4");
+  assert.equal(h.historyEntries.length, 1);
+});
+
+test("obsolete completion cannot release a retry's ownership after a held service restart", async () => {
+  const first = deferred(), retry = deferred();
+  const h = navigationHarness(chapterSnapshot(), {
+    fetch: () => h.requests.length === 1 ? first.promise : retry.promise,
+  });
+  const navigating = h.navigate("loc-664", true, true, null, chapter4Intent);
+  await flush();
+  h.hold(true);
+  const restarted = { ...chapterSnapshot(), service: { pid: 2, startedAt: 2 } };
+  await h.refresh(restarted);
+  assert.equal(h.requests.length, 1, "the interaction still holds navigation");
+  h.hold(false);
+  h.resume();
+  assert.equal(h.inspect().requestedRefresh, 1, "closing the interaction wakes an intent without a pending manifest");
+  const refreshing = h.refresh(restarted);
+  await flush();
+  assert.equal(h.requests.length, 2);
+  const sequence = h.inspect().pendingNavigation.sequence;
+  first.resolve("obsolete chapter");
+  await navigating;
+  assert.equal(h.inspect().pendingNavigation.sequence, sequence, "old completion cannot release the retry");
+  assert.equal(h.inspect().requestedRefresh, 1, "old completion cannot wake duplicate recovery");
+  await h.refresh(restarted);
+  assert.equal(h.requests.length, 2);
+  retry.resolve("restarted chapter");
+  await refreshing;
+  assert.equal(h.inspect().currentSection, "chapter-4");
+  assert.equal(h.inspect().pendingNavigation, null);
+  assert.equal(h.historyEntries.length, 1);
 });

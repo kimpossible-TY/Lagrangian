@@ -60,6 +60,7 @@ const preferences = new DocumentStorage(`flow-reader:${location.pathname}`);
 const compilerPreferences = new DocumentStorage(preferences.key);
 let revision = null;
 let pending = null;
+let pendingNavigation = null;
 let blocks = [];
 let manifest = null;
 let currentSection = null;
@@ -190,6 +191,7 @@ const references = new ReferenceReturn(
   document.querySelector("#reader-reference-back"),
   (anchor) => {
     if (!manifest) return;
+    pendingNavigation = null;
     if (readingPosition.hold(anchor)) {
       // Keep mounted mathematics and annotations instead of resetting the section.
       activity.state.cancel(loadSequence);
@@ -414,11 +416,14 @@ function prepareNotes(root, section) {
 function indexDocument() {
   let heading = "document";
   const counts = new Map();
-  const blockSelector = `${headingSelector},p,.flow-equation,figcaption,div[id],td,th`;
+  const blockSelector = `${headingSelector},p,li,.flow-equation,figcaption,div[id],td,th`;
   blocks = [...article.querySelectorAll(blockSelector)].filter(
     (node) =>
-      !node.closest("svg,math,.flow-math-view,.flow-math-stage,.flow-notes,nav") &&
+      !node.closest(
+        'svg,math,.flow-math-view,.flow-math-stage,.flow-notes,nav,[role="doc-endnotes"]',
+      ) &&
       !(node.matches("td,th") && node.querySelector("[data-reader-key]")) &&
+      !(node.matches("li") && node.querySelector(`[data-reader-key],${blockSelector}`)) &&
       !(
         node.tagName === "DIV" &&
         !node.classList.contains("flow-equation") &&
@@ -548,21 +553,8 @@ function renderDocument(html, nextManifest, section, options) {
   sections.reset(manifest, section, html);
   indexDocument();
   mathematics.sync();
-  article.setAttribute("aria-busy", "false");
-  canvases.onDocument();
-  decorations.sync();
-  graphics.sync();
-  selectionActions?.onDocument(manifest, currentSection);
-  outlineNavigation.index(manifest);
-  pending = null;
-  requestAnimationFrame(() => {
-    if (disposed || !sameSnapshot(manifest, nextManifest) || sequence !== loadSequence) return;
+  const restorePosition = () => {
     if (options.crossProjectReturn) {
-      crossProjectRestoration = {
-        record: options.crossProjectReturn,
-        snapshot: nextManifest,
-        sequence,
-      };
       retryCrossProjectReturn();
     } else if (options.target) {
       const target = document.getElementById(options.target);
@@ -574,13 +566,37 @@ function renderDocument(html, nextManifest, section, options) {
         target?.scrollIntoView();
       }
       if (options.changeToken) readingPosition.hold(readingAnchor());
-    } else if (options.anchor && (!options.update || changes.lastGesture === gestureAtMount)) {
-      const restored = options.referenceReturn
+    } else if (options.anchor) {
+      let restored = options.referenceReturn
         ? readingPosition.hold(options.anchor)
         : restoreAnchor(options.anchor);
+      if (!restored && options.update && Number.isFinite(options.anchor.sectionFraction)) {
+        restored = restoreAnchor({ ...options.anchor, fraction: options.anchor.sectionFraction });
+      }
       if (options.referenceReturn) finishReferenceReturn(options.referenceReturn, restored);
-    } else if (!options.anchor) window.scrollTo(0, 0);
-    references.remember(options.referenceOrigin);
+    } else window.scrollTo(0, 0);
+  };
+  if (options.crossProjectReturn) {
+    crossProjectRestoration = {
+      record: options.crossProjectReturn,
+      snapshot: nextManifest,
+      sequence,
+    };
+  }
+  // reset() can collapse the scroll range. Restore before yielding to layout or input.
+  restorePosition();
+  article.setAttribute("aria-busy", "false");
+  canvases.onDocument();
+  decorations.sync();
+  graphics.sync();
+  selectionActions?.onDocument(manifest, currentSection);
+  outlineNavigation.index(manifest);
+  pending = null;
+  if (options.navigation && pendingNavigation === options.navigation) pendingNavigation = null;
+  references.remember(options.referenceOrigin);
+  requestAnimationFrame(() => {
+    if (disposed || !sameSnapshot(manifest, nextManifest) || sequence !== loadSequence) return;
+    if (changes.lastGesture === gestureAtMount) restorePosition();
     sections.schedule();
     activity.state.rendered(sequence);
     activity.refresh();
@@ -589,6 +605,7 @@ function renderDocument(html, nextManifest, section, options) {
 }
 
 async function jumpToChange(change, automatic = false) {
+  pendingNavigation = null;
   readingPosition.release();
   const local = document.getElementById(change.target);
   if (local && article.contains(local)) {
@@ -735,7 +752,7 @@ function sectionFor(nextManifest, anchor, target) {
     nextManifest.anchors[target] ??
     nextManifest.blocks[anchor?.key] ??
     nextManifest.canvasIdentities?.[anchor?.canvasIdentity] ??
-    nextManifest.anchors[anchor?.id] ??
+    (anchor?.id && !/^loc-\d+$/.test(anchor.id) ? nextManifest.anchors[anchor.id] : undefined) ??
     nextManifest.sections.find((section) => section.id === anchor?.section)?.id ??
     nextManifest.sections[0].id
   );
@@ -746,7 +763,50 @@ function scrollTargetTo(target, viewportY) {
   window.scrollBy({ top: rect.top - viewportY, behavior: "instant" });
 }
 
-async function navigateAnchor(target, push = true, reference = false, source = null) {
+function resolveNavigation(nextManifest, navigation) {
+  const { target, outline } = navigation;
+  if (nextManifest.anchors[target] && !/^loc-\d+$/.test(target)) return target;
+  if (outline) {
+    const match = nextManifest.outline.filter(
+      (node) => node.title === outline.title && node.level === outline.level,
+    )[outline.occurrence];
+    return match?.id ?? null;
+  }
+  return nextManifest.anchors[target] ? target : null;
+}
+
+async function loadNavigation(nextManifest, navigation, signal) {
+  const target = resolveNavigation(nextManifest, navigation);
+  if (!target) {
+    if (pendingNavigation === navigation) pendingNavigation = null;
+    return;
+  }
+  changes.queue(nextManifest, true);
+  // Track only the currently owned request. A restart invalidates its sequence;
+  // an ordinary refresh must leave that same request running without duplication.
+  const sequence = loadSequence + 1;
+  navigation.sequence = sequence;
+  try {
+    await loadSection(nextManifest, nextManifest.anchors[target], {
+      target,
+      navigation,
+      history: navigation.push,
+      referenceOrigin: navigation.origin,
+      referenceViewportY: navigation.reference ? navigation.viewportY : undefined,
+      signal,
+    });
+  } finally {
+    if (navigation.sequence === sequence) navigation.sequence = null;
+  }
+}
+
+async function navigateAnchor(
+  target,
+  push = true,
+  reference = false,
+  source = null,
+  outline = null,
+) {
   if (!manifest) return;
   readingPosition.release();
   const section = manifest.anchors[target];
@@ -754,7 +814,22 @@ async function navigateAnchor(target, push = true, reference = false, source = n
   const sourceY = source?.getBoundingClientRect().top;
   const viewportY = Number.isFinite(sourceY) ? sourceY : 90;
   const origin = reference ? readingPosition.capture(viewportY) : null;
-  if (local && article.contains(local)) {
+  const navigation = {
+    documentID: manifest.documentID,
+    target,
+    outline,
+    push,
+    reference,
+    viewportY,
+    origin,
+  };
+  pendingNavigation = navigation;
+  if (pending?.documentID === manifest.documentID && sameSnapshot(pending, serverState)) {
+    await loadNavigation(pending, navigation);
+  } else if (!sameSnapshot(manifest, serverState)) {
+    requestRefresh();
+    return;
+  } else if (local && article.contains(local)) {
     // A newer local jump must supersede an earlier remote jump still fetching.
     activity.state.cancel(loadSequence);
     loadSequence++;
@@ -769,18 +844,17 @@ async function navigateAnchor(target, push = true, reference = false, source = n
       local.scrollIntoView();
     }
     references.remember(origin);
+    pendingNavigation = null;
     if (local.dataset.noteKind === "footnote") local.focus({ preventScroll: true });
   } else if (section) {
-    await loadSection(manifest, section, {
-      target,
-      history: push,
-      referenceOrigin: origin,
-      referenceViewportY: reference ? viewportY : undefined,
-    });
-  }
+    await loadNavigation(manifest, navigation);
+  } else pendingNavigation = null;
+  // A failed explicit request also needs recovery when SSE is otherwise healthy.
+  if (pendingNavigation === navigation && navigation.sequence !== loadSequence) requestRefresh();
 }
 
 window.addEventListener("popstate", (event) => {
+  pendingNavigation = null;
   if (!manifest) return;
   readingPosition.release();
   const anchor =
@@ -816,7 +890,11 @@ outline.addEventListener("click", async (event) => {
   if (link) {
     event.preventDefault();
     drawer.close();
-    await navigateAnchor(decodeURIComponent(link.hash.slice(1)), true, true);
+    await navigateAnchor(decodeURIComponent(link.hash.slice(1)), true, true, null, {
+      title: link.dataset.outlineTitle,
+      level: Number(link.dataset.level),
+      occurrence: Number(link.dataset.outlineOccurrence),
+    });
     article.focus({ preventScroll: true });
   }
 });
@@ -920,7 +998,7 @@ activity = new ReaderActivity(document.querySelector("#reader-activity"), {
     if (articleSelection()) window.getSelection().removeAllRanges();
   },
   resume() {
-    if (pending) requestRefresh();
+    if (pending || pendingNavigation) requestRefresh();
     if (!textSelectionActive()) scheduleFontLayout();
   },
 });
@@ -982,6 +1060,7 @@ function saveOfflineSnapshot(snapshot) {
 async function refresh(signal, current, pushedState) {
   const state = pushedState ?? (await transport.get("api/state", { signal }));
   if (!current()) return;
+  if (pendingNavigation?.documentID !== state.documentID) pendingNavigation = null;
   if (!sameSession(serverState, state)) {
     activity.state.cancel(loadSequence);
     loadSequence++;
@@ -1042,51 +1121,67 @@ async function refresh(signal, current, pushedState) {
     if (!current()) return;
     pending = candidate;
   }
-  if (pending && !selectionActive()) {
-    const crossProjectReturn = !revision ? crossProjects.pendingReturn() : null;
-    const entryAnchor =
-      !revision &&
-      (!history.state?.readerDocumentID || history.state.readerDocumentID === pending.documentID)
-        ? history.state?.readerAnchor
-        : null;
-    const sameDocument = manifest?.documentID === pending.documentID;
-    const storedPosition = pending.documentID
-      ? new DocumentStorage(`flow-reader:${pending.documentID}`).read("position", null)
-      : preferences.read("position", null);
-    const anchor = revision && sameDocument ? readingAnchor() : (entryAnchor ?? storedPosition);
-    const navigationType = performance.getEntriesByType("navigation")[0]?.type;
-    const resuming =
-      !revision &&
-      anchor?.url === location.href &&
-      (Boolean(entryAnchor) || ["reload", "back_forward"].includes(navigationType));
-    const target = !revision && !resuming ? fragment() : null;
-    // New named links take precedence over a previous session's position.
-    // Reload/history navigation restores its entry; section queries are entry hints.
-    const sectionHint =
-      !revision && !resuming && new URL(location.href).searchParams.get("section");
-    const explicit =
-      !revision &&
-      (Boolean(crossProjectReturn) ||
-        Boolean(target) ||
-        Boolean(sectionHint) ||
-        navigationType === "back_forward");
-    if (!revision) awaitingEntryChange = explicit && !pending.lastChange;
-    changes.queue(pending, explicit);
-    const returnSection = crossProjectReturn?.entry.sectionId;
-    const section =
-      returnSection && pending.sections.some((item) => item.id === returnSection)
-        ? returnSection
-        : sectionHint && pending.sections.some((item) => item.id === sectionHint)
-          ? (pending.anchors[target] ?? sectionHint)
-          : sectionFor(pending, anchor, target);
-    await loadSection(pending, section, {
-      anchor,
-      target,
-      crossProjectReturn,
-      update: true,
-      signal,
-    });
-    if (current() && pending && !selectionActive()) return { retry: true };
+  if (!selectionActive()) {
+    if (
+      pendingNavigation &&
+      sameSnapshot(pending ?? manifest, state) &&
+      pendingNavigation.sequence !== loadSequence
+    ) {
+      await loadNavigation(pending ?? manifest, pendingNavigation, signal);
+      if (
+        current() &&
+        pendingNavigation &&
+        pendingNavigation.sequence !== loadSequence &&
+        !selectionActive()
+      )
+        return { retry: true };
+    }
+    if (pending && !pendingNavigation) {
+      const crossProjectReturn = !revision ? crossProjects.pendingReturn() : null;
+      const entryAnchor =
+        !revision &&
+        (!history.state?.readerDocumentID || history.state.readerDocumentID === pending.documentID)
+          ? history.state?.readerAnchor
+          : null;
+      const sameDocument = manifest?.documentID === pending.documentID;
+      const storedPosition = pending.documentID
+        ? new DocumentStorage(`flow-reader:${pending.documentID}`).read("position", null)
+        : preferences.read("position", null);
+      const anchor = revision && sameDocument ? readingAnchor() : (entryAnchor ?? storedPosition);
+      const navigationType = performance.getEntriesByType("navigation")[0]?.type;
+      const resuming =
+        !revision &&
+        anchor?.url === location.href &&
+        (Boolean(entryAnchor) || ["reload", "back_forward"].includes(navigationType));
+      const target = !revision && !resuming ? fragment() : null;
+      // New named links take precedence over a previous session's position.
+      // Reload/history navigation restores its entry; section queries are entry hints.
+      const sectionHint =
+        !revision && !resuming && new URL(location.href).searchParams.get("section");
+      const explicit =
+        !revision &&
+        (Boolean(crossProjectReturn) ||
+          Boolean(target) ||
+          Boolean(sectionHint) ||
+          navigationType === "back_forward");
+      if (!revision) awaitingEntryChange = explicit && !pending.lastChange;
+      changes.queue(pending, explicit);
+      const returnSection = crossProjectReturn?.entry.sectionId;
+      const section =
+        returnSection && pending.sections.some((item) => item.id === returnSection)
+          ? returnSection
+          : sectionHint && pending.sections.some((item) => item.id === sectionHint)
+            ? (pending.anchors[target] ?? sectionHint)
+            : sectionFor(pending, anchor, target);
+      await loadSection(pending, section, {
+        anchor,
+        target,
+        crossProjectReturn,
+        update: true,
+        signal,
+      });
+      if (current() && pending && !selectionActive()) return { retry: true };
+    }
   }
   if (manifest && !state.offline) void saveOfflineSnapshot(manifest);
   selectionActions?.connectionChanged(!state.offline);
@@ -1110,7 +1205,9 @@ const disposeTerminalBridge = installTerminalBridge({
   revision: () => revision,
   manifest: () => manifest,
   actions: () => selectionActions,
-  selectionActive,
+  // Explicit destinations retain priority over automatic editor following,
+  // including mounted targets that the bridge reaches without loadSection().
+  selectionActive: () => selectionActive() || Boolean(pendingNavigation),
   recentGesture: () => changes.recentGesture(),
   textOf,
   loadSection: (document, section) => loadSection(document, section, { terminalFollow: true }),

@@ -21,6 +21,10 @@
 body {
   margin: 0;
 }
+/* Adaptive notes project these bodies beside their references or into popovers. */
+#reader-document[data-annotation-layout] [role="doc-endnotes"] {
+  display: none;
+}
 #reader-navigation-actions {
   position: fixed;
   z-index: 30;
