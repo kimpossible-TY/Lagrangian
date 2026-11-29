@@ -1156,6 +1156,7 @@ class InMemoryTransportTests(unittest.TestCase):
         s.compiler_pool = None
         s.source_history = None
         s.source_map_timer = None
+        s.source_map_cancellation = None
         s.renderer = SimpleNamespace(close=lambda: None)
         svg = b'<svg>fixture</svg>'
         bundle = split_document('<html><body><p>text</p></body></html>', 'revision')

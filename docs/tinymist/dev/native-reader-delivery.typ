@@ -865,3 +865,16 @@ The PR #40 merge-with-main owner correction registers the following 33 non-deliv
 `tools/typst-preview-frontend/src/features/session/preview-connection.ts`,
 `tools/typst-preview-frontend/src/ws.ts`.
 Hashes are Git-derived. The 6 new test files have null base digests.
+
+The source-map recovery cancellation owner correction registers the following 8 paths from
+`3bfd4aa35b6f934b7be93ffd84a4b195a5fc129f` →
+`0c333269922638d897b932ba2e5f125b8925a5ab`:
+`openspec/changes/add-responsive-reader/specs/responsive-reader/spec.md`,
+`tools/flow-reader/flow_reader/compiler/build.py`,
+`tools/flow-reader/flow_reader/compiler/execution.py`,
+`tools/flow-reader/flow_reader/compiler/pool.py`,
+`tools/flow-reader/flow_reader/server/state.py`,
+`tools/flow-reader/tests/test_compiler_pool.py`,
+`tools/flow-reader/tests/test_server_transport_perf.py`,
+`tools/flow-reader/tests/test_source_mapping.py`.
+Hashes are Git-derived.
