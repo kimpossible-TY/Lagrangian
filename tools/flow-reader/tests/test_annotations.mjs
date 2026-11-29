@@ -7,7 +7,7 @@ import {
   labelPosition,
   TextAnnotations,
 } from "../web/rendering/annotations.js";
-import { routeConnection } from "../web/rendering/graphics/connector-routing.js";
+import { pathHits, routeConnection } from "../web/rendering/graphics/connector-routing.js";
 
 test("footnote registration groups direct callout references and preserves nested hosts", () => {
   const previousDocument = globalThis.document;
@@ -370,7 +370,81 @@ test("dense side connector still paints its path and reference dot", () => {
     annotations.connect(host, group, [], ink);
     assert.match(lines.innerHTML, /class="flow-side-connector"/);
     assert.match(lines.innerHTML, /class="flow-side-dot"/);
-    assert.match(lines.innerHTML, /d="M62,104 L692,104 L692,904 L700,904"/);
+    const dMatch = lines.innerHTML.match(/class="flow-side-connector"[^>]*d="([^"]+)"/);
+    assert.ok(dMatch, "Connector SVG path string should be emitted");
+    const routed = dMatch[1]
+      .trim()
+      .split(/\s+/u)
+      .map((token) => {
+        const [x, y] = token.slice(1).split(",").map(Number);
+        return { x, y };
+      });
+    assert.deepEqual(routed[0], point);
+    assert.deepEqual(routed.at(-1), end);
+    assert.equal(
+      pathHits(routed, localInk),
+      false,
+      "Dense side connector must avoid all local article ink instead of falling back through it",
+    );
+  } finally {
+    globalThis.getComputedStyle = previous;
+  }
+});
+
+test("side connector routes around intervening ink below host to reach displaced side note", () => {
+  const previous = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = () => ({ fontSize: "13px" });
+  try {
+    const lines = { style: {}, innerHTML: "" };
+    const host = { getBoundingClientRect: () => ({ left: 0, right: 700, top: 0, bottom: 1000 }) };
+    const record = {
+      note: { id: "displaced", getBoundingClientRect: () => ({ top: 600, bottom: 650 }) },
+      body: { getBoundingClientRect: () => ({ left: 700, right: 900, top: 600, bottom: 650 }) },
+    };
+    const group = { records: [record], left: 700, width: 200, leftNotes: false, lines };
+    const annotations = Object.assign(Object.create(TextAnnotations.prototype), {
+      sides: new Map([[host, group]]),
+      place() {},
+      rectangles: () => [{ left: 40, right: 60, top: 100, bottom: 110 }],
+    });
+    const ink = [{ left: 200, right: 560, top: 240, bottom: 320 }];
+    const localInk = ink.map((rect) => ({ ...rect, top: rect.top + 8, bottom: rect.bottom + 8 }));
+    annotations.connect(host, group, [], ink);
+    const dMatch = lines.innerHTML.match(/class="flow-side-connector"[^>]*d="([^"]+)"/);
+    assert.ok(dMatch, "Connector should route around intervening ink");
+    const routed = dMatch[1]
+      .trim()
+      .split(/\s+/u)
+      .map((token) => {
+        const [x, y] = token.slice(1).split(",").map(Number);
+        return { x, y };
+      });
+    assert.equal(pathHits(routed, localInk), false);
+  } finally {
+    globalThis.getComputedStyle = previous;
+  }
+});
+
+test("side connector omits colliding path when no obstacle-free route exists", () => {
+  const previous = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = () => ({ fontSize: "13px" });
+  try {
+    const lines = { style: {}, innerHTML: "" };
+    const host = { getBoundingClientRect: () => ({ left: 0, right: 700, top: 0, bottom: 1000 }) };
+    const record = {
+      note: { id: "blocked", getBoundingClientRect: () => ({ top: 500, bottom: 550 }) },
+      body: { getBoundingClientRect: () => ({ left: 700, right: 900, top: 500, bottom: 550 }) },
+    };
+    const group = { records: [record], left: 700, width: 200, leftNotes: false, lines };
+    const annotations = Object.assign(Object.create(TextAnnotations.prototype), {
+      sides: new Map([[host, group]]),
+      place() {},
+      rectangles: () => [{ left: 40, right: 60, top: 100, bottom: 110 }],
+    });
+    const wall = [{ left: 200, right: 240, top: -200, bottom: 1200 }];
+    annotations.connect(host, group, [], wall);
+    assert.doesNotMatch(lines.innerHTML, /class="flow-side-connector"/);
+    assert.match(lines.innerHTML, /class="flow-side-dot"/);
   } finally {
     globalThis.getComputedStyle = previous;
   }

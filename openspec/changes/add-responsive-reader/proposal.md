@@ -49,10 +49,12 @@ outset together, preserving independent grouping, other mathematical decorations
 and graphical relationships.
 
 Use the tablet's wider reading canvas instead of limiting the entire document
-to a narrow book column. Side notes reserve their measured width and height only
-within the equation or paragraph they annotate; ordinary passages regain the
-full reading width immediately before and after that row.
-Match concept 12 with a dot and connector from the annotated term to a local
+to a narrow book column. Present longer notes and footnotes in a shared outer side
+rail spending outside viewport margin before `--flow-article-side-inset`, stacking
+notes with `--flow-side-bottom-clearance` and keeping sections unparked while their
+side notes are visible; desktop browsers add Ctrl+wheel, Safari gesture and
+keyboard text scaling with selection/overlay rollback.
+Match concept 12 with a dot and collision-free connector from the annotated term to a local
 column divider, with an equation reference and retained authored formatting.
 Set concept 12 note text and mathematics to 80% of the body reading size.
 Use the same local columns for eligible footnotes and concept 1 popovers at their

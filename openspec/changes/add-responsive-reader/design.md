@@ -275,7 +275,11 @@ the existing mathematical/figure composition once against the final font. Native
 label placement, source/revision checks, 1px settings controls and normal
 one-finger scrolling remain. Remaining fingers cannot start a new gesture until
 all lift. Use article-scoped `touch-action: pan-y` and cancel only owned touch
-sequences and WebKit's native gesture events. No viewport maximum-scale cap.
+sequences and WebKit's native gesture events. Desktop trackpads and browsers
+add Ctrl+wheel (180ms settled commit), Safari `gesture*`, and Cmd/Ctrl `+`/`-`/`0`
+shortcuts using the same anchor-preserving preview/commit contract; activating a
+selection or modal overlay before the wheel settle timer fires rolls back the
+preview without writing preferences. No viewport maximum-scale cap.
 
 An opening swipe can start anywhere in the article except the outer 24px browser
 edges, interactive targets and existing selections. Resolve horizontal intent
@@ -835,24 +839,26 @@ changing presentation restores the existing label/popover sizes.
 A wide viewport does not override a
 short mannot name's label preference: keep concept 3 for those names and use
 concepts 1/12 for longer explanations. Footnotes always take concept 12 when
-eligible. Group side notes by their original equation
-or paragraph and reserve only that group's width plus the gap at the host's
-inline end. A minimum block size accommodates its stacked note bodies locally;
-note placement is bounded by that host to avoid recursive height growth.
-Apply the host reservation and first note positions in the same layout pass so
-side presentation does not expose positions left over from compact mode.
-Ordinary passages and unannotated equations keep the complete reading width.
-Each local group has a visible vertical divider spanning its annotated row.
-An unobtrusive accent leader and endpoint dot connect each marked fragment to
-that divider; route the leader above intervening text/math ink instead of
-crossing it. Show the host's actual equation number as muted reference UI and
+eligible. Eligible side notes and footnotes share one document-wide outer side
+rail positioned 20px outside the adjusted article edge, spending outside viewport
+margin first before applying `--flow-article-side-inset` to keep the readable
+body unconstrained. Stack all side-rail notes in DOM reference order with 16px
+vertical gaps and maintain `--flow-side-bottom-clearance` so stacked notes cannot
+overflow past the article bottom; keep sections unparked in `ContinuousSections`
+while any of their owned side notes remains near the viewport. Clear `--flow-article-side-inset`
+and `--flow-side-bottom-clearance` to `0px` when no eligible side notes exist.
+Each local host group draws an accent reference dot and connector to the shared
+divider, validating routes against all relevant article ink (falling back through
+coarsened band envelopes and clearance detours on dense scenes, and omitting the
+connector path rather than publishing an ink-crossing line if no clear route
+exists). Show the host's actual equation number as muted reference UI and
 retain the authored formatting without inventing explanatory prose.
 Remove generated leaders and reference UI from compact presentation and logical
-copy text. Their geometry must not increase the reserved row on every repaint.
+copy text. Their geometry must not increase article clearance on every repaint.
 When a short label shares a host with a longer side note or footnote, preserve
 its label padding and limit its placement to the text/math cell before the
 gutter. Treat those visible labels as connector obstacles. Reserve no side
-gutter for a host containing only short names.
+rail inset when only short names exist.
 
 Footnote references participate in these same groups. Resolve their bodies from
 the revision-bound section containing the original endnote, even when it is not

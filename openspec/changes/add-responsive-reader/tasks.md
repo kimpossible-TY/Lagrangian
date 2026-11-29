@@ -459,3 +459,8 @@ remote publication and physical-device/VoiceOver checks were not performed.
 ## Large document startup recovery
 
 - [x] Separate the ordinary document execution budget from interactive/source-map/diagnostic limits, identify native timeouts without private details, and verify local tests plus installed document readiness.
+
+## Shared outer side-note rail and desktop zoom review remediation
+
+- [x] Sync OpenSpec requirements and design with the shared outer rail (`--flow-article-side-inset`, `--flow-side-bottom-clearance`), outside-margin-first placement, and desktop Ctrl+wheel / Safari gesture / keyboard zoom.
+- [x] Keep off-screen sections with visible stacked side notes unparked, ensure dense/intervening side-note connectors never fall back across ink, and cancel pending wheel commits when selection or overlay state activates before timeout.

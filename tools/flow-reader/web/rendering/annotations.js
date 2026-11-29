@@ -1,6 +1,6 @@
 import { logicalTextIndex, visualFragments } from "./math/identity.js";
 import { setLanguage, uiLanguage } from "../ui/language.js";
-import { routeConnection } from "./graphics/connector-routing.js";
+import { pathHits, routeConnection } from "./graphics/connector-routing.js";
 
 export function shortAnnotation(text, rich = false) {
   const name = text.trim().replace(/\s+/gu, " ");
@@ -61,6 +61,37 @@ function inkRectangles(host) {
     ink.push(...range.getClientRects());
   }
   return ink.filter((rect) => rect.width > 0 && rect.height > 0);
+}
+
+function coarsenObstacles(rects, verticalGap = 4, horizontalGap = 16) {
+  if (!rects.length) return [];
+  const sorted = [...rects].sort((a, b) => a.top - b.top || a.left - b.left);
+  const bands = [];
+  for (const rect of sorted) {
+    const band = bands.at(-1);
+    if (!band || rect.top > band.bottom + verticalGap) {
+      bands.push({ bottom: rect.bottom, rects: [rect] });
+    } else {
+      band.bottom = Math.max(band.bottom, rect.bottom);
+      band.rects.push(rect);
+    }
+  }
+  const merged = [];
+  for (const band of bands) {
+    band.rects.sort((a, b) => a.left - b.left);
+    let current = null;
+    for (const rect of band.rects) {
+      if (!current || rect.left > current.right + horizontalGap) {
+        current = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+        merged.push(current);
+      } else {
+        current.right = Math.max(current.right, rect.right);
+        current.top = Math.min(current.top, rect.top);
+        current.bottom = Math.max(current.bottom, rect.bottom);
+      }
+    }
+  }
+  return merged;
 }
 
 export function labelPosition(target, size, bounds, obstacles) {
@@ -536,16 +567,25 @@ export class TextAnnotations {
     );
     if (lines.flowSideGeometry === key) return;
     lines.flowSideGeometry = key;
+    const fontSize = parseFloat(getComputedStyle(host).fontSize);
+    const boundsObstacles = [
+      { left: 0, right: width, top: -1000, bottom: 0 },
+      { left: 0, right: width, top: height, bottom: height + 1000 },
+    ];
+    let wordEnvelopes = null;
+    let rowEnvelopes = null;
+    let inkMinTop = Infinity;
+    let inkMaxBottom = -Infinity;
+    for (const rect of ink) {
+      if (rect.top < inkMinTop) inkMinTop = rect.top;
+      if (rect.bottom > inkMaxBottom) inkMaxBottom = rect.bottom;
+    }
     let svg = group.leftNotes
       ? `<g transform="translate(${width},0) scale(-1,1)">`
       : `<path class="flow-side-divider" d="M${divider},0 V${height}"/>`;
     for (const { record, target, note } of targets) {
       if (!target) continue;
       const end = { x: divider, y: Math.max(4, note.top - 4) };
-      const boundsObstacles = [
-        { left: 0, right: width, top: -1000, bottom: 0 },
-        { left: 0, right: width, top: height, bottom: height + 1000 },
-      ];
       const candidates = [
         [target.right + 2, target.top - 4, "north"],
         [(target.left + target.right) / 2, target.top - 4, "north"],
@@ -561,39 +601,68 @@ export class TextAnnotations {
       const spanTop = Math.min(target.top, end.y) - 16;
       const spanBottom = Math.max(target.bottom, end.y) + 16;
       const spanInk = ink.filter((rect) => rect.top < spanBottom && rect.bottom > spanTop);
-      const lineInk = ink.filter(
-        (rect) => rect.top < target.bottom + 16 && rect.bottom > target.top - 16,
-      );
-      let route, point;
-      for (const relevant of [spanInk, lineInk]) {
+      const getPasses = () => {
+        const passes = [spanInk];
+        wordEnvelopes ??= coarsenObstacles(ink, 4, 16);
+        if (wordEnvelopes.length < ink.length) passes.push(wordEnvelopes);
+        rowEnvelopes ??= coarsenObstacles(ink, 4, Infinity);
+        if (rowEnvelopes.length < wordEnvelopes.length) passes.push(rowEnvelopes);
+        return passes;
+      };
+      let route = null;
+      let point = candidates[0].point;
+      for (const obstacles of getPasses()) {
         for (const candidate of candidates) {
-          point = candidate.point;
-          route = routeConnection(
+          const result = routeConnection(
             {
               kind: "line",
-              points: [point, { x: divider - 8, y: point.y }, { x: divider - 8, y: end.y }, end],
+              points: [
+                candidate.point,
+                { x: divider - 8, y: candidate.point.y },
+                { x: divider - 8, y: end.y },
+                end,
+              ],
               start: { anchor: candidate.anchor },
               end: { anchor: "west" },
             },
-            relevant.concat(boundsObstacles),
+            obstacles.concat(boundsObstacles),
             width,
             height,
-            parseFloat(getComputedStyle(host).fontSize),
+            fontSize,
           );
-          if (route) break;
+          if (result && !pathHits(result.points, ink)) {
+            route = result;
+            point = candidate.point;
+            break;
+          }
         }
         if (route) break;
       }
-      if (!route) {
-        point = candidates[0].point;
-        route = {
-          points: [point, { x: divider - 8, y: point.y }, { x: divider - 8, y: end.y }, end],
-        };
+      if (!route && ink.length) {
+        const detourYs = [Math.max(4, inkMinTop - 6), Math.min(height - 4, inkMaxBottom + 6)];
+        for (const clearY of detourYs) {
+          for (const candidate of candidates) {
+            const detour = [
+              candidate.point,
+              { x: candidate.point.x, y: clearY },
+              { x: divider - 8, y: clearY },
+              { x: divider - 8, y: end.y },
+              end,
+            ];
+            if (!pathHits(detour, ink) && !pathHits(detour, boundsObstacles)) {
+              route = { points: detour };
+              point = candidate.point;
+              break;
+            }
+          }
+          if (route) break;
+        }
       }
-      const path = route.points.map((p, i) => `${i ? "L" : "M"}${p.x},${p.y}`).join(" ");
-      svg +=
-        `<path class="flow-side-connector" data-note="${record.note.id}" d="${path}"/>` +
-        `<circle class="flow-side-dot" cx="${point.x}" cy="${point.y}" r="2.5"/>`;
+      if (route) {
+        const path = route.points.map((p, i) => `${i ? "L" : "M"}${p.x},${p.y}`).join(" ");
+        svg += `<path class="flow-side-connector" data-note="${record.note.id}" d="${path}"/>`;
+      }
+      svg += `<circle class="flow-side-dot" cx="${point.x}" cy="${point.y}" r="2.5"/>`;
     }
     if (group.leftNotes) svg += "</g>";
     if (lines.flowSidePaint !== svg) {
