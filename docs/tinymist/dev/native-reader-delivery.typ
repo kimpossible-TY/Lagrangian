@@ -821,3 +821,9 @@ The unified native and web home owner correction registers the following 21 non-
 `tools/flow-reader/web/home/home.js`,
 `tools/flow-reader/web/home/index.html`.
 Hashes are Git-derived. The 6 new files have null base digests.
+
+The GCP Linux Rust check workflow owner correction registers the following 1 non-delivery path from
+`5b5f55a8e61a558e519cbe39550b50763c362f3e` →
+`a045fda3d4b1526f4d1d3f1b7af97855773e6370`:
+`.github/workflows/linux-rust-check.yml`.
+Hashes are Git-derived. The 1 new file has a null base digest.

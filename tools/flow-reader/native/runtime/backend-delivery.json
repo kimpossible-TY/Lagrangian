@@ -3060,6 +3060,17 @@
             "sha256": "43cb43acd5b34c8d2b2d63d3a41f0f8e440349348ff81ff5843d44e6c4b73d76"
           }
         ]
+      },
+      {
+        "revision": "a045fda3d4b1526f4d1d3f1b7af97855773e6370",
+        "baseRevision": "5b5f55a8e61a558e519cbe39550b50763c362f3e",
+        "files": [
+          {
+            "path": ".github/workflows/linux-rust-check.yml",
+            "baseSHA256": null,
+            "sha256": "7ebb3278498e590becbe4b1b87e40e523588bb86dc8bea91fd0819bf1ce0cc9f"
+          }
+        ]
       }
     ]
   }

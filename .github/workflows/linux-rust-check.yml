@@ -1,0 +1,95 @@
+name: Linux Rust & Reader check (GCP Seoul)
+
+# Optional manual-only Linux verification workflow targeting the isolated
+# self-hosted Seoul GCP Spot builder VM (`gcp-seoul-c2d-16`).
+#
+# SECURITY: This repository is public. NEVER add `pull_request`,
+# `pull_request_target`, or fork-accessible triggers to this workflow.
+# Run `lagrangian-builder start` first when the Spot VM is stopped, then:
+#   gh workflow run linux-rust-check.yml --ref <branch>
+on:
+  workflow_dispatch:
+    inputs:
+      run_clippy:
+        description: Run cargo clippy on tinymist-preview
+        required: false
+        default: false
+        type: boolean
+      run_wasm:
+        description: Check tinymist-web-compiler for wasm32-unknown-unknown
+        required: false
+        default: true
+        type: boolean
+      run_readers:
+        description: Run Python/Node reader architecture and bundle checks
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-rust-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-check:
+    name: Linux x64 Rust & WASM check
+    runs-on: [self-hosted, linux, x64, gcp-seoul-builder]
+    timeout-minutes: 30
+    env:
+      CARGO_HOME: /var/cache/gh-runner-cargo
+      SCCACHE_DIR: /var/cache/gh-runner-sccache
+      SCCACHE_CACHE_SIZE: 20G
+      RUSTFLAGS: -Dwarnings
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify toolchain
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustc --version
+          cargo --version
+          sccache --version
+          node -v
+          python3 --version
+
+      - name: Check Rust formatting
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo fmt --check --all
+
+      - name: Stage embedded preview and localization assets
+        run: |
+          yarn install --frozen-lockfile
+          node scripts/stage-tinymist-assets.mjs
+
+      - name: Check tinymist and run core Linux Rust tests
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo check --locked --bin tinymist
+          cargo test --locked -p tinymist-preview --lib
+          cargo test --locked -p tinymist-std --no-default-features --lib
+
+      - name: Run Clippy on tinymist-preview
+        if: ${{ inputs.run_clippy }}
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo clippy --locked -p tinymist-preview --lib -- -D warnings
+
+      - name: Check browser WASM compiler target
+        if: ${{ inputs.run_wasm }}
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo check --locked --target wasm32-unknown-unknown -p tinymist-web-compiler
+
+      - name: Run reader architecture and bundle checks
+        if: ${{ inputs.run_readers }}
+        run: |
+          node tools/reader-common/tests/architecture.mjs
+          python3 -B -m unittest tests/flow-app/test_reader_bundle.py -v
+
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats
