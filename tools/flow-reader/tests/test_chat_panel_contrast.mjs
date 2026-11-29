@@ -84,3 +84,69 @@ test("Chat colors and hover remain legible across themes and materials", () => {
     }
   }
 });
+
+test("Floating glass keeps a solid baseline and accessible fallbacks", () => {
+  const glass = ruleWith("#reader-chat-overlay-layer .reader-chat-panel[data-layout]", "backdrop-filter: blur(1px)");
+  assert.equal(glass.background, "var(--glass-fill)");
+  assert.equal(glass["backdrop-filter"], "var(--glass-blur)");
+  assert.equal(glass["-webkit-backdrop-filter"], "var(--glass-blur)");
+  const solid = ruleWith("#reader-chat-overlay-layer .reader-chat-panel[data-layout]", "prefers-reduced-transparency: reduce");
+  assert.equal(solid.background, "var(--glass-solid)");
+  assert.equal(solid["backdrop-filter"], "none");
+  assert.equal(ruleWith('.reader-chat-panel[data-layout="sheet"]')["max-height"], "calc(var(--reader-chat-vvh, 100dvh) - 24px - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px))");
+  assert.equal(ruleWith(".flow-equation > .reader-chat-anchor-group")["grid-row"], "1");
+  assert.equal(ruleWith(".flow-equation > .reader-chat-anchor-group")["grid-column"], "3");
+  const group = ruleWith(".reader-chat-anchor-group");
+  assert.equal(group.display, "inline-flex");
+  assert.equal(group["flex-wrap"], "wrap");
+  css.walkRules((rule) => {
+    if (rule.selector.includes(".reader-chat-anchor-group")) {
+      rule.walkDecls("height", (decl) => assert.notEqual(decl.value, "0", `Zero height in ${rule.selector}`));
+    }
+  });
+});
+
+test("Dark orb rim retains status shadows", () => {
+  const root = declarations(css.nodes.find((node) => node.selector === ":root"));
+  assert.equal(root["--reader-chat-orb-rim"], "#fff9");
+  assert.equal(ruleWith(':root[data-theme="dark"]')["--reader-chat-orb-rim"], "#ffffff28");
+  assert.equal(ruleWith(':root:not([data-theme="light"])', "prefers-color-scheme: dark")["--reader-chat-orb-rim"], "#ffffff28");
+  for (const selector of [".reader-chat-marker-orb", '.reader-chat-marker[aria-expanded="true"] .reader-chat-marker-orb']) {
+    const rule = css.nodes.find((node) => node.type === "rule" && node.selector === selector);
+    assert.match(declarations(rule)["box-shadow"], /var\(--reader-chat-orb-rim\)/);
+  }
+  const pulse = css.nodes.find((node) => node.name === "keyframes" && node.params === "reader-chat-pulse");
+  assert.match(declarations(pulse.nodes[0])["box-shadow"], /var\(--reader-chat-orb-rim\)/);
+  css.walkRules((rule) => {
+    if (rule.selector.includes(".reader-chat-marker-orb") &&
+        (rule.selector.includes('[data-theme="dark"]') || rule.parent.params?.includes("prefers-color-scheme: dark"))) {
+      assert.equal(declarations(rule)["box-shadow"], undefined, `Dark theme overrides status shadow: ${rule.selector}`);
+    }
+  });
+  assert.equal(ruleWith(":root .reader-chat-marker-orb", "forced-colors: active")["box-shadow"], "none");
+});
+
+
+test("Floating controls keep their focus and material boundaries", () => {
+  assert.equal(ruleWith(".reader-chat-panel[data-layout] textarea").padding, "0.5em 10px");
+  const focus = declarations(css.nodes.find((node) => node.selector === ".reader-chat-panel[data-layout] textarea:focus-visible"));
+  assert.equal(focus.outline, "2px solid var(--accent)");
+  assert.equal(focus["outline-offset"], "-2px");
+  assert.equal(focus["border-radius"], "8px");
+  assert.equal(focus["border-block-end-color"], "transparent");
+  assert.equal(ruleWith(".reader-chat-panel[data-layout] textarea:focus-visible", "forced-colors: active")["outline-color"], "Highlight");
+  const quote = ruleWith(".reader-chat .reader-chat-quote-toggle");
+  assert.equal(quote["min-height"], "44px");
+  assert.equal(quote["border-inline-start"], undefined);
+  const bar = declarations(css.nodes.find((node) => node.selector === ".reader-chat .reader-chat-quote-toggle::before"));
+  assert.equal(bar.width, "2.5px");
+  assert.equal(bar.background, "var(--accent)");
+  assert.equal(ruleWith('.reader-chat .reader-chat-quote-toggle:is(.is-expanded, [aria-expanded="true"])::before').height, "calc(100% - 14px)");
+  assert.equal(ruleWith(".reader-chat .reader-chat-quote-toggle::before", "forced-colors: active").background, "Highlight");
+  assert.equal(ruleWith('.reader-chat-panel[data-layout="sheet"] .reader-chat-drag-handle').display, "none");
+  css.walkRules((rule) => {
+    if (rule.selector.includes(".reader-chat-heading-actions button svg") || rule.selector.includes(".reader-chat-quick-action svg")) {
+      rule.walkDecls(/^(?:-webkit-)?backdrop-filter$/, () => assert.fail(`Nested blur in ${rule.selector}`));
+    }
+  });
+});

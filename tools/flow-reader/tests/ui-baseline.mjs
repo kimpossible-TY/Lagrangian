@@ -93,9 +93,9 @@ async function openChat(page) {
   });
   await page.locator("#reader-chat-ask").waitFor({ state: "visible" });
   await page.locator("#reader-chat-ask").click();
-  await page.locator("#first + .reader-chat textarea").waitFor({ state: "visible" });
-  await page.locator("#first + .reader-chat select[aria-label='ChatGPT model'] option[value='fixture-model']").waitFor({ state: "attached" });
-  await rendered(page, ["#first[data-reader-key] + .reader-chat", "#first + .reader-chat .reader-chat-messages", "#first + .reader-chat select[aria-label='ChatGPT model']", "#first + .reader-chat button[type=submit]"]);
+  await page.locator("#reader-chat-overlay-layer .reader-chat-panel textarea").waitFor({ state: "visible" });
+  await page.locator("#reader-chat-overlay-layer .reader-chat-panel select[aria-label='ChatGPT model'] option[value='fixture-model']").waitFor({ state: "attached" });
+  await rendered(page, ["#first[data-reader-key] .reader-chat-anchor-group .reader-chat-marker", "#reader-chat-overlay-layer .reader-chat-panel", "#reader-chat-overlay-layer .reader-chat-panel select[aria-label='ChatGPT model']", "#reader-chat-overlay-layer .reader-chat-panel button[type=submit]"]);
 }
 async function compare(page, baseline, current, diff) {
   await rm(diff, { force: true });
