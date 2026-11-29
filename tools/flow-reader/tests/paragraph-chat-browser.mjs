@@ -78,14 +78,17 @@ try {
   };
   const openSelection = async (text) => { await select(text); await page.locator("#reader-chat-ask").click(); };
   const roots = page.locator("#reader-chat-overlay-layer .reader-chat");
-  const top = () => page.locator("#second").evaluate((node) => node.getBoundingClientRect().top);
+  const top = () => page.locator("#second").evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
   const unchanged = async (before, name) => check(name, Math.abs((await top()) - before) < 0.5);
-  const preAnchorTop = await top();
   check("No anchors before first Ask", await page.locator(".reader-chat-anchor-group").count() === 0);
   await openSelection("First paragraph");
-  await unchanged(preAnchorTop, "Initial open does not reflow");
   const first = roots.first(), panel = first.locator(".reader-chat-panel"), input = first.locator("textarea"), marker = page.locator("#first .reader-chat-marker");
   await input.waitFor({ state: "visible" });
+  check("Panel is fixed outside the document", await panel.evaluate((node) => getComputedStyle(node).position === "fixed" && !!node.closest("#reader-chat-overlay-layer") && !node.closest("#reader-document")));
+  check("Header buttons have disjoint 44px targets", await first.locator(".reader-chat-heading-actions button:visible").evaluateAll((nodes) => {
+    const boxes = nodes.map((node) => node.getBoundingClientRect()).sort((a, b) => a.left - b.left);
+    return boxes.length > 1 && boxes.every((box, index) => box.width >= 44 && box.height >= 44 && (!index || boxes[index - 1].right <= box.left + 0.5));
+  }));
   const id = await first.getAttribute("data-conversation-id");
   await panel.evaluate((node) => { window.savedPanel = node; });
   check("Compact floating panel and orb", await panel.getAttribute("data-stage") === "compact" && await panel.getAttribute("data-layout") === "floating" && await marker.locator(".reader-chat-marker-orb").evaluate((node) => node.offsetWidth === 24 && node.offsetHeight === 24));
@@ -105,7 +108,11 @@ try {
   await input.fill("unsent draft");
   check("Draft disables quick actions", await quick.nth(0).isDisabled() && await quick.nth(1).isDisabled());
   await input.fill("");
-  let before = preAnchorTop;
+  let before = await top();
+  await first.getByRole("button", { name: "대화 접기" }).click();
+  await unchanged(before, "Compact close does not reflow");
+  await marker.click();
+  await unchanged(before, "Compact open does not reflow");
   const initial = await panel.boundingBox(), handle = first.locator(".reader-chat-drag-handle"), h = await handle.boundingBox();
   await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
   await page.mouse.down(); await page.mouse.move(h.x + h.width / 2 - 90, h.y + h.height / 2 + 90, { steps: 5 }); await page.mouse.up();
@@ -115,6 +122,7 @@ try {
   await handle.dblclick();
   await page.waitForTimeout(100);
   const reset = await panel.boundingBox();
+  await unchanged(before, "Reset does not reflow");
   check("Double click resets placement", Math.abs(reset.x - initial.x) < 2 && Math.abs(reset.y - initial.y) < 2);
   await quick.nth(0).click();
   await page.waitForFunction(() => document.querySelector("#reader-chat-overlay-layer .reader-chat-panel")?.dataset.stage === "expanded");
@@ -166,10 +174,20 @@ try {
     await route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"Fixture lost acknowledgment"}' });
   });
   await input.fill("Lost acknowledgment question");
+  const lostAckResponse = page.waitForResponse((res) => res.url().endsWith("/api/chat/send") && res.status() === 503);
   await first.locator("button[type=submit]").click();
+  await lostAckResponse;
   await page.waitForFunction(() => document.querySelector("#reader-chat-overlay-layer textarea")?.value === "" && document.querySelector("#reader-chat-overlay-layer .reader-chat-status")?.dataset.state === "completed");
   await first.locator("button[type=submit]").evaluate((button) => button.click());
   check("Lost acknowledgment reconciles without duplicate send", lostAckSends === 1 && (await history()).find((r) => r.conversation_id === id).thread.filter((m) => m.role === "user" && m.text === "Lost acknowledgment question").length === 1);
+  await page.unroute("**/api/chat/send");
+  await page.route("**/api/chat/send", (route) => route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"Rejected"}' }));
+  await input.fill("Rejected send retains this draft");
+  const rejectedResponse = page.waitForResponse((res) => res.url().endsWith("/api/chat/send") && res.status() === 503);
+  await first.locator("button[type=submit]").click();
+  await rejectedResponse;
+  await first.locator('.reader-chat-status[data-state="request-failed"]').waitFor();
+  check("Rejected send preserves draft and records no message", await input.inputValue() === "Rejected send retains this draft" && !(await history()).find((r) => r.conversation_id === id).thread.some((m) => m.role === "user" && m.text === "Rejected send retains this draft"));
   await page.unroute("**/api/chat/send");
   await first.getByRole("button", { name: "대화 접기" }).click();
   await unchanged(before, "Close does not reflow");
@@ -184,11 +202,21 @@ try {
   check("Escape returns to own orb", await marker.evaluate((node) => node === document.activeElement));
   before = await top(); await marker.click(); await unchanged(before, "Narrow open does not reflow");
   await first.getByRole("button", { name: "대화 접기" }).click();
-  const equationTop = () => page.locator("#equation").evaluate((node) => node.getBoundingClientRect().top);
-  const narrowBefore = await equationTop();
+  const equationTop = () => page.locator("#equation").evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
   await openSelection("second independent");
-  check("Narrow initial open does not reflow subsequent equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
   const second = roots.last(); await second.locator("textarea").waitFor({ state: "visible" });
+  await page.locator("#second .reader-chat-marker").waitFor({ state: "visible" });
+  const narrowBefore = await equationTop();
+  await second.getByRole("button", { name: "대화 접기" }).click();
+  check("Narrow compact close does not reflow equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
+  await page.locator("#second .reader-chat-marker").click();
+  check("Narrow compact open does not reflow equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
+  const sheetHandle = second.locator(".reader-chat-drag-handle"), sheetHandleBox = await sheetHandle.boundingBox();
+  await page.mouse.move(sheetHandleBox.x + sheetHandleBox.width / 2, sheetHandleBox.y + sheetHandleBox.height / 2);
+  await page.mouse.down(); await page.mouse.move(sheetHandleBox.x + sheetHandleBox.width / 2 - 50, sheetHandleBox.y + sheetHandleBox.height / 2 - 50, { steps: 5 }); await page.mouse.up();
+  check("Narrow drag gesture does not reflow equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
+  await sheetHandle.dblclick();
+  check("Narrow reset gesture does not reflow equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
   const secondPanel = second.locator(".reader-chat-panel");
   check("Narrow new conversation begins compact", await secondPanel.getAttribute("data-stage") === "compact");
   await secondPanel.evaluate((node) => { window.savedSheet = node; });
@@ -199,12 +227,10 @@ try {
   await unchanged(before, "Narrow morph does not reflow");
   check("Narrow morph does not reflow subsequent equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
   await page.evaluate(() => {
-    window.originalVisualViewport = Object.getOwnPropertyDescriptor(window, "visualViewport");
-    window.fakeVisualViewport = new EventTarget();
-    Object.assign(window.fakeVisualViewport, { height: 500, offsetTop: 40 });
-    Object.defineProperty(window, "visualViewport", { configurable: true, value: window.fakeVisualViewport });
+    window.savedViewportDescriptors = Object.fromEntries(["height", "offsetTop"].map((key) => [key, Object.getOwnPropertyDescriptor(window.visualViewport, key)]));
+    Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => 500 });
+    Object.defineProperty(window.visualViewport, "offsetTop", { configurable: true, get: () => 40 });
     window.visualViewport.dispatchEvent(new Event("resize"));
-    window.dispatchEvent(new Event("resize"));
   });
   await page.waitForTimeout(150);
   check("Visual viewport lifts sheet above keyboard", await secondPanel.evaluate((node) => {
@@ -212,10 +238,17 @@ try {
     return parseFloat(root.getPropertyValue("--reader-chat-vvh")) === 500 && parseFloat(root.getPropertyValue("--reader-chat-kb-inset")) === 304 && parseFloat(style.bottom) >= 316;
   }));
   await page.evaluate(() => {
-    if (window.originalVisualViewport) Object.defineProperty(window, "visualViewport", window.originalVisualViewport);
-    else delete window.visualViewport;
-    window.dispatchEvent(new Event("resize"));
+    for (const key of ["height", "offsetTop"]) {
+      if (window.savedViewportDescriptors[key]) Object.defineProperty(window.visualViewport, key, window.savedViewportDescriptors[key]);
+      else delete window.visualViewport[key];
+    }
+    window.visualViewport.dispatchEvent(new Event("resize"));
   });
+  await second.getByRole("button", { name: "대화 접기" }).click();
+  check("Narrow close does not reflow equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
+  await page.locator("#second .reader-chat-marker").click();
+  check("Narrow reopen does not reflow equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
+  check("Sheet is fixed outside document", await secondPanel.evaluate((node) => getComputedStyle(node).position === "fixed" && !!node.closest("#reader-chat-overlay-layer") && !node.closest("#reader-document")));
   check("Narrow morph preserves panel", await secondPanel.evaluate((node) => node === window.savedSheet));
   await marker.evaluate((node) => node.click());
   await page.waitForFunction(() => document.querySelectorAll("#reader-chat-overlay-layer .reader-chat-panel:not([hidden])").length === 1 && document.querySelector("#first .reader-chat-marker").getAttribute("aria-expanded") === "true");
@@ -250,9 +283,10 @@ try {
   await recovered.locator(".reader-chat-draft-recovery").waitFor({ state: "visible" });
   check("Failed autosave recovers without overwriting host draft", await recovered.locator("textarea").inputValue() === "Recover this failed autosave 🧮" && await recovered.locator(".reader-chat-draft-recovery pre").textContent() === "An unsent durable draft");
   await page.setViewportSize({ width: 390, height: 280 });
+  await recovered.locator(".reader-chat-draft-recovery summary").click();
   await recovered.locator(".reader-chat-draft-recovery pre").evaluate((node) => { node.textContent = "Long recovered draft ".repeat(300); });
   check("Recovered text has bounded scrolling", await recovered.locator(".reader-chat-draft-recovery pre").evaluate((node) => node.scrollHeight > node.clientHeight && getComputedStyle(node).overflowY === "auto"));
-  for (const selector of [".reader-chat-draft-recovery pre", ".reader-chat-draft-recovery button:first-of-type", ".reader-chat-draft-recovery button:last-of-type", "textarea", "button[type=submit]"]) {
+  for (const selector of [".reader-chat-draft-recovery summary", ".reader-chat-draft-recovery pre", ".reader-chat-draft-recovery button:first-of-type", ".reader-chat-draft-recovery button:last-of-type", "textarea", "button[type=submit]"]) {
     const element = recovered.locator(selector).first();
     await element.scrollIntoViewIfNeeded();
     check(`Short viewport reaches ${selector}`, await element.evaluate((node) => {
@@ -288,6 +322,37 @@ try {
   await openSelection(equationText);
   await page.locator("#equation > .reader-chat-anchor-group").waitFor({ state: "attached" });
   check("Equation number and anchor row", await page.locator("#equation").evaluate((node) => { const group = node.querySelector(".reader-chat-anchor-group"), style = getComputedStyle(group); return style.gridRowStart === "1" && style.gridColumnStart === "3" && node.querySelector(".flow-equation-number").textContent === "(1)"; }));
+  // The service normally reuses a paragraph conversation; emulate existing independent
+  // records to exercise wrapped anchors without changing persistent fixture history.
+  await page.route("**/api/chat/list", async (route) => {
+    const response = await route.fetch(), data = await response.json();
+    const original = data.conversations.find((record) => record.conversation_id === id);
+    if (original) for (let i = 0; i < 9; i++) data.conversations.push({ ...original, conversation_id: `fixture-orb-${i}` });
+    await route.fulfill({ response, json: data });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  const orbs = page.locator("#first .reader-chat-marker");
+  await orbs.nth(9).waitFor({ state: "attached" });
+  check("Wrapped orbs have distinct targets and do not overlap the next paragraph", await page.evaluate(() => {
+    const boxes = [...document.querySelectorAll("#first .reader-chat-marker")].map((node) => node.getBoundingClientRect());
+    const group = document.querySelector("#first .reader-chat-anchor-group").getBoundingClientRect();
+    const next = document.querySelector("#second").getBoundingClientRect();
+    return boxes.length === 10 && boxes.some((box) => box.top > boxes[0].top + 1) && group.bottom <= next.top + 0.5 && boxes.every((box, i) => box.width >= 44 && box.height >= 44 && boxes.slice(i + 1).every((other) => box.right <= other.left + 0.5 || other.right <= box.left + 0.5 || box.bottom <= other.top + 0.5 || other.bottom <= box.top + 0.5));
+  }));
+  const multiTop = await top();
+  for (let i = 0; i < await orbs.count(); i++) {
+    const orb = orbs.nth(i);
+    await orb.focus();
+    check(`Orb ${i} receives focus`, await orb.evaluate((node) => node === document.activeElement));
+    await page.keyboard.press("Enter");
+    check(`Orb ${i} opens its panel`, await orb.getAttribute("aria-expanded") === "true");
+    await page.keyboard.press("Escape");
+    check(`Orb ${i} regains focus`, await orb.evaluate((node) => node === document.activeElement && node.getAttribute("aria-expanded") === "false"));
+    await unchanged(multiTop, `Orb ${i} toggle does not reflow`);
+  }
+  await page.unroute("**/api/chat/list");
+  await page.setViewportSize({ width: 1280, height: 850 });
   await control({ revision: "fixture-updated" }); await page.reload(); await page.locator("#first .reader-chat-marker").click();
   check("Revision requires reselection and preserves draft", (await roots.first().locator(".reader-chat-status").textContent()).includes("다시 선택") && await roots.first().locator("textarea").inputValue() === "Draft survives resizing");
   await roots.first().getByRole("button", { name: "대화 접기" }).click(); await openSelection("First paragraph");

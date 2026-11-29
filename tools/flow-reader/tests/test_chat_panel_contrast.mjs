@@ -93,6 +93,7 @@ test("Floating glass keeps a solid baseline and accessible fallbacks", () => {
   const solid = ruleWith("#reader-chat-overlay-layer .reader-chat-panel[data-layout]", "prefers-reduced-transparency: reduce");
   assert.equal(solid.background, "var(--glass-solid)");
   assert.equal(solid["backdrop-filter"], "none");
+  assert.equal(ruleWith('.reader-chat-panel[data-layout="sheet"]')["max-height"], "calc(var(--reader-chat-vvh, 100dvh) - 24px - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px))");
   assert.equal(ruleWith(".flow-equation > .reader-chat-anchor-group")["grid-row"], "1");
   assert.equal(ruleWith(".flow-equation > .reader-chat-anchor-group")["grid-column"], "3");
 });
