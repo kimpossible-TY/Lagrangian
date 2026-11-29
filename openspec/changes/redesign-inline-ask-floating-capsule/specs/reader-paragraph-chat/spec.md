@@ -6,7 +6,7 @@ Define the zero-reflow viewport-fixed floating capsule (`>=720px`) and detached 
 
 ### Requirement: Floating attached conversation placement
 
-The HTML Reader SHALL allocate natural inline-wrapping flow height for new paragraph-end orb markers and present attached conversations as bounded viewport-fixed overlays in `#reader-chat-overlay-layer`, without panel or sheet operations moving subsequent paragraphs. This supersedes the placement clauses in `add-reader-paragraph-chat`, `redesign-inline-chat`, and `refine-reader-paragraph-chat` while retaining the latter's typography and immutable-context contracts.
+The HTML Reader SHALL allocate natural inline-wrapping height for paragraph-end orbs and show attached conversations as bounded viewport-fixed overlays in `#reader-chat-overlay-layer`, without moving subsequent paragraphs. This supersedes placement clauses in `add-reader-paragraph-chat`, [`redesign-inline-chat`](../../../redesign-inline-chat/specs/reader-paragraph-chat/spec.md), and `refine-reader-paragraph-chat`, retaining the latter's typography and immutable-context contracts.
 
 #### Scenario: Responsive placement without reflow
 
@@ -59,8 +59,8 @@ The HTML Reader SHALL allocate natural inline-wrapping flow height for new parag
 
 - **WHEN** multiple conversations are open and one is focused or opened
 - **THEN** the most recently focused or opened conversation renders on top via incremental z-index within the `90–115` band (above the `60` toolbar and below the `120` modal/dialog layer)
-- **AND** when the band reaches `115`, rebasing SHALL assign the other open panels levels from `90` through at most `114` in ascending prior z-index order, preserving relative stacking/DOM order on ties; the raised panel SHALL remain strictly above them. Counter and assignment mechanics belong to the [`raise(node)` implementation](../../../../../tools/flow-reader/web/features/paragraph-chat/controller.js).
-- **AND** even with more than 25 other open panels (more than 26 total), other panels SHALL cap at `114` and the most recently focused or opened panel SHALL receive `115`, strictly above them and below the `120` modal/dialog layer.
+- **AND** when the band reaches `115`, rebasing SHALL sort the other open panels by ascending prior z-index, retaining their existing iteration order on ties, and assign each sorted panel at zero-based index `i` the level `min(114, 90 + i)`; the raised panel SHALL remain strictly above them. Counter and assignment mechanics belong to the [`raise(node)` implementation](../../../../../tools/flow-reader/web/features/paragraph-chat/controller.js).
+- **AND** with more than 25 other open panels (more than 26 total), multiple panels SHALL share `114` and their visual order SHALL follow DOM order, even if that changes their previous relative stacking; the most recently focused or opened panel SHALL receive `115`, strictly above them and below the `120` modal/dialog layer.
 - **AND** automatic placement SHALL test the candidate against previously positioned open panels in the current layout pass using strict axis-aligned bounding-box intersection: `a.left < b.left + b.width && a.left + a.width > b.left && a.top < b.top + b.height && a.top + a.height > b.top`. On collision, it SHALL try candidates strictly downward at `initial.top + 32 * i` for `i = 1..8`, clamping each to the 12 CSS px viewport margin and selecting the first non-intersecting candidate; if all eight collide, it SHALL fall back to the clamped initial candidate. Incremental z-index controls stacking order when panels overlap so the most recently focused or opened panel appears on top. Geometry unit and browser coverage are in [`test_paragraph_chat.mjs`](../../../../../tools/flow-reader/tests/test_paragraph_chat.mjs) and [`paragraph-chat-browser.mjs`](../../../../../tools/flow-reader/tests/paragraph-chat-browser.mjs).
 
 #### Scenario: Source access and mobile sheet switching
@@ -89,7 +89,7 @@ The HTML Reader SHALL allocate natural inline-wrapping flow height for new parag
 #### Scenario: Collapse and reopen
 
 - **WHEN** the reader activates close, presses Escape, activates the open panel's orb, or switches mobile sheets
-- **THEN** the previous panel collapses without deleting the conversation and its dragged position resets; close and Escape SHALL return focus to that conversation's own connected orb, or to a connected, visible, focusable Reader document-navigation control when its section is unmounted
+- **THEN** the previous panel collapses without deleting the conversation and its dragged position resets; close and Escape SHALL return focus to that conversation's own connected orb, or to the Reader document-navigation button `#reader-menu` when its section is unmounted and that button is connected, visible and focusable; if it is unavailable, focus SHALL move to the connected, visible, focusable skip link `.reader-skip`, or to the document body made programmatically focusable as a last resort without scrolling
 - **AND** focus SHALL NOT target a detached or hidden orb; after remounting, that conversation's own orb SHALL reopen it at automatic placement with its draft, model and transcript retained.
 
 #### Scenario: Panel controls
@@ -140,7 +140,8 @@ New conversations SHALL default to GPT-6 Luna when available with xhigh reasonin
 #### Scenario: Model persistence
 
 - **WHEN** a conversation is reopened or its layout changes
-- **THEN** its saved model selection remains selected; a new conversation without a saved selection defaults to GPT-6 Luna if available, and Luna requests use xhigh reasoning.
+- **THEN** its saved model selection remains selected when available; a new conversation with no saved selection defaults to GPT-6 Luna if available, and Luna requests use xhigh reasoning.
+- **AND** if Luna or a saved model is unavailable after the catalog loads, the selection SHALL be empty and sending disabled until the reader selects an available model; no other model SHALL be chosen silently. An explicit empty selection SHALL remain empty for the current controller lifetime, distinct from an absent selection, and remove the saved session-storage entry; after a fresh controller starts with no saved entry, the Luna default is applied again if available. Non-empty explicit selections SHALL be saved per conversation in session storage, with an in-memory fallback if storage is unavailable.
 
 #### Scenario: Quick-study actions
 
