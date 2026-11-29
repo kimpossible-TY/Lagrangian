@@ -136,7 +136,7 @@ function desktopFixture(t) {
     win.dispatchEvent(event);
     return event.defaultPrevented;
   };
-  return { font, gestures, writes, anchors, styles, options, send, win };
+  return { font, gestures, writes, anchors, styles, options, send, win, doc, controls };
 }
 
 test("Ctrl wheel normalizes pixel/line/page deltas, previews and commits once after 180ms", (t) => {
@@ -187,6 +187,30 @@ test("a selection interrupts wheel preview without leaving a delayed font commit
   assert.equal(r.gestures.active, false);
   assert.deepEqual(r.writes, []);
 });
+
+for (const mode of ["selection-timer", "selectionchange", "overlay-timer"]) {
+  test(`pending wheel commit cancels on ${mode} before timer expiry`, (t) => {
+    const r = desktopFixture(t);
+    r.send("wheel", { ctrlKey: true, deltaY: -80 });
+    assert.equal(r.font.size, 20);
+    assert.equal(r.gestures.active, true);
+    if (mode === "overlay-timer") {
+      r.doc.querySelector = (key) =>
+        key.includes("dialog[open]") ? {} : (r.controls.get(key) ?? null);
+    } else {
+      r.win.getSelection = () => ({ isCollapsed: false });
+      if (mode === "selectionchange") r.doc.dispatchEvent(new Event("selectionchange"));
+    }
+    if (mode === "selectionchange") {
+      assert.equal(r.font.size, 18);
+      assert.equal(r.gestures.active, false);
+    }
+    t.mock.timers.tick(200);
+    assert.equal(r.font.size, 18);
+    assert.equal(r.gestures.active, false);
+    assert.deepEqual(r.writes, []);
+  });
+}
 
 test("a keyboard font change is not overwritten by a pending wheel commit", (t) => {
   const r = desktopFixture(t);

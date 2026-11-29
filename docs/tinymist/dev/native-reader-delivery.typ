@@ -895,3 +895,18 @@ The PR #40 review remediation (S1--S5) owner correction registers the following 
 `tools/flow-reader/tests/test_web_reader_perf.mjs`,
 `tools/flow-reader/web/features/session/recovery.js`.
 Hashes are Git-derived. The 7 new OpenSpec files have null base digests.
+
+The `e20d008c` post-merge audit remediation (side-note parking, connector routing, wheel commit guard, OpenSpec) owner correction registers the following 10 paths from
+`9c57fb6902a850c1cc42f01db6ddd9acbaee7055` →
+`78893f283425af8495e761c3c08cfec3a7d07919`:
+`openspec/changes/add-responsive-reader/design.md`,
+`openspec/changes/add-responsive-reader/proposal.md`,
+`openspec/changes/add-responsive-reader/specs/responsive-reader/spec.md`,
+`openspec/changes/add-responsive-reader/tasks.md`,
+`tools/flow-reader/tests/test_annotations.mjs`,
+`tools/flow-reader/tests/test_reading_navigation.mjs`,
+`tools/flow-reader/tests/test_web_reader_perf.mjs`,
+`tools/flow-reader/web/features/navigation/reading-navigation.js`,
+`tools/flow-reader/web/features/session/continuous-sections.js`,
+`tools/flow-reader/web/rendering/annotations.js`.
+Hashes are Git-derived.

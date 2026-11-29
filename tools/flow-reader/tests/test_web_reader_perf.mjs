@@ -794,6 +794,54 @@ test("continuous margin and park retention adapt to RTT while retaining the low/
   assert.equal(entries.filter((entry) => entry.ready).length, 6);
 });
 
+test("continuous section parking keeps an off-screen section mounted while its stacked side note is visible", (t) => {
+  globalValue(t, "window", { innerHeight: 800, getSelection: () => null });
+  globalValue(t, "innerHeight", 800);
+  globalValue(t, "document", {
+    querySelector: () => null,
+    activeElement: null,
+    createElement: () => ({ className: "", textContent: "" }),
+  });
+  const stream = Object.create(ContinuousSections.prototype);
+  Object.assign(stream, {
+    getRttMs: () => null,
+    mutate: (action) => action(),
+  });
+  const makeEntry = (index, top, notes = []) => ({
+    index,
+    ready: true,
+    node: {
+      hidden: false,
+      dataset: {},
+      style: {},
+      contains: () => false,
+      querySelector: () => null,
+      querySelectorAll: (selector) =>
+        selector === '.flow-note[data-note-mode="side"]' ? notes : [],
+      getBoundingClientRect: () => ({ top, bottom: top + 100, height: 100 }),
+      replaceChildren() {},
+      setAttribute() {},
+    },
+  });
+  const ownedSideNote = {
+    hidden: false,
+    getBoundingClientRect: () => ({ top: 200, bottom: 320 }),
+  };
+  const farHiddenSideNote = {
+    hidden: false,
+    getBoundingClientRect: () => ({ top: -4900, bottom: -4800 }),
+  };
+  const entries = [
+    makeEntry(0, -25000, [ownedSideNote]),
+    makeEntry(1, -20000, [farHiddenSideNote]),
+    ...Array.from({ length: 7 }, (_, i) => makeEntry(i + 2, 10000 + i * 200)),
+  ];
+  stream.entries = new Map(entries.map((entry) => [entry.index, entry]));
+  stream.park();
+  assert.equal(entries[0].ready, true, "Section owning a visible stacked side note stays unparked");
+  assert.equal(entries[1].ready, false, "Off-screen section with distant side note is parked");
+});
+
 function rendererHarness(Renderer) {
   const renderer = Object.create(Renderer.prototype);
   let revision = "r1",
@@ -1120,13 +1168,28 @@ function readerRefreshHarness(transport, offline, initialManifest = null) {
 
 test("open SSE retries failed section publication and respects selection holds", async () => {
   const source = readFileSync(new URL("../web/reader.js", import.meta.url), "utf8");
-  const load = source.slice(source.indexOf("async function loadSection("), source.indexOf("function sectionFor("));
-  const refresh = source.slice(source.indexOf("async function fetchManifest("), source.indexOf("const recovery ="));
+  const load = source.slice(
+    source.indexOf("async function loadSection("),
+    source.indexOf("function sectionFor("),
+  );
+  const refresh = source.slice(
+    source.indexOf("async function fetchManifest("),
+    source.indexOf("const recovery ="),
+  );
   const state = { documentID: "book", revision: "r1", service: { pid: 1, startedAt: 1 } };
   const candidate = { ...state, sections: [{ id: "one" }], anchors: {}, blocks: {} };
-  let attempts = 0, held = false, errors = 0;
+  let attempts = 0,
+    held = false,
+    errors = 0;
   const gate = deferred();
-  const reader = new Function("sameSnapshot", "sameSession", "candidate", "fetchSection", "isHeld", "onError", `
+  const reader = new Function(
+    "sameSnapshot",
+    "sameSession",
+    "candidate",
+    "fetchSection",
+    "isHeld",
+    "onError",
+    `
     let manifest = null, pending = null, serverState = null, revision, loadSequence = 0;
     let awaitingEntryChange = false, currentSection, disposed = false, shellRevision;
     const noop = () => {};
@@ -1146,11 +1209,22 @@ test("open SSE retries failed section publication and respects selection holds",
     ${load}
     ${refresh}
     return { refresh, state: () => ({ manifest, pending }) };
-  `)(sameSnapshot, sameSession, candidate, async () => {
-    attempts++;
-    if (attempts === 1) { await gate.promise; throw Error("transient"); }
-    return "body";
-  }, () => held, () => errors++);
+  `,
+  )(
+    sameSnapshot,
+    sameSession,
+    candidate,
+    async () => {
+      attempts++;
+      if (attempts === 1) {
+        await gate.promise;
+        throw Error("transient");
+      }
+      return "body";
+    },
+    () => held,
+    () => errors++,
+  );
   const h = recoveryHarness(reader.refresh);
   h.recovery.request();
   const first = h.tick();
@@ -1169,7 +1243,12 @@ test("open SSE retries failed section publication and respects selection holds",
   h.recovery.dispose();
 
   held = true;
-  const heldReader = new Function("sameSnapshot", "sameSession", "candidate", "isHeld", `
+  const heldReader = new Function(
+    "sameSnapshot",
+    "sameSession",
+    "candidate",
+    "isHeld",
+    `
     let manifest = null, pending = null, serverState = null, revision, loadSequence = 0, awaitingEntryChange = false;
     const noop = () => {};
     const activity = { state: { cancel: noop, update: noop }, refresh: noop };
@@ -1180,7 +1259,8 @@ test("open SSE retries failed section publication and respects selection holds",
     const transport = { get: async () => candidate }, selectionActive = isHeld;
     ${refresh}
     return { refresh, pending: () => pending };
-  `)(sameSnapshot, sameSession, candidate, () => held);
+  `,
+  )(sameSnapshot, sameSession, candidate, () => held);
   const selection = recoveryHarness(heldReader.refresh);
   selection.recovery.request();
   const run = selection.tick();
@@ -1477,7 +1557,10 @@ for (const phase of ["initial", "verification", "deduplication"]) {
       const cachedManifest = await (
         await h.snapshots.match(base + "api/manifest?revision=r1")
       ).json();
-      assert.equal(cachedManifest.lastChange?.token ?? null, phase === "deduplication" ? "late" : null);
+      assert.equal(
+        cachedManifest.lastChange?.token ?? null,
+        phase === "deduplication" ? "late" : null,
+      );
 
       h.snapshots.fetch = fetch;
       await h.snapshots.save();
@@ -1492,7 +1575,11 @@ for (const phase of ["initial", "verification", "deduplication"]) {
       assert.equal(savedState.changeToken, "late");
       assert.equal(savedManifest.lastChange.token, savedState.changeToken);
       await h.snapshots.save();
-      assert.deepEqual(await h.snapshots.pointer(), recovered, "Consistent saves still deduplicate");
+      assert.deepEqual(
+        await h.snapshots.pointer(),
+        recovered,
+        "Consistent saves still deduplicate",
+      );
     });
   }
 }
