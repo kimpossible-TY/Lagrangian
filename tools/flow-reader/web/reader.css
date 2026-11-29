@@ -2885,7 +2885,6 @@ math svg {
 .reader-chat [data-tooltip]::after { content: attr(data-tooltip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 4px 8px; border: 1px solid var(--glass-edge); border-radius: 8px; background: var(--glass-solid); color: var(--color-text); white-space: nowrap; font: 12px/1.4 var(--font-system); box-shadow: 0 3px 10px rgb(41 40 36 / 12%); visibility: hidden; pointer-events: none; z-index: 3; }
 .reader-chat [data-tooltip]:is(:hover, :focus-visible)::after { visibility: visible; }
 .reader-chat-anchor-group { display: inline-flex; flex-wrap: wrap; align-items: center; vertical-align: middle; max-width: 100%; }
-.reader-chat-anchor-group:has(> .reader-chat-anchor:only-child) { height: 0; }
 .reader-chat-anchor-group .reader-chat-anchor { margin: 0; vertical-align: middle; }
 .reader-chat .reader-chat-marker { min-width: 44px; min-height: 44px; }
 .reader-chat-marker-orb { box-sizing: border-box; display: block; width: 24px; height: 24px; border: 1px solid var(--glass-edge); border-radius: 50%; background: var(--glass-solid); box-shadow: 0 2px 7px #0002, inset 0 1px 2px var(--reader-chat-orb-rim); }

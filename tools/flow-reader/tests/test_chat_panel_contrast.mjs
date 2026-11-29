@@ -96,7 +96,14 @@ test("Floating glass keeps a solid baseline and accessible fallbacks", () => {
   assert.equal(ruleWith('.reader-chat-panel[data-layout="sheet"]')["max-height"], "calc(var(--reader-chat-vvh, 100dvh) - 24px - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px))");
   assert.equal(ruleWith(".flow-equation > .reader-chat-anchor-group")["grid-row"], "1");
   assert.equal(ruleWith(".flow-equation > .reader-chat-anchor-group")["grid-column"], "3");
-  assert.equal(ruleWith(".reader-chat-anchor-group:has(> .reader-chat-anchor:only-child)").height, "0");
+  const group = ruleWith(".reader-chat-anchor-group");
+  assert.equal(group.display, "inline-flex");
+  assert.equal(group["flex-wrap"], "wrap");
+  css.walkRules((rule) => {
+    if (rule.selector.includes(".reader-chat-anchor-group")) {
+      rule.walkDecls("height", (decl) => assert.notEqual(decl.value, "0", `Zero height in ${rule.selector}`));
+    }
+  });
 });
 
 test("Dark orb rim retains status shadows", () => {

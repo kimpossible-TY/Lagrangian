@@ -81,11 +81,23 @@ try {
   const top = () => page.locator("#second").evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
   const unchanged = async (before, name) => check(name, Math.abs((await top()) - before) < 0.5);
   check("No anchors before first Ask", await page.locator(".reader-chat-anchor-group").count() === 0);
-  const beforeFirstAsk = await top();
   await openSelection("First paragraph");
   const first = roots.first(), panel = first.locator(".reader-chat-panel"), input = first.locator("textarea"), marker = page.locator("#first .reader-chat-marker");
   await input.waitFor({ state: "visible" });
-  await unchanged(beforeFirstAsk, "First Ask does not reflow");
+  const firstMarkerFits = () => marker.evaluate((node) => {
+    const box = node.getBoundingClientRect(), next = document.querySelector("#second").getBoundingClientRect();
+    const paragraph = document.querySelector("#first").getBoundingClientRect();
+    return box.width >= 44 && box.height >= 44 && box.bottom <= next.top + 0.5 && box.right <= paragraph.right + 0.5;
+  });
+  check("First orb fits before the next paragraph", await firstMarkerFits());
+  await page.locator("#first").evaluate((node) => { node.style.width = "44px"; });
+  check("First orb wraps without overlap or clipping", await firstMarkerFits() && await marker.evaluate((node) => {
+    const range = document.createRange();
+    const text = document.querySelector("#first").firstChild;
+    range.selectNodeContents(text);
+    return node.getBoundingClientRect().top >= range.getBoundingClientRect().bottom - 0.5;
+  }));
+  await page.locator("#first").evaluate((node) => { node.style.removeProperty("width"); });
   check("Panel is fixed outside the document", await panel.evaluate((node) => getComputedStyle(node).position === "fixed" && !!node.closest("#reader-chat-overlay-layer") && !node.closest("#reader-document")));
   check("Header buttons have disjoint 44px targets", await first.locator(".reader-chat-heading-actions button:visible").evaluateAll((nodes) => {
     const boxes = nodes.map((node) => node.getBoundingClientRect()).sort((a, b) => a.left - b.left);
@@ -245,6 +257,8 @@ try {
     window.visualViewport.dispatchEvent(new Event("resize"));
   });
   await page.waitForTimeout(150);
+  await unchanged(before, "Keyboard resize does not reflow");
+  check("Keyboard resize does not reflow equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
   check("Visual viewport lifts sheet above keyboard", await secondPanel.evaluate((node) => {
     const style = getComputedStyle(node), root = style;
     return parseFloat(root.getPropertyValue("--reader-chat-vvh")) === 500 && parseFloat(root.getPropertyValue("--reader-chat-kb-inset")) === 304 && parseFloat(style.bottom) >= 316;
@@ -256,6 +270,8 @@ try {
     }
     window.visualViewport.dispatchEvent(new Event("resize"));
   });
+  await unchanged(before, "Keyboard dismissal does not reflow");
+  check("Keyboard dismissal does not reflow equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
   await second.getByRole("button", { name: "대화 접기" }).click();
   check("Narrow close does not reflow equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
   await page.locator("#second .reader-chat-marker").click();

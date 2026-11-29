@@ -7,7 +7,7 @@ This redesign addresses two coupled user goals for attached Ask conversations:
 
 ## Goals
 
-- Eliminate document reflow when opening, morphing, resizing, or closing attached Ask conversations across desktop (`>=720px`) and mobile (`<720px`) viewports.
+- Eliminate document reflow when opening, morphing, dragging, resizing, or closing any attached floating panel or bottom sheet across desktop (`>=720px`) and mobile (`<720px`) viewports. Newly attached paragraph-end orb markers allocate natural inline-wrapping flow height so their 44x44px touch targets never overlap each other or subsequent paragraphs.
 - Provide a draggable floating panel on desktop (so readers can move a panel aside when comparing adjacent equations, notes, or figures) and a keyboard-aware detached bottom sheet on mobile.
 - Surface the two quick-study icon actions inline in the compact composer bar with deterministic guards and no draft clobbering.
 
