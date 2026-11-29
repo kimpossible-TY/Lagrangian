@@ -43,15 +43,16 @@ The HTML Reader SHALL allocate natural inline-wrapping flow height for new parag
 - **THEN** when right-margin space fits (`anchor.right + 16 + width <= viewport.width - 12`), the primary initial candidate aligns the panel's left edge 16 CSS px to the right of the orb's right edge and its top edge 12 CSS px above the orb's top edge; when right-margin space does not fit, the fallback initial candidate aligns the panel's right edge to the orb's right edge and its top edge 12 CSS px below the orb's bottom edge; both initial candidates are clamped to the 12 CSS px viewport margin before applying collision offsets.
 - **WHEN** the document scrolls or a mounted anchor moves
 - **THEN** an automatically placed panel follows the recomputed anchor-relative candidate subject to clamping, while a dragged panel retains its viewport position subject to resize clamping
-- **AND** an offscreen anchor remains identified by the quote chip defined under “Panel controls”; its source action SHALL navigate through the section owner, mounting the attached paragraph if needed before scrolling it into view, without closing the panel or changing its draft; anchor movement alone never scrolls the document.
+- **AND** an offscreen anchor remains identified by the quote chip defined under “Panel controls”; activating `.reader-chat-source` SHALL call `scrollIntoView({ block: 'center' })` on that conversation's mounted `.reader-chat-marker` orb without closing the panel or changing its draft; anchor movement alone never scrolls the document.
 
 #### Scenario: Temporary section unmounting and remounting
 
 - **WHEN** an attached paragraph's section temporarily unmounts or is replaced
 - **THEN** the conversation SHALL remain attached, retaining its mounted overlay panel, open or collapsed state, draft, model and transcript; an unmounted orb alone SHALL NOT make the attachment unresolved
-- **AND** automatic floating placement without a mounted anchor SHALL use a bounded viewport fallback; a dragged panel SHALL retain its clamped viewport position.
-- **WHEN** the section owner remounts the attached paragraph, including after explicit source navigation
-- **THEN** the conversation's own orb SHALL remount at that paragraph; automatic placement SHALL resume anchor following while a dragged panel retains its clamped position
+- **AND** automatic floating placement without a mounted anchor SHALL pass the synthetic anchor `{ right: viewport.width, top: 12, bottom: 12 }` to `panelPosition`, yielding the clamped top-right viewport fallback `(viewport.width - width - 12, 24)` unless offset by obstacles (subject to viewport clamping); a dragged panel SHALL retain its clamped viewport position.
+- **AND** activating `.reader-chat-source` while the attached paragraph is unmounted from `#reader-document` SHALL be a safe no-op without failing or throwing, preserving the mounted overlay panel, draft, model, transcript and attached state.
+- **WHEN** `#reader-document` later remounts the attached paragraph
+- **THEN** the controller SHALL remount the conversation's own orb at that paragraph; automatic placement SHALL resume anchor following while a dragged panel retains its clamped position
 - **AND** activating the remounted orb SHALL reopen a collapsed conversation at automatic placement with its retained draft, model and transcript.
 
 #### Scenario: Multiple panels
@@ -60,7 +61,7 @@ The HTML Reader SHALL allocate natural inline-wrapping flow height for new parag
 - **THEN** the most recently focused or opened conversation renders on top via incremental z-index within the `90–115` band (above the `60` toolbar and below the `120` modal/dialog layer)
 - **AND** when the band reaches `115`, rebasing SHALL assign the other open panels levels from `90` through at most `114` in ascending prior z-index order, preserving relative stacking/DOM order on ties; the raised panel SHALL remain strictly above them. Counter and assignment mechanics belong to the [`raise(node)` implementation](../../../../../tools/flow-reader/web/features/paragraph-chat/controller.js).
 - **AND** even with more than 25 other open panels (more than 26 total), other panels SHALL cap at `114` and the most recently focused or opened panel SHALL receive `115`, strictly above them and below the `120` modal/dialog layer.
-- **AND** initial automatic placement offsets vertically by 32px per collision attempt with another open panel (up to 8 attempts), clamps to bounds, and falls back to the clamped initial candidate if no clear candidate is found; incremental z-index controls stacking order when panels overlap so the most recently focused or opened panel appears on top.
+- **AND** automatic placement SHALL test the candidate against previously positioned open panels in the current layout pass using strict axis-aligned bounding-box intersection: `a.left < b.left + b.width && a.left + a.width > b.left && a.top < b.top + b.height && a.top + a.height > b.top`. On collision, it SHALL try candidates strictly downward at `initial.top + 32 * i` for `i = 1..8`, clamping each to the 12 CSS px viewport margin and selecting the first non-intersecting candidate; if all eight collide, it SHALL fall back to the clamped initial candidate. Incremental z-index controls stacking order when panels overlap so the most recently focused or opened panel appears on top. Geometry unit and browser coverage are in [`test_paragraph_chat.mjs`](../../../../../tools/flow-reader/tests/test_paragraph_chat.mjs) and [`paragraph-chat-browser.mjs`](../../../../../tools/flow-reader/tests/paragraph-chat-browser.mjs).
 
 #### Scenario: Source access and mobile sheet switching
 
@@ -145,8 +146,8 @@ New conversations SHALL default to GPT-6 Luna when available with xhigh reasonin
 
 - **WHEN** the draft is empty and the conversation has a model, is resolved, does not need reselection and is not streaming
 - **THEN** two custom SVG icon buttons with a `1.6px` rounded monoline stroke appear inline in `.reader-chat-composer-actions`, with `aria-label` and frosted `data-tooltip` matching their labels
-- **AND** `자세히 설명` ("Explain in detail") sends exactly `이 구절과 수식의 의미와 전개 과정을 자세히 설명해 주세요.`
-- **AND** `삭제해도 되는지` ("Can this be omitted?") sends exactly `이 부분을 삭제하거나 생략해도 전체 논리와 전개에 문제가 없는지 검토해 주세요.`.
+- **AND** `자세히 설명` ("Explain in detail") sends exactly `이 구절과 수식의 의미와 전개 과정을 자세히 설명해 주세요.` ("Please explain the meaning and derivation of this passage and its equations in detail.")
+- **AND** `삭제해도 되는지` ("Can this be omitted?") sends exactly `이 부분을 삭제하거나 생략해도 전체 논리와 전개에 문제가 없는지 검토해 주세요.` ("Please review whether deleting or omitting this part causes any problem in the overall logic and exposition.").
 
 #### Scenario: Quick-study guard
 
