@@ -128,6 +128,7 @@ test("Dark orb rim retains status shadows", () => {
 
 
 test("Floating controls keep their focus and material boundaries", () => {
+  assert.equal(ruleWith(".reader-chat-panel[data-layout] textarea").padding, "0.5em 10px");
   const focus = declarations(css.nodes.find((node) => node.selector === ".reader-chat-panel[data-layout] textarea:focus-visible"));
   assert.equal(focus.outline, "2px solid var(--accent)");
   assert.equal(focus["outline-offset"], "-2px");

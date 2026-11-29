@@ -140,6 +140,10 @@ try {
   check("Double click resets placement", Math.abs(reset.x - initial.x) < 2 && Math.abs(reset.y - initial.y) < 2);
   await page.waitForFunction(() => { const button = document.querySelector("[data-quick-prompt=explain]"); return button && !button.disabled; });
   await quick.nth(0).click();
+  check("Quick-study send retains focus in panel", await quick.nth(0).isDisabled() && await panel.evaluate((node) => node.contains(document.activeElement) && document.activeElement === node.querySelector("textarea")));
+  await page.keyboard.press("Escape");
+  check("Escape after quick-study returns focus to own orb", await panel.isHidden() && await marker.evaluate((node) => node === document.activeElement));
+  await marker.click();
   await page.waitForFunction(() => document.querySelector("#reader-chat-overlay-layer .reader-chat-panel")?.dataset.stage === "expanded");
   await page.waitForFunction(() => document.querySelector("#reader-chat-overlay-layer .reader-chat-status")?.dataset.state === "completed");
   await control({ mode: "markdown" });

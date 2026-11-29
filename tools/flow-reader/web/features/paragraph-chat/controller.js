@@ -369,6 +369,7 @@ export class ParagraphChatController {
         this.updateSend(node);
         if (button.disabled) return;
         input.value = prompt;
+        input.focus({ preventScroll: true });
         this.send(id);
       });
       return button;
