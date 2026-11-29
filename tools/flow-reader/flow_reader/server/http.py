@@ -10,6 +10,7 @@ import json
 import time
 from urllib.parse import parse_qs, urlsplit, unquote
 from flow_reader.resources import READER_ROOT as HERE
+from flow_reader.compiler.pool import checked_known_digests
 from flow_reader.errors import RevisionChanged
 from flow_reader.services.editor_sync import UNSPECIFIED_EDITOR
 from flow_reader.server.assets import reader_assets
@@ -19,6 +20,7 @@ from flow_reader.services.cross_project_refs import CrossProjectPreviewService, 
 
 
 IMMUTABLE = "public, max-age=31536000, immutable"
+COMPRESSIBLE_STATIC_SUFFIXES = frozenset({".js", ".css", ".html", ".webmanifest"})
 EVENT_KEEPALIVE_SECONDS = 15.0
 EVENT_LIFETIME_SECONDS = 55.0
 EVENT_SHARED_CHECK_SECONDS = 0.25
@@ -58,6 +60,47 @@ def _file_gzip(path, stamp, size):
 def file_gzip(path):
     stat = path.stat()
     return _file_gzip(path, stat.st_mtime_ns, stat.st_size)
+
+
+def etag_matches(headers, etag):
+    """Match strong, weak, or wildcard If-None-Match validators."""
+    return any(tag.strip() in {etag, "W/" + etag, "*"} for tag in headers.get("If-None-Match", "").split(","))
+
+
+def static_asset_payload(asset, headers, *, suffixes=COMPRESSIBLE_STATIC_SUFFIXES):
+    """Return encoded static asset bytes and whether gzip Content-Encoding applies."""
+    compressed = asset.suffix in suffixes and accepts_gzip(headers)
+    return (file_gzip(asset) if compressed else asset.read_bytes()), compressed
+
+
+def send_transport_headers(
+    handler,
+    *,
+    content_type,
+    content_length=None,
+    cache="no-store",
+    compressed=False,
+    etag=None,
+    extra_headers=(),
+):
+    """Write shared HTTP/1.1 framing, caching, compression, and security headers."""
+    if handler.command == "POST" and not getattr(handler, "body_consumed", False):
+        handler.close_connection = True
+    if handler.close_connection:
+        handler.send_header("Connection", "close")
+    if etag:
+        handler.send_header("ETag", etag)
+    handler.send_header("Content-Type", content_type)
+    if content_length is not None:
+        handler.send_header("Content-Length", str(content_length))
+    handler.send_header("Cache-Control", cache)
+    handler.send_header("X-Content-Type-Options", "nosniff")
+    handler.send_header("Vary", "Accept-Encoding")
+    if compressed:
+        handler.send_header("Content-Encoding", "gzip")
+    for key, value in extra_headers:
+        handler.send_header(key, value)
+    handler.end_headers()
 
 
 def tune_socket(connection):
@@ -177,6 +220,8 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                 return self.respond(b"Origin does not match the reader", "text/plain", 403)
             if path in chat_actions and not origin:
                 return self.respond(b"Reader origin is required", "text/plain", 403)
+            if path in compiler_actions and not compiler_pool:
+                return self.respond(b"Browser compilation is disabled", "text/plain", 503)
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 return self.respond(b"Expected application/json", "text/plain", 415)
             try:
@@ -234,8 +279,6 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                     else:
                         result = chat.mutate(request, action)
                 elif path in compiler_actions:
-                    if not compiler_pool:
-                        return self.respond(b"Browser compilation is disabled", "text/plain", 503)
                     if path == "/api/compiler/register":
                         result = compiler_pool.register(request.get("engine"), request.get("name", "Browser"),
                                                         request.get("recovery"), request.get("diagnosticsVersion", 0))
@@ -247,9 +290,10 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                             result = state.compiler_diagnostics.start(worker, request.get("mode"))
                         elif path == "/api/compiler/poll":
                             known = request.get("knownDigests")
-                            if "knownDigests" in request and (not isinstance(known, list) or len(known) > 8192
-                                    or any(not isinstance(digest, str) or len(digest) > 128 for digest in known)):
-                                raise ValueError("Invalid known digests")
+                            if "knownDigests" in request:
+                                if not isinstance(known, list):
+                                    raise ValueError("Invalid known digests")
+                                known = checked_known_digests(known)
                             try:
                                 parameters = inspect.signature(compiler_pool.poll).parameters
                             except (TypeError, ValueError):
@@ -430,6 +474,8 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                         self.wfile.flush()
                         heartbeat = now + EVENT_KEEPALIVE_SECONDS
                     if now >= deadline:
+                        self.wfile.write(b"event: rotate\ndata: {}\n\n")
+                        self.wfile.flush()
                         return
                     state.wait_for_event(version, min(EVENT_SHARED_CHECK_SECONDS, deadline - now,
                                                       max(0, heartbeat - now)))
@@ -487,8 +533,7 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                 return self.respond(json.dumps(config).encode(), "application/json")
             if compiler_assets and path in compiler_assets.routes:
                 payload, content_type, compressed, cache, etag = compiler_assets.response(path, url.query, self.headers)
-                if cache != IMMUTABLE and any(tag.strip() in {etag, "W/" + etag, "*"}
-                        for tag in self.headers.get("If-None-Match", "").split(",")):
+                if cache != IMMUTABLE and etag_matches(self.headers, etag):
                     return self.respond(b"", content_type, 304, compressed=compressed, cache=cache, etag=etag)
                 return self.respond(payload, content_type, compressed=compressed, cache=cache, etag=etag)
             if path == "/service-worker.js":
@@ -529,8 +574,7 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                         compressed = accepts_gzip(self.headers)
                         payload = state.manifest_compressed if compressed else state.manifest_json
                         etag = '"' + hashlib.sha256(payload).hexdigest() + '"'
-                        if cache == "no-cache" and any(tag.strip() in {etag, "W/" + etag, "*"}
-                                for tag in self.headers.get("If-None-Match", "").split(",")):
+                        if cache == "no-cache" and etag_matches(self.headers, etag):
                             return self.respond(b"", "application/json", 304, compressed=compressed, cache=cache, etag=etag)
                         return self.respond(payload, "application/json", compressed=compressed, cache=cache, etag=etag)
                     identifier = path.removeprefix("/api/sections/")
@@ -564,17 +608,14 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                     return self.respond(payload, "text/html; charset=utf-8", compressed=compressed)
             if path in assets:
                 asset, content_type = assets[path]
-                compressed = asset.suffix in {".js", ".css", ".html", ".webmanifest"} and accepts_gzip(self.headers)
-                return self.respond(file_gzip(asset) if compressed else asset.read_bytes(), content_type,
-                                    compressed=compressed)
+                payload, compressed = static_asset_payload(asset, self.headers)
+                return self.respond(payload, content_type, compressed=compressed)
             if path in vendor_routes:
                 asset = vendor_routes[path]
                 content_type = {".js": "text/javascript; charset=utf-8", ".woff2": "font/woff2",
                                 ".json": "application/json"}.get(asset.suffix, "text/plain; charset=utf-8")
-                compressed = asset.suffix == ".js" and accepts_gzip(self.headers)
-                content = asset.read_bytes()
-                return self.respond(file_gzip(asset) if compressed else content, content_type,
-                                    compressed=compressed, cache="public, max-age=31536000, immutable")
+                payload, compressed = static_asset_payload(asset, self.headers, suffixes=(".js",))
+                return self.respond(payload, content_type, compressed=compressed, cache=IMMUTABLE)
             self.respond(b"Not found", "text/plain", 404)
 
         def respond(self, content, content_type, code=200, compressed=False, cache="no-store", *, compress=False, etag=None):
@@ -582,25 +623,19 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                 content, compressed = gzip.compress(content, mtime=0), True
             if code >= 400 or self.command == "POST":
                 cache = "no-store"
-            if self.command == "POST" and not getattr(self, "body_consumed", False):
-                self.close_connection = True
             self.send_response(code)
-            if self.close_connection:
-                self.send_header("Connection", "close")
-            if etag:
-                self.send_header("ETag", etag)
-            self.send_header("Content-Type", content_type)
-            if code != 304:
-                self.send_header("Content-Length", str(len(content)))
-            self.send_header("Cache-Control", cache)
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "same-origin")
+            extra = [("Referrer-Policy", "same-origin")]
             if getattr(self, "native_input_binding", None):
-                self.send_header("X-Native-Input-ID", self.native_input_binding)
-            self.send_header("Vary", "Accept-Encoding")
-            if compressed:
-                self.send_header("Content-Encoding", "gzip")
-            self.end_headers()
+                extra.append(("X-Native-Input-ID", self.native_input_binding))
+            send_transport_headers(
+                self,
+                content_type=content_type,
+                content_length=None if code == 304 else len(content),
+                cache=cache,
+                compressed=compressed,
+                etag=etag,
+                extra_headers=extra,
+            )
             if self.command != "HEAD" and code != 304:
                 self.wfile.write(content)
 

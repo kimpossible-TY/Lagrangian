@@ -46,7 +46,16 @@ function recoveryHarness(refresh, events = true) {
   class Events {
     constructor(path) {
       this.path = path;
+      this.eventListeners = new Map();
       sources.push(this);
+    }
+    addEventListener(type, handler) {
+      const list = this.eventListeners.get(type) ?? [];
+      list.push(handler);
+      this.eventListeners.set(type, list);
+    }
+    emit(type, payload = {}) {
+      for (const handler of this.eventListeners.get(type) ?? []) handler(payload);
     }
     close() {
       this.closed = true;
@@ -219,6 +228,38 @@ test("missing or throwing EventSource retains a single polling timer", async (t)
   await h.tick();
   assert.equal(h.timers.size, 1);
   assert.equal(h.delay(), 3000);
+  h.recovery.dispose();
+});
+
+test("SSE server rotation reconnects cleanly without failure backoff or polling fallback", async () => {
+  const h = recoveryHarness(async () => {});
+  h.recovery.request();
+  await h.tick();
+  for (let cycle = 0; cycle < 10; cycle++) {
+    const source = h.sources.at(-1);
+    source.open();
+    source.emit("rotate");
+    assert.equal(source.closed, true);
+    assert.equal(h.recovery.eventsFailures, 0);
+    assert.equal(h.recovery.eventsRetryAt, 0);
+    assert.equal(h.sources.length, cycle + 2);
+    assert.equal(h.timers.size, 0);
+  }
+  const latest = h.sources.at(-1);
+  latest.open();
+  await flush();
+  assert.equal(h.timers.size, 0, "Rotation cycles must never fall back to polling");
+  // A transient error followed by a successful reconnect resets SSE failure counters.
+  latest.onerror();
+  assert.equal(h.recovery.eventsFailures, 1);
+  assert.ok(h.recovery.eventsRetryAt > 0);
+  const recovered = h.recovery;
+  recovered.eventsRetryAt = 0;
+  recovered.connectEvents();
+  const replacement = h.sources.at(-1);
+  replacement.open();
+  assert.equal(recovered.eventsFailures, 0);
+  assert.equal(recovered.eventsRetryAt, 0);
   h.recovery.dispose();
 });
 
