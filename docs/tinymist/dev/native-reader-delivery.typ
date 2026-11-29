@@ -795,3 +795,41 @@ The updater launch-window signal owner correction registers the following 3 path
 `scripts/mac/auto-update-engine.sh`,
 `scripts/mac/test-auto-update-engine.sh`.
 Hashes are Git-derived.
+
+The tailnet viewer performance owner correction registers the following 33 paths from
+`160eae957fa1413124e1668e9d73719e17092816` →
+`ef191279b9b97b125bd5b475440601618c56836d`:
+`crates/tinymist/src/tool/preview/http.rs`,
+`tools/flow-reader/flow_reader/compiler/pool.py`,
+`tools/flow-reader/flow_reader/compiler/snapshot.py`,
+`tools/flow-reader/flow_reader/document/sections.py`,
+`tools/flow-reader/flow_reader/server/cli.py`,
+`tools/flow-reader/flow_reader/server/compiler_assets.py`,
+`tools/flow-reader/flow_reader/server/home.py`,
+`tools/flow-reader/flow_reader/server/http.py`,
+`tools/flow-reader/flow_reader/server/preview_proxy.py`,
+`tools/flow-reader/flow_reader/server/routing.py`,
+`tools/flow-reader/flow_reader/server/state.py`,
+`tools/flow-reader/terminal/host.mjs`,
+`tools/flow-reader/terminal/sixel.mjs`,
+`tools/flow-reader/tests/test_perf_integration.py`,
+`tools/flow-reader/tests/test_server_transport_perf.py`,
+`tools/flow-reader/tests/test_terminal_perf.mjs`,
+`tools/flow-reader/tests/test_wasm_delta_client.mjs`,
+`tools/flow-reader/tests/test_wasm_delta_sync.py`,
+`tools/flow-reader/tests/test_web_reader_perf.mjs`,
+`tools/flow-reader/web/compiler/client.js`,
+`tools/flow-reader/web/compiler/runtime.js`,
+`tools/flow-reader/web/compiler/worker.js`,
+`tools/flow-reader/web/features/session/continuous-sections.js`,
+`tools/flow-reader/web/features/session/offline-worker.js`,
+`tools/flow-reader/web/features/session/recovery.js`,
+`tools/flow-reader/web/features/session/transport.js`,
+`tools/flow-reader/web/reader.js`,
+`tools/flow-reader/web/rendering/graphics/annotations.js`,
+`tools/flow-reader/web/rendering/graphics/canvases.js`,
+`tools/flow-reader/web/rendering/math/decorations.js`,
+`tools/typst-preview-frontend/src/features/session/preview-connection.test.ts`,
+`tools/typst-preview-frontend/src/features/session/preview-connection.ts`,
+`tools/typst-preview-frontend/src/ws.ts`.
+The 6 new test files have null base digests. Hashes are Git-derived.
