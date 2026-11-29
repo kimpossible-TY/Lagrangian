@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from flow_reader.resources import READER_ROOT
 from flow_reader.server.assets import CONTENT_TYPES
-from flow_reader.server.http import accepts_gzip, file_gzip, reject_get_body
+from flow_reader.server.http import reject_get_body, send_transport_headers, static_asset_payload
 from flow_reader.services.homepage import LOOPBACK_HOST, reader_url
 from flow_reader.services.chat_auth import ChatProviderError
 from flow_reader.services.home_account import OAUTH_OPERATIONS
@@ -103,23 +103,21 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
         def respond(self, body, status=200, *, mime="application/json; charset=utf-8", cookie=None, compressed=False):
             if not isinstance(body, bytes):
                 body = json.dumps(body, ensure_ascii=False).encode()
-            if self.command == "POST" and not getattr(self, "body_consumed", False):
-                self.close_connection = True
             self.send_response(status)
-            if self.close_connection:
-                self.send_header("Connection", "close")
-            if compressed:
-                self.send_header("Content-Encoding", "gzip")
-            self.send_header("Vary", "Accept-Encoding")
-            self.send_header("Content-Type", mime)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+            extra = [
+                ("Referrer-Policy", "no-referrer"),
+                ("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),
+            ]
             if cookie is not None:
-                self.send_header("Set-Cookie", self.cookie(cookie))
-            self.end_headers()
+                extra.append(("Set-Cookie", self.cookie(cookie)))
+            send_transport_headers(
+                self,
+                content_type=mime,
+                content_length=len(body),
+                cache="no-store",
+                compressed=compressed,
+                extra_headers=extra,
+            )
             if self.command != "HEAD":
                 self.wfile.write(body)
 
@@ -132,9 +130,8 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
             # No host callback, document shell, worker or offline fallback.
             if path in assets and not urlsplit(self.path).query:
                 asset = assets[path]
-                compressed = asset.suffix in {".js", ".css", ".html", ".webmanifest"} and accepts_gzip(self.headers)
-                return self.respond(file_gzip(asset) if compressed else asset.read_bytes(),
-                                    mime=CONTENT_TYPES[asset.suffix], compressed=compressed)
+                payload, compressed = static_asset_payload(asset, self.headers)
+                return self.respond(payload, mime=CONTENT_TYPES[asset.suffix], compressed=compressed)
             try:
                 if path in {"/api/home/documents", "/api/home/status"}:
                     return self.respond(inventory.snapshot(local=self.eligible()))

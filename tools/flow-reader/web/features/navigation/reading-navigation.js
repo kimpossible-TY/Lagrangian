@@ -313,6 +313,13 @@ export class ReaderGestures {
       },
       { signal },
     );
+    document.addEventListener(
+      "selectionchange",
+      () => {
+        if (["wheel", "gesture"].includes(this.state?.kind) && this.selected()) this.cancel();
+      },
+      { signal },
+    );
     let viewportWidth = document.documentElement.clientWidth;
     window.addEventListener(
       "resize",
@@ -359,6 +366,10 @@ export class ReaderGestures {
     this.wheelCommit = setTimeout(() => {
       this.wheelCommit = undefined;
       if (this.state !== state) return;
+      if (this.selected() || this.overlayOpen()) {
+        this.cancel();
+        return;
+      }
       this.state = null;
       if (this.getFont() === state.candidate) this.setFont(state.candidate);
     }, 180);

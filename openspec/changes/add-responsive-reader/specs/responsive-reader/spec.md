@@ -346,29 +346,29 @@ The Reader SHALL shade annotated terms without cloning their equations. Short ma
 
 #### Scenario: Viewport and text-size changes
 - **WHEN** a viewport is at least 960px wide with aspect ratio at least 1.15 and an annotated host can fit a readable body and side note separated by 20px
-- **THEN** longer mannot explanations and ordinary footnotes occupy a side column inside that host and stack without overlap
-- **AND** fitting short names remain labels above their targets, without reserving a side gutter of their own
+- **THEN** longer mannot explanations and ordinary footnotes share an outer side rail using available outside viewport margin before shrinking the article body, stacking in document order with 16px vertical gaps and article bottom clearance
+- **AND** off-screen sections whose stacked side notes remain near the viewport stay unparked
+- **AND** fitting short names remain labels above their targets, without entering the outer rail
 - **AND** a portrait viewport, narrower width or larger reading font restores labels and popovers automatically
 - **AND** the source equation and its copied/selected text remain unchanged by the presentation switch
 
 #### Scenario: Tablet passages without annotations
 - **WHEN** a tablet reader uses a viewport of at least 768px
 - **THEN** the reading canvas expands up to 1200px instead of retaining a document-wide 76ch limit
-- **AND** side-note width and height are reserved only in the annotated equation or paragraph
-- **AND** a short indexed delta remains a nearby label without reserving a side gutter
-- **AND** ordinary passages before and after that row use the full reading width
-- **AND** rotation, text-size changes and section replacement remove obsolete local reservations
+- **AND** when no eligible side notes or footnotes exist, `--flow-article-side-inset` and `--flow-side-bottom-clearance` clear to zero and passages keep the full reading width
+- **AND** a short indexed delta remains a nearby label without triggering an outer side rail inset
+- **AND** rotation, text-size changes and section replacement clear obsolete side-rail geometry and connectors
 
 #### Scenario: Side-column width changes update drawings
-- **WHEN** a side-column reservation changes the available width of mathematics or drawings
+- **WHEN** an outer side-rail inset changes the available width of mathematics or drawings
 - **THEN** resize observer callbacks defer paint invalidation and geometry preparation to the next frame
-- **AND** the layout settles without observer feedback warnings or growing row reservations
+- **AND** the layout settles without observer feedback warnings or growing inset reservations
 
 #### Scenario: Mixed labels and side notes in the same host
 - **WHEN** short mannot names share an equation or paragraph with longer explanations or footnotes on a wide screen
-- **THEN** the short names keep concept 3 and the eligible longer notes and footnotes use concept 12
+- **THEN** the short names keep concept 3 and the eligible longer notes and footnotes share the outer rail
 - **AND** label rows remain available above the text/math cell and do not extend into the note column
-- **AND** connecting leaders avoid both mathematical ink and visible short labels
+- **AND** connecting leaders avoid both article ink and visible short labels across the connector span, using coarsened ink envelopes on dense scenes and omitting a connector line rather than crossing ink when no clear path exists
 
 #### Scenario: Native labeled braces and brackets
 - **WHEN** a source uses an underbrace, overbrace, underbracket or overbracket with an annotation
@@ -494,6 +494,11 @@ in reading settings through semantic keyboard-accessible controls.
 - **AND** remaining touches cannot restart the gesture
 - **AND** costly math composition and dynamic drawing requests wait until completion or rollback, then resume for the final geometry
 - **AND** ordinary one-finger vertical scrolling and reference taps remain available
+
+#### Scenario: Desktop trackpad and keyboard text sizing
+- **WHEN** a desktop reader uses Ctrl+wheel, Safari gesture events or Cmd/Ctrl `+`/`-`/`0` outside a text input or active selection/overlay
+- **THEN** the reading font reflows smoothly between 13px and 30px without persisting intermediate wheel preview values until the 180ms settle timer commits
+- **AND** if a non-collapsed selection or modal overlay activates before commit (including via `selectionchange`), the preview rolls back to the starting size with no preference write
 
 #### Scenario: Swipe the outline
 - **WHEN** a horizontal rightward swipe starts in the article outside the outer 24px browser edges
@@ -863,6 +868,7 @@ server-owned normalization, acceptance, source correspondence and final source w
 - **THEN** ordinary document compilation and source-map compilation each have a bounded 180-second budget
 - **AND** interactive requests and explicit device diagnostics retain their existing limits
 - **AND** an unavailable source map retries once in the background only while the accepted document and sources remain unchanged
+- **AND** starting a new document compile, replacing the accepted publication or closing the service cancels recovery and terminates any running recovery compile subprocess group
 - **AND** inline source mapping reuses the prepared document request and overlay, and deferred mapping reuses its recorded frozen timestamp and system-font policy
 - **AND** connected viewers observe source-map status changes and retry unlocated cached formula excerpts on the same revision without reloading the document
 - **AND** a native timeout is recorded with a fixed classification without command arguments or source paths.

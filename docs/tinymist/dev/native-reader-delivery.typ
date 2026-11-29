@@ -865,3 +865,48 @@ The PR #40 merge-with-main owner correction registers the following 33 non-deliv
 `tools/typst-preview-frontend/src/features/session/preview-connection.ts`,
 `tools/typst-preview-frontend/src/ws.ts`.
 Hashes are Git-derived. The 6 new test files have null base digests.
+
+The source-map recovery cancellation owner correction registers the following 8 paths from
+`3bfd4aa35b6f934b7be93ffd84a4b195a5fc129f` →
+`0c333269922638d897b932ba2e5f125b8925a5ab`:
+`openspec/changes/add-responsive-reader/specs/responsive-reader/spec.md`,
+`tools/flow-reader/flow_reader/compiler/build.py`,
+`tools/flow-reader/flow_reader/compiler/execution.py`,
+`tools/flow-reader/flow_reader/compiler/pool.py`,
+`tools/flow-reader/flow_reader/server/state.py`,
+`tools/flow-reader/tests/test_compiler_pool.py`,
+`tools/flow-reader/tests/test_server_transport_perf.py`,
+`tools/flow-reader/tests/test_source_mapping.py`.
+Hashes are Git-derived.
+
+The PR #40 review remediation (S1--S5) owner correction registers the following 12 paths from
+`cecf8ea30f1c4b44bb65a82ad182358c902300b5` →
+`2b38c69dd9ca9626db45c9d0d356494bb0b229aa`:
+`openspec/changes/optimize-tailnet-viewer-transport/.openspec.yaml`,
+`openspec/changes/optimize-tailnet-viewer-transport/design.md`,
+`openspec/changes/optimize-tailnet-viewer-transport/proposal.md`,
+`openspec/changes/optimize-tailnet-viewer-transport/specs/responsive-reader/spec.md`,
+`openspec/changes/optimize-tailnet-viewer-transport/specs/shared-flow-preview/spec.md`,
+`openspec/changes/optimize-tailnet-viewer-transport/specs/terminal-reader/spec.md`,
+`openspec/changes/optimize-tailnet-viewer-transport/tasks.md`,
+`tools/flow-reader/flow_reader/server/home.py`,
+`tools/flow-reader/flow_reader/server/http.py`,
+`tools/flow-reader/tests/test_server_transport_perf.py`,
+`tools/flow-reader/tests/test_web_reader_perf.mjs`,
+`tools/flow-reader/web/features/session/recovery.js`.
+Hashes are Git-derived. The 7 new OpenSpec files have null base digests.
+
+The `e20d008c` post-merge audit remediation (side-note parking, connector routing, wheel commit guard, OpenSpec) owner correction registers the following 10 paths from
+`9c57fb6902a850c1cc42f01db6ddd9acbaee7055` →
+`78893f283425af8495e761c3c08cfec3a7d07919`:
+`openspec/changes/add-responsive-reader/design.md`,
+`openspec/changes/add-responsive-reader/proposal.md`,
+`openspec/changes/add-responsive-reader/specs/responsive-reader/spec.md`,
+`openspec/changes/add-responsive-reader/tasks.md`,
+`tools/flow-reader/tests/test_annotations.mjs`,
+`tools/flow-reader/tests/test_reading_navigation.mjs`,
+`tools/flow-reader/tests/test_web_reader_perf.mjs`,
+`tools/flow-reader/web/features/navigation/reading-navigation.js`,
+`tools/flow-reader/web/features/session/continuous-sections.js`,
+`tools/flow-reader/web/rendering/annotations.js`.
+Hashes are Git-derived.

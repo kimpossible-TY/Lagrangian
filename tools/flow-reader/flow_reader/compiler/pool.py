@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 
-from flow_reader.compiler.execution import CompileResult, local_compile
+from flow_reader.compiler.execution import CompileCancelled, CompileResult, local_compile
 from flow_reader.compiler.snapshot import capture_snapshot, SnapshotUnavailable
 
 RELEASE_REASONS = {"page-hidden", "page-exit", "offline", "disabled", "disposed",
@@ -79,6 +79,8 @@ class BrowserCompilePool:
     Publication/source locks are never held here. Callers retain their existing
     source freshness and content gates after execution returns.
     """
+    cancellation_check_interval = 0.1
+
     def __init__(self, project, dependencies, engine, *, fallback=local_compile,
                  heartbeat_timeout=8, clock=time.monotonic):
         self.project = project
@@ -268,8 +270,11 @@ class BrowserCompilePool:
             self.condition.notify_all()
             return {"accepted": not job.failed}
 
-    def execute(self, snapshot, timeout, *, worker=None, purpose="compile", outcome=None):
+    def execute(self, snapshot, timeout, *, worker=None, purpose="compile", outcome=None,
+                cancellation=None):
         with self.condition:
+            if cancellation is not None:
+                cancellation.check()
             self._expire()
             if worker is not None:
                 self.ready_device(worker)
@@ -283,11 +288,20 @@ class BrowserCompilePool:
             self.condition.notify_all()
             try:
                 while not job.result and not job.failed and not self.closed:
+                    if cancellation is not None:
+                        cancellation.check()
                     self._expire()
                     remaining = job.deadline - self.clock()
                     if remaining <= 0 or not self.workers:
                         break
-                    self.condition.wait(min(remaining, self.heartbeat_timeout / 3))
+                    wait = min(remaining, self.heartbeat_timeout / 3)
+                    if cancellation is not None:
+                        # Bounded waits also observe cancellation set just before
+                        # wait releases the condition, without another lock owner.
+                        wait = min(wait, self.cancellation_check_interval)
+                    self.condition.wait(wait)
+                if cancellation is not None:
+                    cancellation.check()
                 if job.result:
                     self.completed += 1
                     event["status"] = "result-received"
@@ -295,6 +309,13 @@ class BrowserCompilePool:
                 if event["status"] not in {"invalid-result", "disconnected"}:
                     event["status"] = "timeout" if self.workers else "disconnected"
                 return None
+            except CompileCancelled:
+                event["status"] = "cancelled"
+                job.failed = True
+                # Revoke before making the worker available. Old submissions
+                # cannot match this lease or a subsequent job's identity/lease.
+                job.worker = job.lease = None
+                raise
             finally:
                 event["elapsedSeconds"] = round(self.clock() - started, 3)
                 if outcome is not None:
@@ -305,6 +326,8 @@ class BrowserCompilePool:
     def __call__(self, request):
         # All executors share this portable environment, including native fallback.
         request = self.prepare_request(request)
+        if request.cancellation is not None:
+            request.cancellation.check()
         with self.condition:
             if self.closed:
                 raise OSError("Browser compiler pool is closing")
@@ -312,7 +335,10 @@ class BrowserCompilePool:
         if self.available():
             try:
                 snapshot = capture_snapshot(request, self.project, self.dependencies(), self.engine)
-                result = self.execute(snapshot, request.timeout, purpose=request.purpose)
+                result = self.execute(snapshot, request.timeout, purpose=request.purpose,
+                                      cancellation=request.cancellation)
+                if request.cancellation is not None:
+                    request.cancellation.check()
                 if result is not None:
                     return result
                 reason = "browser-unfinished"
@@ -339,6 +365,8 @@ class BrowserCompilePool:
         return self._execute_fallback(request, "browser-output-rejected")
 
     def _execute_fallback(self, request, reason):
+        if request.cancellation is not None:
+            request.cancellation.check()
         with self.condition:
             if self.closed:
                 raise OSError("Browser compiler pool is closing")
@@ -348,6 +376,9 @@ class BrowserCompilePool:
             result = self.fallback(request)
             event["status"] = "result-received" if result.returncode == 0 else "failed"
             return result
+        except CompileCancelled:
+            event["status"] = "cancelled"
+            raise
         except subprocess.TimeoutExpired:
             event.update(status="failed", failure="timeout")
             raise

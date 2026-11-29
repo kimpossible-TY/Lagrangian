@@ -329,12 +329,23 @@ export class ContinuousSections {
     return false;
   }
 
+  hasVisibleSideNote(node, margin = this.prefetchMargin() * 1.5) {
+    if (typeof node.querySelectorAll !== "function") return false;
+    for (const note of node.querySelectorAll('.flow-note[data-note-mode="side"]')) {
+      if (this.near(note, margin)) return true;
+    }
+    return false;
+  }
+
   park() {
     const ready = [...this.entries.values()].filter((entry) => entry.ready);
+    const margin = this.prefetchMargin() * 1.5;
     const candidates = ready
       .filter(
         (entry) =>
-          !this.near(entry.node, this.prefetchMargin() * 1.5) && !this.protected(entry.node),
+          !this.near(entry.node, margin) &&
+          !this.hasVisibleSideNote(entry.node, margin) &&
+          !this.protected(entry.node),
       )
       .sort((a, b) => {
         const distance = (entry) =>

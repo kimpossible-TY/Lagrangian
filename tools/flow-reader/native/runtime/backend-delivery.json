@@ -3242,6 +3242,174 @@
             "sha256": "20387f136c8b4646e3614cabf77cb44eddd8a044c5be0837790fd66d6b123d0f"
           }
         ]
+      },
+      {
+        "revision": "0c333269922638d897b932ba2e5f125b8925a5ab",
+        "baseRevision": "3bfd4aa35b6f934b7be93ffd84a4b195a5fc129f",
+        "files": [
+          {
+            "path": "openspec/changes/add-responsive-reader/specs/responsive-reader/spec.md",
+            "baseSHA256": "3c5a6da1429db282a01bedbbf25c255bfa62ae2c06b0c62c1ba7e1554e6d69c5",
+            "sha256": "bc5dddea3574bd7369ff81d6323e4d42edc4396a36418e593e9060f80140bf54"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/compiler/build.py",
+            "baseSHA256": "0aaab08b144e2bdef7b386335d8314c6408da5200ad8d40b17fa5ec5e519847e",
+            "sha256": "3f4f3a9da203dd4748e5d4d1a5ab4b75ced567f6692b8f09535bd35794771047"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/compiler/execution.py",
+            "baseSHA256": "766078478ea9cf64dcbe7c28ff39b8152763ff2e40b26588444b39aeaaaed1df",
+            "sha256": "ce56e4f0a2b02e800659b93e82914d7a2533a9d5ffb71162c38cf5d983177cf7"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/compiler/pool.py",
+            "baseSHA256": "1a7fcdecdb32c49b524cbb817780d11cfa6105b571e3782d57e59eb06576d181",
+            "sha256": "743b69cf7ba73e7dd89560bfdf8153823d0b3686be71868f0a07aa0ef3bd507e"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/server/state.py",
+            "baseSHA256": "ee7b600708444173f0c460e1ab928530d9e91db7753586c1d014a617835e86bc",
+            "sha256": "aaa8b8148a71e8a6f6bf0e88f41ecb8b2e34ea22b005c0c4b2319e4b77d813ce"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_compiler_pool.py",
+            "baseSHA256": "22c5b6ddc23421fdfacf3d7cda4ca559852f19606be14d17ec13557539797347",
+            "sha256": "19930bbf5c6ccaec91a72999fc1ea7aaace675f9cf534685e6f6a715a12f4f01"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_server_transport_perf.py",
+            "baseSHA256": "ed7d8406be6238ffa05f7659037b9632db0fddd55af6acf3b2c3580492509af1",
+            "sha256": "2d773baf7f9bc8c7235f9f2c09baf98dbb8383a12686fe73f6e313635305c244"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_source_mapping.py",
+            "baseSHA256": "e41a764a19f58963ffd14b25115558b1262c85115ceca3b59b03e5250c32d381",
+            "sha256": "0e59eb52d33a8eb4fb94a80bc08449476648b21e3dd9686e00c9e32b640fda04"
+          }
+        ]
+      },
+      {
+        "revision": "2b38c69dd9ca9626db45c9d0d356494bb0b229aa",
+        "baseRevision": "cecf8ea30f1c4b44bb65a82ad182358c902300b5",
+        "files": [
+          {
+            "path": "openspec/changes/optimize-tailnet-viewer-transport/.openspec.yaml",
+            "baseSHA256": null,
+            "sha256": "8b9ca21166cdd3c46632a2940df3f168401ed9ca6c4739046c69727cb80aad68"
+          },
+          {
+            "path": "openspec/changes/optimize-tailnet-viewer-transport/design.md",
+            "baseSHA256": null,
+            "sha256": "a1e1c294da1ccf7ad0bba2280da284441a74f4d6a802bf395cfcfddea43d185c"
+          },
+          {
+            "path": "openspec/changes/optimize-tailnet-viewer-transport/proposal.md",
+            "baseSHA256": null,
+            "sha256": "2dbcc118fb7cd07466c3a84e6aa8fde4d5d046e70d4de41d7130e0acee896ed6"
+          },
+          {
+            "path": "openspec/changes/optimize-tailnet-viewer-transport/specs/responsive-reader/spec.md",
+            "baseSHA256": null,
+            "sha256": "fac382080f03a1ff7a6286451c8e7a11ba274f1ae4a275f820a35cfd2a1a0b9b"
+          },
+          {
+            "path": "openspec/changes/optimize-tailnet-viewer-transport/specs/shared-flow-preview/spec.md",
+            "baseSHA256": null,
+            "sha256": "2a35e320aae9645432deaa6be18d05dfd219962e104396a120f059db9546fd48"
+          },
+          {
+            "path": "openspec/changes/optimize-tailnet-viewer-transport/specs/terminal-reader/spec.md",
+            "baseSHA256": null,
+            "sha256": "672386d0734de5e9bc44eadf915163f2f2aae449f91721b58dba5d1c12b8c8db"
+          },
+          {
+            "path": "openspec/changes/optimize-tailnet-viewer-transport/tasks.md",
+            "baseSHA256": null,
+            "sha256": "695ad06d66029dbeefc8e85a832b8ecc05ef4460f73df66bff8d859aac0f2c3b"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/server/home.py",
+            "baseSHA256": "da03e4ddabcae8836bd0567393e9362274d784338f16a72539dff66a8e09aa4d",
+            "sha256": "c927f91826f5d14cfe68ca819af30c62280d0caeebd6de9de2cded11e5b89ccf"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/server/http.py",
+            "baseSHA256": "0f59e173cb58590bc71800c42a6fa7a194b9c773022686142d19e3fc3d09fc43",
+            "sha256": "4efa0e177b41fa67125d9b23bdf24a8a97a89f7cb91551503b8100c648b49ed0"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_server_transport_perf.py",
+            "baseSHA256": "2d773baf7f9bc8c7235f9f2c09baf98dbb8383a12686fe73f6e313635305c244",
+            "sha256": "a82e6edf54b6c2f63f545344bc75ae9f2022956ead37f3d1925db4646a159df2"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_web_reader_perf.mjs",
+            "baseSHA256": "8ca681ba1a09f9c19ec886e275fca0b64644cdc7d4fc51c2e266cec85b3d4a7c",
+            "sha256": "f5fa46d4fff7203a607b0cd1f8726b5d469636bb6c51d1b3a5fb2f2ffc536b34"
+          },
+          {
+            "path": "tools/flow-reader/web/features/session/recovery.js",
+            "baseSHA256": "2025a337bce740e2b19aec60eed40e43a9cfb7e05f993541fc75ba8fee001115",
+            "sha256": "01e01c23197442286f7c8fe6c03cf066d5f6f2331c342f8f0f36df8efba7fb7b"
+          }
+        ]
+      },
+      {
+        "revision": "78893f283425af8495e761c3c08cfec3a7d07919",
+        "baseRevision": "9c57fb6902a850c1cc42f01db6ddd9acbaee7055",
+        "files": [
+          {
+            "path": "openspec/changes/add-responsive-reader/design.md",
+            "baseSHA256": "4d64f32b90d8fe623a5bf723982ce9c7493029567688d016141a55f76346ed91",
+            "sha256": "673da4e43ed384969a032778db36e5e4ab7e15d3f70fa87f1e69fbf355bb74c3"
+          },
+          {
+            "path": "openspec/changes/add-responsive-reader/proposal.md",
+            "baseSHA256": "b9f3422c97e45b9fb70c7112089026b87a0dee5502727cf2bbe674b90b5e9bd5",
+            "sha256": "c2f858f10f95baeac2f84ef2c616b4d842fe9b2c5d9a756ae796083c250820c2"
+          },
+          {
+            "path": "openspec/changes/add-responsive-reader/specs/responsive-reader/spec.md",
+            "baseSHA256": "bc5dddea3574bd7369ff81d6323e4d42edc4396a36418e593e9060f80140bf54",
+            "sha256": "9bb91a3fa981c1fa7636b7dd15583f7ef59e5930152ce36a4eba15b4929a85aa"
+          },
+          {
+            "path": "openspec/changes/add-responsive-reader/tasks.md",
+            "baseSHA256": "1b0a44f7e236f1fea8b500b2180c26827ed311581c3628270d577347f74ecfbf",
+            "sha256": "c42f732211dbf899e13ebb8632afdbcf139d86d54c946fcfebefdbf7d134825d"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_annotations.mjs",
+            "baseSHA256": "af6d40da578658a7b40a8ba2143ed92ed723d13b6048104139acf954d27f4378",
+            "sha256": "dcb96fcf48214a1254b80e5fe5b593c3f353c0300a2bf7cba45ef32538d407ea"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_reading_navigation.mjs",
+            "baseSHA256": "768bdf228dca12330bd245566ad6f9de9c1cb9799cdb61231a95ee5098b70b95",
+            "sha256": "d1d0a44446da48f2f04176633d48186c04822b18d2c3767822b4fd472b4e2230"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_web_reader_perf.mjs",
+            "baseSHA256": "f5fa46d4fff7203a607b0cd1f8726b5d469636bb6c51d1b3a5fb2f2ffc536b34",
+            "sha256": "055cf9a3dd1ea9ae2e66aa3a957989c82d55f041a03402faa00d87b07d4cfe67"
+          },
+          {
+            "path": "tools/flow-reader/web/features/navigation/reading-navigation.js",
+            "baseSHA256": "ae32de9a72f5598254c01b97cf459944dc29ad2b01304cb7c758f22891d214ab",
+            "sha256": "9381ad0549953ea460afb3d37dce0586d8f01dd782437e5c880cac6e37873363"
+          },
+          {
+            "path": "tools/flow-reader/web/features/session/continuous-sections.js",
+            "baseSHA256": "567cd513ebca6d77703a19eacaa67a3d57a1b8561cc3804af192dbd35e233dc5",
+            "sha256": "2e5acdfb568ddc84daf1e3433a85eb8e0e868776ed3a71f5c9505c2cc3b41a11"
+          },
+          {
+            "path": "tools/flow-reader/web/rendering/annotations.js",
+            "baseSHA256": "cc510a9c6f5e8b32e69b5b9215626eac6cf246aa5c7ed191f540f0bb081f5acb",
+            "sha256": "b37c02134435caf88c5733437304eaa425ac42f440d875e9c58c80d37304af7e"
+          }
+        ]
       }
     ]
   }

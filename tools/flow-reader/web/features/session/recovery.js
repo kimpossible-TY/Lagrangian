@@ -95,6 +95,13 @@ export class ReaderRecovery {
     this.request();
   }
 
+  rotateEvents() {
+    this.closeEvents();
+    this.eventsFailures = 0;
+    this.eventsRetryAt = 0;
+    this.connectEvents();
+  }
+
   connectEvents() {
     if (
       !this.available() ||
@@ -109,8 +116,13 @@ export class ReaderRecovery {
       source.onopen = () => {
         if (this.events !== source || !this.available()) return;
         this.eventsOpen = true;
+        this.eventsFailures = 0;
+        this.eventsRetryAt = 0;
         if (!this.requested && !this.retrying) this.cancel(this.timer);
       };
+      source.addEventListener?.("rotate", () => {
+        if (this.events === source && this.available()) this.rotateEvents();
+      });
       source.onmessage = (event) => {
         if (this.events !== source || !this.available()) return;
         try {

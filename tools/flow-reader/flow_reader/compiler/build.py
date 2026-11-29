@@ -1,6 +1,7 @@
 """Isolated HTML compilation with shared content acceptance."""
 from __future__ import annotations
 import argparse
+from dataclasses import replace
 from collections import Counter
 from contextlib import contextmanager
 import hashlib
@@ -53,15 +54,22 @@ def document_request(project: Project, output: Path, *, geometry=None, canvases=
 
 
 def compile_document_source_map(project: Project, output: Path, dependencies, baseline: str, *,
-                                request=None, work=None, timestamp=None, system_fonts=None) -> dict:
+                                request=None, work=None, timestamp=None, system_fonts=None,
+                                cancellation=None) -> dict:
     """Compile optional correspondence with the same inputs as an ordinary document."""
     try:
+        if cancellation is not None:
+            cancellation.check()
         if request is not None:
             if work is None:
                 raise ValueError("A prepared request needs its live work directory")
+            if cancellation is not None:
+                request = replace(request, cancellation=cancellation)
             return compile_source_map(project, dependencies, request, baseline, work)
         with document_request(project, output, timestamp=timestamp,
                               system_fonts=system_fonts) as (request, work):
+            if cancellation is not None:
+                request = replace(request, cancellation=cancellation)
             return compile_source_map(project, dependencies, request, baseline, work)
     except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
         return {"sourceMap": {}, "sourceMapStatus": "unavailable"}
