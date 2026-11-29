@@ -821,3 +821,43 @@ The unified native and web home owner correction registers the following 21 non-
 `tools/flow-reader/web/home/home.js`,
 `tools/flow-reader/web/home/index.html`.
 Hashes are Git-derived. The 6 new files have null base digests.
+
+The revisions `f67c3218` and `ef191279` shared base `160eae95`, so the
+PR #40 merge-with-main owner correction registers the following 33 non-delivery paths from
+`5b5f55a8e61a558e519cbe39550b50763c362f3e` →
+`5c5e9d3d77a35d04258a7f83ee0588db6fe7025d`:
+`crates/tinymist/src/tool/preview/http.rs`,
+`tools/flow-reader/flow_reader/compiler/pool.py`,
+`tools/flow-reader/flow_reader/compiler/snapshot.py`,
+`tools/flow-reader/flow_reader/document/sections.py`,
+`tools/flow-reader/flow_reader/server/cli.py`,
+`tools/flow-reader/flow_reader/server/compiler_assets.py`,
+`tools/flow-reader/flow_reader/server/home.py`,
+`tools/flow-reader/flow_reader/server/http.py`,
+`tools/flow-reader/flow_reader/server/preview_proxy.py`,
+`tools/flow-reader/flow_reader/server/routing.py`,
+`tools/flow-reader/flow_reader/server/state.py`,
+`tools/flow-reader/terminal/host.mjs`,
+`tools/flow-reader/terminal/sixel.mjs`,
+`tools/flow-reader/tests/test_perf_integration.py`,
+`tools/flow-reader/tests/test_server_transport_perf.py`,
+`tools/flow-reader/tests/test_terminal_perf.mjs`,
+`tools/flow-reader/tests/test_wasm_delta_client.mjs`,
+`tools/flow-reader/tests/test_wasm_delta_sync.py`,
+`tools/flow-reader/tests/test_web_reader_perf.mjs`,
+`tools/flow-reader/web/compiler/client.js`,
+`tools/flow-reader/web/compiler/runtime.js`,
+`tools/flow-reader/web/compiler/worker.js`,
+`tools/flow-reader/web/features/session/continuous-sections.js`,
+`tools/flow-reader/web/features/session/offline-worker.js`,
+`tools/flow-reader/web/features/session/recovery.js`,
+`tools/flow-reader/web/features/session/transport.js`,
+`tools/flow-reader/web/reader.js`,
+`tools/flow-reader/web/rendering/graphics/annotations.js`,
+`tools/flow-reader/web/rendering/graphics/canvases.js`,
+`tools/flow-reader/web/rendering/math/decorations.js`,
+`tools/typst-preview-frontend/src/features/session/preview-connection.test.ts`,
+`tools/typst-preview-frontend/src/features/session/preview-connection.ts`,
+`tools/typst-preview-frontend/src/ws.ts`.
+Hashes are Git-derived. The 6 new test files under `tools/flow-reader/tests/`
+have null base digests.
