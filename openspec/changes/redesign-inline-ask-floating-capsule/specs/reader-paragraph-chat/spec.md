@@ -6,7 +6,7 @@ Define the zero-reflow viewport-fixed floating capsule (`>=720px`) and detached 
 
 ### Requirement: Floating attached conversation placement
 
-The HTML Reader SHALL present attached conversations as bounded viewport-fixed overlays in `#reader-chat-overlay-layer` without panel or sheet operations changing document flow, superseding prior in-flow, local-whitespace, below-paragraph, and mobile-inline placement clauses in `add-reader-paragraph-chat`, `redesign-inline-chat`, and `refine-reader-paragraph-chat` while retaining `refine-reader-paragraph-chat`'s typography and immutable-context contracts.
+The HTML Reader SHALL allocate natural inline-wrapping flow height for new paragraph-end orb markers and present attached conversations as bounded viewport-fixed overlays in `#reader-chat-overlay-layer`, without panel or sheet operations moving subsequent paragraphs. This supersedes the placement clauses in `add-reader-paragraph-chat`, `redesign-inline-chat`, and `refine-reader-paragraph-chat` while retaining the latter's typography and immutable-context contracts.
 
 #### Scenario: Responsive placement without reflow
 
@@ -107,7 +107,7 @@ The HTML Reader SHALL present attached conversations as bounded viewport-fixed o
 
 - **WHEN** several conversations are attached to a mounted paragraph
 - **THEN** every attached conversation keeps its own mounted 24px anchor orb inside a distinct non-overlapping 44x44px hit target at the paragraph end, wrapping inline in creation order without hiding, clipping, or collapsing additional orbs into an overflow control
-- **AND** attaching a new conversation SHALL allocate natural inline-wrapping height in document flow for its 44x44px orb marker row, so wrapped rows never overlap one another or subsequent paragraphs; after allocation, opening, closing, morphing, dragging, or resizing any attached panel or sheet SHALL never move subsequent paragraphs
+- **AND** each new attachment SHALL allocate the natural height needed in document flow for its 44x44px orb marker, including any additional inline-wrapped marker rows, so those rows never overlap one another or subsequent paragraphs; opening, closing, morphing, dragging, or resizing any attached panel or sheet SHALL never move subsequent paragraphs
 - **AND** reopening and Escape focus-return SHALL target that conversation's own connected orb, allowing keyboard and touch users to individually select every conversation without another target intercepting activation; temporary unmounting SHALL follow the “Collapse and reopen” focus fallback.
 
 ### Requirement: Floating conversation continuity and accessibility
