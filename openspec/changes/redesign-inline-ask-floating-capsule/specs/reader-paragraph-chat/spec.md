@@ -12,7 +12,8 @@ The HTML Reader SHALL allocate natural inline-wrapping height for paragraph-end 
 
 - **WHEN** an attached conversation opens or changes size at `>=720px` or `<720px`
 - **THEN** at `>=720px` it SHALL be a draggable floating panel with `data-layout='floating'`; at `<720px` it SHALL be a detached bottom sheet with `data-layout='sheet'`; both stay viewport-fixed; opening, closing, morphing, dragging, or resizing any attached panel or sheet SHALL never move subsequent paragraphs
-- **AND** this placement supersedes placement clauses in [`add-reader-paragraph-chat`](../../../add-reader-paragraph-chat/specs/reader-paragraph-chat/spec.md), [`redesign-inline-chat`](../../../redesign-inline-chat/specs/reader-paragraph-chat/spec.md), and [`refine-reader-paragraph-chat`](../../../refine-reader-paragraph-chat/specs/reader-paragraph-chat/spec.md), retaining the latter's typography and immutable-context contracts.
+- **AND** this change supersedes conflicting placement, collapsed in-flow summary-bubble, and sole-paragraph-marker clauses across [`add-reader-paragraph-chat`](../../../add-reader-paragraph-chat/specs/reader-paragraph-chat/spec.md), [`redesign-inline-chat`](../../../redesign-inline-chat/specs/reader-paragraph-chat/spec.md), and [`refine-reader-paragraph-chat`](../../../refine-reader-paragraph-chat/specs/reader-paragraph-chat/spec.md), retaining non-conflicting contracts including typography and immutable context.
+- **AND** each attached conversation SHALL use its own mounted 24px paragraph-end orb in a 44x44px hit target instead of a visible in-flow summary bubble, whether collapsed or open; the unresolved section SHALL retain its summary toggle.
 - **AND** floating panel width SHALL be `min(400px, viewportWidth - 24px)` in `compact` stage and `min(420px, viewportWidth - 24px)` in `expanded` stage, with `max-height: min(680px, calc(100dvh - 24px))` in both stages.
 - **AND** in both stages the sheet SHALL have `left: 12px; right: 12px; bottom: calc(12px + var(--reader-chat-kb-inset, 0px) + env(safe-area-inset-bottom, 0px)); max-height: calc(var(--reader-chat-vvh, 100dvh) - 24px - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px))`.
 - **WHEN** the on-screen keyboard opens, changes height, or dismisses on a narrow viewport (`<720px`)
@@ -95,6 +96,8 @@ The HTML Reader SHALL allocate natural inline-wrapping height for paragraph-end 
 
 #### Scenario: Panel controls
 
+- **WHEN** the panel uses desktop floating layout (`>=720px`) or mobile sheet layout (`<720px`)
+- **THEN** the centered top drag handle SHALL be displayed in floating layout and hidden in sheet layout.
 - **WHEN** a reader uses the centered top drag handle or the collapsible quote chip
 - **THEN** the handle supports the floating drag and reset behavior, while the collapsed quote chip shows a 1-line ellipsis preview of `record.quote` beside a 2px accent bar and toggling it expands the full quote in place (with its keyboard-accessible source action staying available in both states)
 - **AND** circular icon buttons offer `⋯` settings opening `#reader-chat-settings` and `✕` close; Escape SHALL follow the “Collapse and reopen” focus-return contract.

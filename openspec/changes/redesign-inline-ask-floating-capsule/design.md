@@ -50,7 +50,7 @@ Normative placement, stacking, morphing, and orb contracts live in `specs/reader
 
 Place two bespoke icon buttons inline in `.reader-chat-composer-actions` for `자세히 설명` ("Explain in detail") and `삭제해도 되는지` ("Can this be omitted?"), with normative prompts and guard rules in `specs/reader-paragraph-chat/spec.md`.
 
-Both icons use a `24x24` `viewBox` and a `1.6px` rounded monoline style (no fill, `currentColor` stroke, `1.6px` stroke width, round line caps and joins). Semantically, `자세히 설명` depicts an open-corner focus bracket framing three prose lines with a four-point sparkle, and `삭제해도 되는지` depicts a dashed rounded pill crossed by an editorial slash with a small question mark; concrete SVG path geometry is left to `icons.js`. SVGs are decorative within named buttons.
+Both icons use a `24x24` `viewBox` and a `1.6px` rounded monoline style (no fill, `currentColor` stroke, `1.6px` stroke width, round line caps and joins). Semantically, `자세히 설명` depicts an open-corner focus bracket framing three prose lines with a four-point sparkle, and `삭제해도 되는지` depicts a centered dashed pill crossed by an editorial slash, with no tiny question mark; concrete SVG path geometry is left to `icons.js`. SVGs are decorative within named buttons.
 
 ## Recovery states
 
@@ -59,3 +59,12 @@ Both icons use a `24x24` `viewBox` and a `1.6px` rounded monoline style (no fill
 ## Continuity and verification
 
 Preserve GPT-6 Luna default selection when available and xhigh reasoning including continuations, explicit model persistence, draft recovery, streaming/error/interruption status, and existing account/fallback behavior. Test geometry and state transitions with unit tests, and real interactions, viewport thresholds, stacking, accessibility, and contrast in isolated Playwright fixtures. Register and verify `icons.js` in delivery provenance and installed-layout tests without live installation.
+
+## Implementation phases and file boundaries
+
+Each phase builds on the completed preceding phases and has its own testable checkpoint. Paths below are repository-relative; “delete: none” means no files are deleted (obsolete exports may be removed within a modified file).
+
+1. **Geometry.** Create: none. Modify: `tools/flow-reader/web/features/paragraph-chat/geometry.js`, `tools/flow-reader/tests/test_paragraph_chat.mjs`. Delete: none. Checkpoint: geometry unit tests cover placement, clamping and bounded collision offsets, including removal of legacy ink-avoidance exports.
+2. **Controller and icons.** Create: `tools/flow-reader/web/features/paragraph-chat/icons.js`. Modify: `tools/flow-reader/web/features/paragraph-chat/controller.js`, `tools/flow-reader/web/assets.json`, `tools/flow-reader/tests/test_paragraph_chat.mjs`. Delete: none. Checkpoint: unit tests cover mounted orbs and overlay lifetime, state, drag/reset, stacking, quick-action guards and recovery; the icon module is registered for delivery.
+3. **Presentation and browser verification.** Create: none. Modify: `tools/flow-reader/web/reader.css`, `tools/flow-reader/tests/test_chat_panel_contrast.mjs`, `tools/flow-reader/tests/paragraph-chat-browser.mjs`. Delete: none. Checkpoint: contrast tests and isolated browser tests exercise both layouts, the handle visibility threshold, zero reflow, keyboard viewport tracking, focus, accessibility fallbacks and interaction continuity.
+4. **Delivery provenance and documentation.** Create: none. Modify: `tests/flow-app/test_reader_bundle.py`, `tools/flow-reader/tests/test_install.py`, `tools/flow-reader/tests/test_serving.py`, `docs/tinymist/dev/reader-architecture.typ`, `docs/tinymist/dev/ui-baseline.typ`. Delete: none. Checkpoint: bundle provenance, static serving and isolated installed-layout tests verify the registered icon module; documentation reflects the overlay and controls without installing or restarting live services.
