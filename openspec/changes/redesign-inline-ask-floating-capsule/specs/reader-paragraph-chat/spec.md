@@ -11,9 +11,9 @@ The HTML Reader SHALL present attached conversations as bounded viewport-fixed o
 #### Scenario: Responsive placement without reflow
 
 - **WHEN** an attached conversation opens or changes size at `>=720px` or `<720px`
-- **THEN** it respectively has draggable `data-layout='floating'` or detached bottom-sheet `data-layout='sheet'`, stays viewport-fixed and never shifts subsequent document paragraphs
+- **THEN** at `>=720px` it SHALL be a draggable floating panel with `data-layout='floating'`; at `<720px` it SHALL be a detached bottom sheet with `data-layout='sheet'`; both stay viewport-fixed and never shift subsequent document paragraphs
 - **AND** floating panel width SHALL be `min(400px, viewportWidth - 24px)` in `compact` stage and `min(420px, viewportWidth - 24px)` in `expanded` stage, with `max-height: min(680px, calc(100dvh - 24px))` in both stages.
-- **AND** in both stages the sheet SHALL have `left: 12px; right: 12px; bottom: calc(12px + var(--reader-chat-kb-inset, 0px) + env(safe-area-inset-bottom, 0px)); max-height: calc(var(--reader-chat-vvh, 100dvh) - 24px)`.
+- **AND** in both stages the sheet SHALL have `left: 12px; right: 12px; bottom: calc(12px + var(--reader-chat-kb-inset, 0px) + env(safe-area-inset-bottom, 0px)); max-height: calc(var(--reader-chat-vvh, 100dvh) - 24px - env(safe-area-inset-bottom, 0px))`.
 - **WHEN** the on-screen keyboard opens, changes height, or dismisses on a narrow viewport (`<720px`)
 - **THEN** the detached sheet tracks `window.visualViewport` `height` and `offsetTop` (with a `100dvh` fallback) so the sheet stays above the on-screen keyboard with a 12px margin.
 
@@ -25,6 +25,12 @@ The HTML Reader SHALL present attached conversations as bounded viewport-fixed o
 - **WHEN** the viewport is too short or a recovered draft is long
 - **THEN** the panel and `.reader-chat-composer` SHALL allow internal scrolling, with the composer using `flex: 0 1 auto; min-height: 0; overflow-y: auto` and `.reader-chat-draft-recovery pre` using `max-height: 6.5rem; overflow: auto`, so recovery controls, textarea and send button remain reachable without clipping.
 
+#### Scenario: Keyboard, safe area and overflowing recovery
+
+- **WHEN** a narrow viewport has a visible keyboard, a nonzero bottom safe-area inset and recovered content exceeding the sheet's available height
+- **THEN** the sheet SHALL subtract that safe-area inset from its height limit as well as adding it to its bottom offset, keeping its header at least 12 CSS px below the visual viewport's top and its bottom at least 12 CSS px plus the safe-area inset above the keyboard
+- **AND** recovery controls, textarea and send button SHALL remain reachable through internal scrolling as the keyboard changes height or dismisses, without losing the draft.
+
 #### Scenario: Drag retention and reset
 
 - **WHEN** a floating panel is dragged or the viewport changes
@@ -33,17 +39,26 @@ The HTML Reader SHALL present attached conversations as bounded viewport-fixed o
 
 #### Scenario: Anchor-relative placement and scrolling
 
-- **WHEN** an attached floating conversation first opens or resets
+- **WHEN** an attached floating conversation first opens or resets with its orb mounted
 - **THEN** when right-margin space fits (`anchor.right + 16 + width <= viewport.width - 12`), the primary initial candidate aligns the panel's left edge 16 CSS px to the right of the orb's right edge and its top edge 12 CSS px above the orb's top edge; when right-margin space does not fit, the fallback initial candidate aligns the panel's right edge to the orb's right edge and its top edge 12 CSS px below the orb's bottom edge; both initial candidates are clamped to the 12 CSS px viewport margin before applying collision offsets.
-- **WHEN** the document scrolls or the anchor moves
+- **WHEN** the document scrolls or a mounted anchor moves
 - **THEN** an automatically placed panel follows the recomputed anchor-relative candidate subject to clamping, while a dragged panel retains its viewport position subject to resize clamping
-- **AND** an offscreen anchor remains identified by the quote chip (which shows a 1-line ellipsis preview of `record.quote` beside a 2px accent bar when collapsed and expands the full quote in place when toggled) and a keyboard-accessible source action stays available in both states to scroll the anchor into view without closing the panel or changing its draft; anchor movement alone never scrolls the document.
+- **AND** an offscreen anchor remains identified by the quote chip defined under “Panel controls”; its source action SHALL navigate through the section owner, mounting the attached paragraph if needed before scrolling it into view, without closing the panel or changing its draft; anchor movement alone never scrolls the document.
+
+#### Scenario: Temporary section unmounting and remounting
+
+- **WHEN** an attached paragraph's section temporarily unmounts or is replaced
+- **THEN** the conversation SHALL remain attached, retaining its mounted overlay panel, open or collapsed state, draft, model and transcript; an unmounted orb alone SHALL NOT make the attachment unresolved
+- **AND** automatic floating placement without a mounted anchor SHALL use a bounded viewport fallback; a dragged panel SHALL retain its clamped viewport position.
+- **WHEN** the section owner remounts the attached paragraph, including after explicit source navigation
+- **THEN** the conversation's own orb SHALL remount at that paragraph; automatic placement SHALL resume anchor following while a dragged panel retains its clamped position
+- **AND** activating the remounted orb SHALL reopen a collapsed conversation at automatic placement with its retained draft, model and transcript.
 
 #### Scenario: Multiple panels
 
 - **WHEN** multiple conversations are open and one is focused or opened
 - **THEN** the most recently focused or opened conversation renders on top via incremental z-index within the `90–115` band (above the `60` toolbar and below the `120` modal/dialog layer)
-- **AND** the counter SHALL start at `89`; before a raise when it is `>=115`, all other currently open panels SHALL be stably sorted by ascending z-index, preserving relative stacking/DOM order on ties, and rebased sequentially to `min(114, 90 + index)` using zero-based indices; the counter SHALL reset to `min(114, 89 + otherOpenCount)` before assigning `++counter` to the raised panel.
+- **AND** when the band reaches `115`, rebasing SHALL assign the other open panels levels from `90` through at most `114` in ascending prior z-index order, preserving relative stacking/DOM order on ties; the raised panel SHALL remain strictly above them. Counter and assignment mechanics belong to the [`raise(node)` implementation](../../../../../tools/flow-reader/web/features/paragraph-chat/controller.js).
 - **AND** even with more than 25 other open panels (more than 26 total), other panels SHALL cap at `114` and the most recently focused or opened panel SHALL receive `115`, strictly above them and below the `120` modal/dialog layer.
 - **AND** initial automatic placement offsets vertically by 32px per collision attempt with another open panel (up to 8 attempts), clamps to bounds, and falls back to the clamped initial candidate if no clear candidate is found; incremental z-index controls stacking order when panels overlap so the most recently focused or opened panel appears on top.
 
@@ -73,26 +88,26 @@ The HTML Reader SHALL present attached conversations as bounded viewport-fixed o
 #### Scenario: Collapse and reopen
 
 - **WHEN** the reader activates close, presses Escape, activates the open panel's orb, or switches mobile sheets
-- **THEN** the previous panel collapses without deleting the conversation and its dragged position resets; close and Escape always return focus to that conversation's own anchor orb
-- **AND** reopening a conversation always targets that conversation's own orb, restoring it at automatic placement with its draft, model and transcript retained.
+- **THEN** the previous panel collapses without deleting the conversation and its dragged position resets; close and Escape SHALL return focus to that conversation's own connected orb, or to a connected, visible, focusable Reader document-navigation control when its section is unmounted
+- **AND** focus SHALL NOT target a detached or hidden orb; after remounting, that conversation's own orb SHALL reopen it at automatic placement with its draft, model and transcript retained.
 
 #### Scenario: Panel controls
 
 - **WHEN** a reader uses the centered top drag handle or the collapsible quote chip
 - **THEN** the handle supports the floating drag and reset behavior, while the collapsed quote chip shows a 1-line ellipsis preview of `record.quote` beside a 2px accent bar and toggling it expands the full quote in place (with its keyboard-accessible source action staying available in both states)
-- **AND** circular icon buttons offer `⋯` settings opening `#reader-chat-settings` and `✕` close; Escape also closes and always returns focus to that conversation's own anchor orb.
+- **AND** circular icon buttons offer `⋯` settings opening `#reader-chat-settings` and `✕` close; Escape SHALL follow the “Collapse and reopen” focus-return contract.
 
 #### Scenario: Paragraph-end anchor and source safety
 
-- **WHEN** an attached conversation is collapsed or open
+- **WHEN** an attached conversation is collapsed or open and its paragraph is mounted
 - **THEN** it keeps its own mounted minimal 24px frosted-glass anchor orb within a 44x44px hit target at the paragraph end, replacing the ChatGPT favicon speech bubble
 - **AND** streaming, failed and interrupted status indicators and `data-flow-selection-ignore='paragraph-chat'` remain present, while selection, copying, source matching and model context exclude the control.
 
 #### Scenario: Multiple attached orbs
 
-- **WHEN** several conversations are attached to a paragraph
+- **WHEN** several conversations are attached to a mounted paragraph
 - **THEN** every attached conversation keeps its own mounted 24px anchor orb inside a distinct non-overlapping 44x44px hit target at the paragraph end, wrapping inline in creation order without hiding, clipping, or collapsing additional orbs into an overflow control
-- **AND** reopening a conversation and Escape focus-return always target that conversation's own orb, allowing keyboard and touch users to individually select every conversation without another target intercepting activation.
+- **AND** reopening and Escape focus-return SHALL target that conversation's own connected orb, allowing keyboard and touch users to individually select every conversation without another target intercepting activation; temporary unmounting SHALL follow the “Collapse and reopen” focus fallback.
 
 ### Requirement: Floating conversation continuity and accessibility
 
