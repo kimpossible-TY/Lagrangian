@@ -81,9 +81,11 @@ try {
   const top = () => page.locator("#second").evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
   const unchanged = async (before, name) => check(name, Math.abs((await top()) - before) < 0.5);
   check("No anchors before first Ask", await page.locator(".reader-chat-anchor-group").count() === 0);
+  const beforeFirstAsk = await top();
   await openSelection("First paragraph");
   const first = roots.first(), panel = first.locator(".reader-chat-panel"), input = first.locator("textarea"), marker = page.locator("#first .reader-chat-marker");
   await input.waitFor({ state: "visible" });
+  await unchanged(beforeFirstAsk, "First Ask does not reflow");
   check("Panel is fixed outside the document", await panel.evaluate((node) => getComputedStyle(node).position === "fixed" && !!node.closest("#reader-chat-overlay-layer") && !node.closest("#reader-document")));
   check("Header buttons have disjoint 44px targets", await first.locator(".reader-chat-heading-actions button:visible").evaluateAll((nodes) => {
     const boxes = nodes.map((node) => node.getBoundingClientRect()).sort((a, b) => a.left - b.left);
@@ -124,6 +126,7 @@ try {
   const reset = await panel.boundingBox();
   await unchanged(before, "Reset does not reflow");
   check("Double click resets placement", Math.abs(reset.x - initial.x) < 2 && Math.abs(reset.y - initial.y) < 2);
+  await page.waitForFunction(() => { const button = document.querySelector("[data-quick-prompt=explain]"); return button && !button.disabled; });
   await quick.nth(0).click();
   await page.waitForFunction(() => document.querySelector("#reader-chat-overlay-layer .reader-chat-panel")?.dataset.stage === "expanded");
   await page.waitForFunction(() => document.querySelector("#reader-chat-overlay-layer .reader-chat-status")?.dataset.state === "completed");

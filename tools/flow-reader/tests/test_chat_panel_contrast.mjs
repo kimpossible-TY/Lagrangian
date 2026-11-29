@@ -96,6 +96,27 @@ test("Floating glass keeps a solid baseline and accessible fallbacks", () => {
   assert.equal(ruleWith('.reader-chat-panel[data-layout="sheet"]')["max-height"], "calc(var(--reader-chat-vvh, 100dvh) - 24px - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px))");
   assert.equal(ruleWith(".flow-equation > .reader-chat-anchor-group")["grid-row"], "1");
   assert.equal(ruleWith(".flow-equation > .reader-chat-anchor-group")["grid-column"], "3");
+  assert.equal(ruleWith(".reader-chat-anchor-group:has(> .reader-chat-anchor:only-child)").height, "0");
+});
+
+test("Dark orb rim retains status shadows", () => {
+  const root = declarations(css.nodes.find((node) => node.selector === ":root"));
+  assert.equal(root["--reader-chat-orb-rim"], "#fff9");
+  assert.equal(ruleWith(':root[data-theme="dark"]')["--reader-chat-orb-rim"], "#ffffff28");
+  assert.equal(ruleWith(':root:not([data-theme="light"])', "prefers-color-scheme: dark")["--reader-chat-orb-rim"], "#ffffff28");
+  for (const selector of [".reader-chat-marker-orb", '.reader-chat-marker[aria-expanded="true"] .reader-chat-marker-orb']) {
+    const rule = css.nodes.find((node) => node.type === "rule" && node.selector === selector);
+    assert.match(declarations(rule)["box-shadow"], /var\(--reader-chat-orb-rim\)/);
+  }
+  const pulse = css.nodes.find((node) => node.name === "keyframes" && node.params === "reader-chat-pulse");
+  assert.match(declarations(pulse.nodes[0])["box-shadow"], /var\(--reader-chat-orb-rim\)/);
+  css.walkRules((rule) => {
+    if (rule.selector.includes(".reader-chat-marker-orb") &&
+        (rule.selector.includes('[data-theme="dark"]') || rule.parent.params?.includes("prefers-color-scheme: dark"))) {
+      assert.equal(declarations(rule)["box-shadow"], undefined, `Dark theme overrides status shadow: ${rule.selector}`);
+    }
+  });
+  assert.equal(ruleWith(":root .reader-chat-marker-orb", "forced-colors: active")["box-shadow"], "none");
 });
 
 
