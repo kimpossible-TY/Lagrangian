@@ -12,9 +12,18 @@ The HTML Reader SHALL present attached conversations as bounded viewport-fixed o
 
 - **WHEN** an attached conversation opens or changes size at `>=720px` or `<720px`
 - **THEN** it respectively has draggable `data-layout='floating'` or detached bottom-sheet `data-layout='sheet'`, stays viewport-fixed and never shifts subsequent document paragraphs
-- **AND** the sheet is inset 12 CSS px from viewport edges in addition to safe-area insets.
+- **AND** floating panel width SHALL be `min(400px, viewportWidth - 24px)` in `compact` stage and `min(420px, viewportWidth - 24px)` in `expanded` stage, with `max-height: min(680px, calc(100dvh - 24px))` in both stages.
+- **AND** in both stages the sheet SHALL have `left: 12px; right: 12px; bottom: calc(12px + var(--reader-chat-kb-inset, 0px) + env(safe-area-inset-bottom, 0px)); max-height: calc(var(--reader-chat-vvh, 100dvh) - 24px)`.
 - **WHEN** the on-screen keyboard opens, changes height, or dismisses on a narrow viewport (`<720px`)
 - **THEN** the detached sheet tracks `window.visualViewport` `height` and `offsetTop` (with a `100dvh` fallback) so the sheet stays above the on-screen keyboard with a 12px margin.
+
+#### Scenario: Bounded internal scrolling
+
+- **WHEN** content exceeds the panel's available height in either layout or stage
+- **THEN** `.reader-chat-panel[data-layout]` SHALL use `overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain`.
+- **AND** in `expanded` stage `.reader-chat-messages` SHALL use `flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain`, scrolling internally while the header and composer stay pinned at normal heights when space permits.
+- **WHEN** the viewport is too short or a recovered draft is long
+- **THEN** the panel and `.reader-chat-composer` SHALL allow internal scrolling, with the composer using `flex: 0 1 auto; min-height: 0; overflow-y: auto` and `.reader-chat-draft-recovery pre` using `max-height: 6.5rem; overflow: auto`, so recovery controls, textarea and send button remain reachable without clipping.
 
 #### Scenario: Drag retention and reset
 
@@ -34,6 +43,8 @@ The HTML Reader SHALL present attached conversations as bounded viewport-fixed o
 
 - **WHEN** multiple conversations are open and one is focused or opened
 - **THEN** the most recently focused or opened conversation renders on top via incremental z-index within the `90–115` band (above the `60` toolbar and below the `120` modal/dialog layer)
+- **AND** the counter SHALL start at `89`; before a raise when it is `>=115`, all other currently open panels SHALL be stably sorted by ascending z-index, preserving relative stacking/DOM order on ties, and rebased sequentially to `min(114, 90 + index)` using zero-based indices; the counter SHALL reset to `min(114, 89 + otherOpenCount)` before assigning `++counter` to the raised panel.
+- **AND** even with more than 25 other open panels (more than 26 total), other panels SHALL cap at `114` and the most recently focused or opened panel SHALL receive `115`, strictly above them and below the `120` modal/dialog layer.
 - **AND** initial automatic placement offsets vertically by 32px per collision attempt with another open panel (up to 8 attempts), clamps to bounds, and falls back to the clamped initial candidate if no clear candidate is found; incremental z-index controls stacking order when panels overlap so the most recently focused or opened panel appears on top.
 
 #### Scenario: Source access and mobile sheet switching
@@ -85,7 +96,7 @@ The HTML Reader SHALL present attached conversations as bounded viewport-fixed o
 
 ### Requirement: Floating conversation continuity and accessibility
 
-The redesigned presentation SHALL preserve attachment, draft recovery, partial answers, message state, the unresolved fallback section, `/api/chat/*` transport and the shared account dialog. It SHALL support reduced motion, reduced transparency, increased contrast, forced colors, visible focus and `>=44x44px` touch targets.
+The redesigned presentation SHALL preserve attachment, draft recovery, partial answers, message state, the unresolved fallback section, `/api/chat/*` transport and the shared account dialog (`#reader-chat-settings`). It SHALL support reduced motion, reduced transparency, increased contrast, forced colors, visible focus and `>=44x44px` touch targets.
 
 #### Scenario: Recovery and accessibility
 
@@ -102,8 +113,8 @@ The redesigned presentation SHALL preserve attachment, draft recovery, partial a
 
 #### Scenario: Shared account access
 
-- **WHEN** settings is opened and closed from a conversation
-- **THEN** it uses the shared account dialog and returns focus to its triggering control.
+- **WHEN** any panel's `⋯` button opens settings
+- **THEN** it SHALL open `#reader-chat-settings`, the shared ChatGPT connection and model settings dialog preserved from [add-reader-paragraph-chat](../../../add-reader-paragraph-chat/specs/reader-paragraph-chat/spec.md), in the modal dialog layer above `z-index: 120` and return focus to its triggering control when closed.
 
 ### Requirement: Floating conversation model and quick study
 
