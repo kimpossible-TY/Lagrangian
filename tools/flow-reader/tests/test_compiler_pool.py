@@ -1,6 +1,7 @@
 """Lease ownership, reassignment and HTTP execution preserve server authority."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from http.server import ThreadingHTTPServer
 import json
 import subprocess
@@ -14,7 +15,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from flow_reader.compiler.execution import CompileRequest, CompileResult
+from flow_reader.compiler.execution import CompileCancellation, CompileCancelled, CompileRequest, CompileResult
 from flow_reader.compiler.diagnostics import CompilerDiagnostics
 from flow_reader.compiler.pool import BrowserCompilePool
 from flow_reader.compiler.project import Project
@@ -87,6 +88,121 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(result.artifact, b"browser")
         self.assertEqual(result.dependencies, (str(self.entry),))
         self.assertEqual(self.pool.completed, 1)
+
+    def test_cancel_running_browser_job_revokes_lease_without_fallback(self):
+        worker = self.worker()
+        cancellation = CompileCancellation()
+        request = replace(self.request, timeout=180, purpose="source-map", cancellation=cancellation)
+        future = self.start(lambda: self.pool(request))
+        old = self.pool.poll(worker)
+        with self.pool.condition:
+            job = self.pool.jobs[old["job"]]
+        finished = threading.Event()
+        future.add_done_callback(lambda _: finished.set())
+        cancellation.cancel()
+        self.assertTrue(finished.wait(2), "Cancelled browser job did not stop within two seconds")
+        with self.assertRaises(CompileCancelled):
+            future.result(2)
+        with self.pool.condition:
+            self.assertFalse(self.pool.jobs)
+            self.assertIsNone(job.worker)
+            self.assertIsNone(job.lease)
+            self.assertIn(worker, self.pool._available())
+        self.assertEqual(job.record["status"], "cancelled")
+        self.assertIn("elapsedSeconds", job.record)
+        self.assertNotIn("failure", job.record)
+        self.assertEqual(self.native, [])
+        self.assertEqual(self.pool.fallbacks, 0)
+        self.assertEqual(self.pool.completed, 0)
+        self.assertFalse(self.result(worker, old)["accepted"])
+
+        second = self.start()
+        task = self.pool.poll(worker)
+        self.assertIsNotNone(task)
+        self.assertNotEqual(task["job"], old["job"])
+        self.assertNotEqual(task["lease"], old["lease"])
+        self.assertFalse(self.result(worker, old)["accepted"])
+        self.assertFalse(self.result(worker, dict(task, lease=old["lease"]))["accepted"])
+        self.assertFalse(second.done())
+        self.assertTrue(self.result(worker, task)["accepted"])
+        self.assertEqual(second.result(2).artifact, b"browser")
+        self.assertEqual(self.pool.completed, 1)
+
+    def test_execute_cancel_records_outcome_and_cleans_up(self):
+        worker = self.worker()
+        cancellation = CompileCancellation()
+        outcome = {}
+        future = self.start(lambda: self.pool.execute(
+            self.snapshot, 180, cancellation=cancellation, outcome=outcome, purpose="source-map"))
+        self.pool.poll(worker)
+        cancellation.cancel()
+        with self.assertRaises(CompileCancelled):
+            future.result(2)
+        self.assertEqual(outcome["status"], "cancelled")
+        self.assertEqual(outcome["purpose"], "source-map")
+        self.assertIn("elapsedSeconds", outcome)
+        self.assertNotIn("failure", outcome)
+        self.assertFalse(self.pool.jobs)
+        self.assertFalse(self.pool.status()["workers"][0]["busy"])
+
+    def test_cancel_before_execute_registers_nothing(self):
+        self.worker()
+        cancellation = CompileCancellation()
+        cancellation.cancel()
+        for call in (lambda: self.pool.execute(self.snapshot, 180, cancellation=cancellation),
+                     lambda: self.pool(replace(self.request, cancellation=cancellation))):
+            with self.subTest(call=call), self.assertRaises(CompileCancelled):
+                self.threads.submit(call).result(2)
+            self.assertFalse(self.pool.jobs)
+            self.assertFalse(self.pool.history)
+        self.assertEqual(self.native, [])
+
+    def test_cancel_queued_browser_job_frees_worker(self):
+        worker = self.worker()
+        cancellation = CompileCancellation()
+        future = self.start(lambda: self.pool.execute(self.snapshot, 180, cancellation=cancellation))
+        with self.pool.condition:
+            job, = self.pool.jobs.values()
+            self.assertIsNone(job.worker)
+        cancellation.request_cancel()
+        with self.assertRaises(CompileCancelled):
+            future.result(2)
+        self.assertFalse(self.pool.jobs)
+        self.assertEqual(job.record["status"], "cancelled")
+        self.assertTrue(self.pool.available())
+        self.assertIsNone(self.pool.poll(worker))
+        second = self.start()
+        task = self.pool.poll(worker)
+        self.assertTrue(self.result(worker, task)["accepted"])
+        self.assertEqual(second.result(2).artifact, b"browser")
+
+    def test_uncancelled_cancellable_browser_job_completes(self):
+        worker = self.worker()
+        cancellation = CompileCancellation()
+        future = self.start(lambda: self.pool(replace(self.request, cancellation=cancellation)))
+        task = self.pool.poll(worker)
+        self.assertTrue(self.result(worker, task)["accepted"])
+        self.assertEqual(future.result(2).artifact, b"browser")
+        self.assertFalse(self.pool.jobs)
+        self.assertEqual(self.pool.status()["history"][0]["status"], "result-received")
+        self.assertEqual(self.native, [])
+
+    def test_cancellable_browser_deadline_keeps_timeout_and_fallback(self):
+        self.pool.heartbeat_timeout = 60
+        worker = self.worker()
+        cancellation = CompileCancellation()
+        future = self.start(lambda: self.pool(replace(self.request, timeout=30, cancellation=cancellation)))
+        task = self.pool.poll(worker)
+        with self.pool.condition:
+            self.now += 31
+            self.pool.heartbeat(worker)
+        self.assertEqual(future.result(2).artifact, b"native")
+        self.assertFalse(self.pool.jobs)
+        self.assertFalse(self.result(worker, task)["accepted"])
+        self.assertEqual(self.pool.fallbacks, 1)
+        self.assertEqual(len(self.native), 1)
+        self.assertEqual([event["status"] for event in self.pool.history], ["timeout", "result-received"])
+        self.assertEqual(self.pool.history[-1]["reason"], "browser-unfinished")
 
     def test_lost_heartbeat_reassigns_same_snapshot_and_rejects_old_lease(self):
         first, second = self.worker(), self.worker()
@@ -324,7 +440,9 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(self.pool.status()["workers"][0]["lastProgress"]["phase"], "output")
 
     def test_http_registration_task_delivery_and_result_guards(self):
-        state = SimpleNamespace(compiler_pool=self.pool, compiler_assets=None)
+        state = SimpleNamespace(compiler_pool=self.pool, compiler_assets=None,
+                                lock=threading.RLock(), output=self.root / "output")
+        state.events = threading.Condition(state.lock)
         server = ThreadingHTTPServer(("127.0.0.1", 0), handler_for(state))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

@@ -438,7 +438,7 @@ class RecoveryCancellationTests(unittest.TestCase):
             process.wait(timeout=5)
         self.processes.clear()
 
-    def deferred_state(self, *, pause=False, timeout=False):
+    def deferred_state(self, *, pause=False, timeout=False, browser=False):
         ready = self.work / "ready.json"
         child_ready = self.work / "child.json"
         child_code = (
@@ -496,6 +496,8 @@ class RecoveryCancellationTests(unittest.TestCase):
         state = ReaderState(replace(project, execute=execute), self.work / "output", "", False,
                             source_map_retry_delay=0.01)
         state.compiler_pool = pool
+        if browser:
+            pool.register("fixture")
 
         timer = None
 
@@ -530,6 +532,22 @@ class RecoveryCancellationTests(unittest.TestCase):
         self.assertIn(b"Hello", state.document)
         self.assertEqual(gzip.decompress(state.compressed), state.document)
         self.assertEqual(json.loads(state.manifest_json), state.bundle.manifest)
+
+    def test_republication_cancels_queued_browser_recovery(self):
+        state, timer, ready, release, requests = self.deferred_state(browser=True)
+        pool = state.compiler_pool
+        with pool.condition:
+            self.assertTrue(pool.condition.wait_for(lambda: bool(pool.jobs), 2),
+                            "Recovery never reached the browser queue")
+        state.load_result(state.source_stamp)
+        timer.join(2)
+        self.assertFalse(timer.is_alive(), "Browser recovery survived cancellation")
+        self.assertFalse(pool.jobs)
+        event, = (event for event in pool.status()["history"] if event["executor"] == "browser")
+        self.assertEqual(event["status"], "cancelled")
+        self.assertTrue(pool.available())
+        self.assertEqual(self.spawn.call_count, 0)
+        self.assert_single_attempt(state, requests)
 
     def cancel_running(self, owner):
         state, timer, ready, release, requests = self.deferred_state()
