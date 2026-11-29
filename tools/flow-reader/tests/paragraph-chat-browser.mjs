@@ -211,12 +211,21 @@ try {
   check("Narrow compact close does not reflow equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
   await page.locator("#second .reader-chat-marker").click();
   check("Narrow compact open does not reflow equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
-  const sheetHandle = second.locator(".reader-chat-drag-handle"), sheetHandleBox = await sheetHandle.boundingBox();
-  await page.mouse.move(sheetHandleBox.x + sheetHandleBox.width / 2, sheetHandleBox.y + sheetHandleBox.height / 2);
-  await page.mouse.down(); await page.mouse.move(sheetHandleBox.x + sheetHandleBox.width / 2 - 50, sheetHandleBox.y + sheetHandleBox.height / 2 - 50, { steps: 5 }); await page.mouse.up();
-  check("Narrow drag gesture does not reflow equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
-  await sheetHandle.dblclick();
-  check("Narrow reset gesture does not reflow equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
+  check("Mobile sheet hides drag handle", await second.locator(".reader-chat-drag-handle").isHidden());
+  check("Mobile Luna model label fits", await second.locator(".reader-chat-model").evaluate((select) => {
+    const style = getComputedStyle(select);
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    context.font = style.font;
+    const available = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    return select.selectedOptions[0]?.textContent === "GPT-6 Luna · xhigh" && context.measureText(select.selectedOptions[0].textContent).width <= available;
+  }));
+  check("Mobile composer controls do not overlap", await second.locator(".reader-chat-composer-actions").evaluate((row) => {
+    const controls = [...row.querySelectorAll("select, .reader-chat-quick-action, .reader-chat-send")];
+    const boxes = controls.map((node) => node.getBoundingClientRect());
+    const bounds = row.getBoundingClientRect();
+    return boxes.length === 4 && boxes.every((box, index) => box.width > 0 && box.left >= bounds.left - 0.5 && box.right <= bounds.right + 0.5 && (!index || boxes[index - 1].right <= box.left + 0.5));
+  }));
   const secondPanel = second.locator(".reader-chat-panel");
   check("Narrow new conversation begins compact", await secondPanel.getAttribute("data-stage") === "compact");
   await secondPanel.evaluate((node) => { window.savedSheet = node; });

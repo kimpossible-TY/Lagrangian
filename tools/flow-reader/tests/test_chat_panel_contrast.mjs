@@ -97,3 +97,27 @@ test("Floating glass keeps a solid baseline and accessible fallbacks", () => {
   assert.equal(ruleWith(".flow-equation > .reader-chat-anchor-group")["grid-row"], "1");
   assert.equal(ruleWith(".flow-equation > .reader-chat-anchor-group")["grid-column"], "3");
 });
+
+
+test("Floating controls keep their focus and material boundaries", () => {
+  const focus = declarations(css.nodes.find((node) => node.selector === ".reader-chat-panel[data-layout] textarea:focus-visible"));
+  assert.equal(focus.outline, "2px solid var(--accent)");
+  assert.equal(focus["outline-offset"], "-2px");
+  assert.equal(focus["border-radius"], "8px");
+  assert.equal(focus["border-block-end-color"], "transparent");
+  assert.equal(ruleWith(".reader-chat-panel[data-layout] textarea:focus-visible", "forced-colors: active")["outline-color"], "Highlight");
+  const quote = ruleWith(".reader-chat .reader-chat-quote-toggle");
+  assert.equal(quote["min-height"], "44px");
+  assert.equal(quote["border-inline-start"], undefined);
+  const bar = declarations(css.nodes.find((node) => node.selector === ".reader-chat .reader-chat-quote-toggle::before"));
+  assert.equal(bar.width, "2.5px");
+  assert.equal(bar.background, "var(--accent)");
+  assert.equal(ruleWith('.reader-chat .reader-chat-quote-toggle:is(.is-expanded, [aria-expanded="true"])::before').height, "calc(100% - 14px)");
+  assert.equal(ruleWith(".reader-chat .reader-chat-quote-toggle::before", "forced-colors: active").background, "Highlight");
+  assert.equal(ruleWith('.reader-chat-panel[data-layout="sheet"] .reader-chat-drag-handle').display, "none");
+  css.walkRules((rule) => {
+    if (rule.selector.includes(".reader-chat-heading-actions button svg") || rule.selector.includes(".reader-chat-quick-action svg")) {
+      rule.walkDecls(/^(?:-webkit-)?backdrop-filter$/, () => assert.fail(`Nested blur in ${rule.selector}`));
+    }
+  });
+});

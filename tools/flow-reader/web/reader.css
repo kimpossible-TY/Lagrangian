@@ -2812,7 +2812,8 @@ math svg {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 0 16px 12px;
-  box-shadow: 0 20px 52px #0003, 0 5px 16px #0002, inset 0 1px 0 #fffc;
+  border-color: var(--glass-edge);
+  box-shadow: 0 14px 36px rgb(41 40 36 / 11%), 0 3px 10px rgb(41 40 36 / 6%), inset 0 1px 0 rgb(255 255 255 / 85%);
 }
 
 :root[data-theme="dark"] .reader-chat-panel[data-layout] { box-shadow: 0 20px 52px #0008, 0 5px 16px #0005, inset 0 1px 0 #ffffff24; }
@@ -2833,6 +2834,8 @@ math svg {
   margin: 0;
   max-height: calc(var(--reader-chat-vvh, 100dvh) - 24px - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px));
   border-radius: 26px;
+  padding-top: 10px;
+  padding-bottom: 14px;
 }
 .reader-chat-panel[data-layout][hidden] { display: none; }
 .reader-chat-panel.is-dragging { transition: none; cursor: grabbing; }
@@ -2845,26 +2848,40 @@ math svg {
 }
 .reader-chat-panel[data-layout] :is(.reader-chat-heading, .reader-chat-composer, .reader-chat-response-status) { flex-shrink: 0; }
 .reader-chat-drag-handle { height: 24px; flex: 0 0 24px; display: grid; place-items: center; cursor: grab; touch-action: none; }
+.reader-chat-panel[data-layout="sheet"] .reader-chat-drag-handle { display: none; }
 .reader-chat-drag-handle::before { content: ""; width: 36px; height: 4px; border-radius: 999px; background: var(--color-border); }
 .reader-chat-panel[data-layout] .reader-chat-heading { flex-wrap: nowrap; gap: 4px; margin: 0; min-width: 0; }
 .reader-chat .reader-chat-quote-toggle {
-  flex: 1 1 auto; min-width: 0; padding: 2px 8px; border: 0; border-inline-start: 2px solid var(--accent);
+  position: relative; flex: 1 1 auto; min-width: 0; min-height: 44px; padding: 2px 8px 2px 12px; border: 0; border-radius: 8px;
   background: transparent; color: var(--color-text); text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.reader-chat .reader-chat-quote-toggle::before { content: ""; position: absolute; width: 2.5px; height: 1.25em; top: 50%; transform: translateY(-50%); inset-inline-start: 2px; border-radius: 999px; background: var(--accent); }
+.reader-chat .reader-chat-quote-toggle:is(.is-expanded, [aria-expanded="true"])::before { height: calc(100% - 14px); }
 .reader-chat .reader-chat-quote-toggle:is(.is-expanded, [aria-expanded="true"]) { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7em; overflow-y: auto; }
 .reader-chat-heading-actions { flex: none; flex-wrap: nowrap; gap: 0; }
 .reader-chat .reader-chat-heading-actions button { position: relative; display: inline-grid; place-items: center; width: 44px; height: 44px; margin: 0; padding: 7px; border: 0; border-radius: 50%; color: var(--color-text); background: transparent; }
 .reader-chat :is(.reader-chat-heading-actions button, .reader-chat-quick-action) svg { width: 20px; height: 20px; }
 .reader-chat .reader-chat-heading-actions button svg { width: 16px; height: 16px; }
 .reader-chat-panel[data-layout] .reader-chat-composer { flex: 0 1 auto; min-height: 0; overflow-y: auto; margin: 0; padding: 0; border: 0; background: transparent; }
+.reader-chat-panel[data-stage="expanded"] .reader-chat-composer { border-block-start: 1px solid var(--glass-edge); padding-block-start: 8px; }
+.reader-chat-panel[data-layout] textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 8px; border-block-end-color: transparent; }
 .reader-chat-composer-actions { flex-wrap: nowrap; gap: 4px; }
-.reader-chat .reader-chat-model { min-width: 0; max-width: 45%; border: 1px solid var(--color-border); border-radius: 999px; background: var(--glass-solid); }
+.reader-chat-panel[data-layout] .reader-chat-model { flex: 0 1 auto; min-width: 0; max-width: 58%; border: 1px solid var(--glass-edge); border-radius: 999px; padding-inline: 12px 26px; text-overflow: ellipsis; background: var(--glass-solid); }
+.reader-chat-panel[data-layout="sheet"] .reader-chat-model { flex: 1 1 auto; max-width: none; }
+.reader-chat-panel[data-layout] .reader-chat-model + .reader-chat-quick-action { margin-inline-start: auto; }
+.reader-chat-panel[data-layout] .reader-chat-send { margin-inline-start: 0; }
 .reader-chat .reader-chat-quick-action { position: relative; display: inline-grid; place-items: center; flex: 0 0 44px; width: 44px; height: 44px; padding: 6px; border: 0; border-radius: 50%; color: var(--color-text); background: transparent; }
-.reader-chat .reader-chat-heading-actions button svg, .reader-chat .reader-chat-quick-action svg { box-sizing: content-box; padding: 6px; border: 1px solid var(--glass-edge); border-radius: 50%; background: var(--glass-solid); }
+.reader-chat .reader-chat-heading-actions button svg, .reader-chat .reader-chat-quick-action svg { box-sizing: content-box; padding: 6px; border: 1px solid var(--glass-edge); border-radius: 50%; background: color-mix(in srgb, var(--color-text) 4%, transparent); }
 .reader-chat .reader-chat-quick-action:disabled { color: var(--muted); filter: grayscale(1); }
 .reader-chat-actions-divider { flex: 0 0 1px; height: 24px; background: var(--color-border); }
 .reader-chat .reader-chat-send { border-radius: 50%; }
-.reader-chat [data-tooltip]::after { content: attr(data-tooltip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 4px 8px; border: 1px solid var(--glass-edge); border-radius: 8px; background: var(--glass-solid); color: var(--color-text); white-space: nowrap; font: 12px/1.4 var(--font-system); visibility: hidden; pointer-events: none; z-index: 3; }
+.reader-chat button { touch-action: manipulation; }
+#reader-chat-overlay-layer .reader-chat .reader-chat-send:disabled { opacity: 1; color: var(--muted); background: color-mix(in srgb, var(--color-text) 4%, transparent); border: 1px solid var(--glass-edge); }
+@media (hover: hover) {
+  #reader-chat-overlay-layer .reader-chat :is(.reader-chat-heading-actions button, .reader-chat-quick-action):hover:not(:disabled) { background: transparent; text-decoration: none; }
+  #reader-chat-overlay-layer .reader-chat :is(.reader-chat-heading-actions button, .reader-chat-quick-action):hover:not(:disabled) svg { background: var(--color-tint); border-color: var(--accent); }
+}
+.reader-chat [data-tooltip]::after { content: attr(data-tooltip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 4px 8px; border: 1px solid var(--glass-edge); border-radius: 8px; background: var(--glass-solid); color: var(--color-text); white-space: nowrap; font: 12px/1.4 var(--font-system); box-shadow: 0 3px 10px rgb(41 40 36 / 12%); visibility: hidden; pointer-events: none; z-index: 3; }
 .reader-chat [data-tooltip]:is(:hover, :focus-visible)::after { visibility: visible; }
 .reader-chat-anchor-group { display: inline-flex; flex-wrap: wrap; align-items: center; vertical-align: middle; max-width: 100%; }
 .reader-chat-anchor-group .reader-chat-anchor { margin: 0; vertical-align: middle; }
@@ -2890,18 +2907,13 @@ math svg {
   content: attr(aria-label); position: absolute; top: 100%; right: 0; padding: 4px 8px;
   border: 1px solid var(--glass-edge); border-radius: 8px; background: var(--glass-solid);
   color: var(--color-text); white-space: nowrap; font: 12px/1.4 var(--font-system);
-  visibility: hidden; pointer-events: none; z-index: 1;
+  box-shadow: 0 3px 10px rgb(41 40 36 / 12%); visibility: hidden; pointer-events: none; z-index: 1;
 }
 .reader-chat .reader-chat-heading-actions button:not([data-tooltip]):is(:hover, :focus-visible)::after { visibility: visible; }
 .reader-chat .reader-chat-heading-actions [data-tooltip]::after { top: 100%; bottom: auto; left: auto; right: 0; transform: none; }
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .reader-chat .reader-chat-heading-actions button svg, .reader-chat .reader-chat-quick-action svg {
-    background: var(--glass-fill); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
-  }
-}
 @media (prefers-reduced-transparency: reduce) {
   .reader-chat .reader-chat-heading-actions button svg, .reader-chat .reader-chat-quick-action svg {
-    background: var(--glass-solid); backdrop-filter: none; -webkit-backdrop-filter: none;
+    background: var(--glass-solid);
   }
 }
 @media (forced-colors: active) {
@@ -2909,4 +2921,12 @@ math svg {
 }
 @media (forced-colors: active) {
   #reader-chat-overlay-layer .reader-chat-panel[data-layout] { background: Canvas; color: CanvasText; border-color: CanvasText; backdrop-filter: none; -webkit-backdrop-filter: none; }
+}
+
+:root[data-theme="dark"] .reader-chat-marker-orb { box-shadow: 0 2px 7px #0002, inset 0 1px 2px #ffffff28; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .reader-chat-marker-orb { box-shadow: 0 2px 7px #0002, inset 0 1px 2px #ffffff28; } }
+@media (forced-colors: active) {
+  .reader-chat-panel[data-layout] textarea:focus-visible { outline-color: Highlight; }
+  .reader-chat .reader-chat-quote-toggle::before { background: Highlight; }
+  :root .reader-chat-marker-orb { box-shadow: none; }
 }

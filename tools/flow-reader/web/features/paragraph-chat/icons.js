@@ -1,6 +1,6 @@
 const drawings = {
-  explain: [["path", { d: "M10 4H6a2 2 0 0 0-2 2v3M4 14v4a2 2 0 0 0 2 2h4M14 20h4a2 2 0 0 0 2-2v-4M8 9h6M8 12h8M8 15h8" }], ["path", { d: "M18 2l.8 2.2L21 5l-2.2.8L18 8l-.8-2.2L15 5l2.2-.8z" }]],
-  omit: [["rect", { x: "2", y: "7", width: "14", height: "9", rx: "4.5", "stroke-dasharray": "2 2" }], ["path", { d: "M3 19L18 4M18 16a2 2 0 1 1 3.3 1.5c-.8.7-1.3 1-1.3 1.8M20 22h.01" }]],
+  explain: [["path", { d: "M10 4H6a2 2 0 0 0-2 2v3M4 14v4a2 2 0 0 0 2 2h4M14 20h4a2 2 0 0 0 2-2v-4M8 9h5M8 12h8M8 15h8" }], ["path", { d: "M18 2l.8 2.2L21 5l-2.2.8L18 8l-.8-2.2L15 5l2.2-.8z" }]],
+  omit: [["rect", { x: "4", y: "7.5", width: "16", height: "9", rx: "4.5", "stroke-dasharray": "3 2.5" }], ["path", { d: "M5 19L19 5" }]],
   source: [["path", { d: "M13 5h6v6M19 5l-9 9M17 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h4" }]],
   settings: [["path", { d: "M5 12h.01M12 12h.01M19 12h.01", "stroke-width": "2.5" }]],
   close: [["path", { d: "M6 6l12 12M18 6L6 18" }]],
