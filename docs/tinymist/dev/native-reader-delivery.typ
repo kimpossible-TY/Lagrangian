@@ -943,3 +943,17 @@ The web reader endnotes hiding and update-resilient outline navigation fix owner
 `tools/flow-reader/web/rendering/annotations.js`,
 `tools/flow-reader/web/rendering/math/renderer.js`.
 Hashes are Git-derived.
+
+The footnote margin-only layout owner correction registers the following 9 paths from
+`f09ca1ad7da813b595623de949349c73da22c3f9` →
+`a6c0d2d68036c5642dc03cebcc8cadda25a72778`:
+`openspec/changes/add-responsive-reader/design.md`,
+`openspec/changes/add-responsive-reader/proposal.md`,
+`openspec/changes/add-responsive-reader/specs/responsive-reader/spec.md`,
+`openspec/changes/add-responsive-reader/tasks.md`,
+`tools/flow-reader/tests/annotations-browser.mjs`,
+`tools/flow-reader/tests/footnotes-browser.mjs`,
+`tools/flow-reader/tests/test_annotations.mjs`,
+`tools/flow-reader/web/reader.css`,
+`tools/flow-reader/web/rendering/annotations.js`.
+Hashes are Git-derived.

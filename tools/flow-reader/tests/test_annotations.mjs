@@ -206,13 +206,22 @@ test("short names count graphemes and words, while rich and explanatory notes op
   assert.equal(shortAnnotation("kernel", true), false);
 });
 
-test("side notes need both landscape proportions and real space at the reading font", () => {
-  const wide = { width: 1280, height: 800, articleWidth: 1128, fontSize: 18 };
+test("side notes need both landscape proportions and sufficient outside margin at the reading font", () => {
+  const wide = { width: 1800, height: 900, margin: 288, fontSize: 18 };
   assert.equal(sideAnnotations(wide), true);
-  assert.equal(sideAnnotations({ ...wide, height: 1400 }), false);
+  assert.equal(sideAnnotations({ ...wide, height: 1800 }), false);
   assert.equal(sideAnnotations({ ...wide, width: 900 }), false);
-  assert.equal(sideAnnotations({ ...wide, articleWidth: 600 }), false);
+  assert.equal(sideAnnotations({ ...wide, margin: 271 }), false);
+  assert.equal(sideAnnotations({ width: 1280, height: 800, margin: 28, fontSize: 13 }), false);
   assert.equal(sideAnnotations({ ...wide, fontSize: 30 }), false);
+  assert.equal(
+    sideAnnotations({ width: 1280, height: 800, margin: 170, fontSize: 13, leftNotes: true }),
+    true,
+  );
+  assert.equal(
+    sideAnnotations({ width: 1280, height: 800, margin: 169, fontSize: 13, leftNotes: true }),
+    false,
+  );
 });
 
 test("popovers stay within viewport edges and use the space above or below a term", () => {
@@ -235,7 +244,7 @@ test("popovers stay within viewport edges and use the space above or below a ter
   assert.ok(tall.top + tall.maxHeight <= viewport.bottom);
 });
 
-test("one outer rail uses viewport margin, stacks in reference order and reserves only article clearance", () => {
+test("one outer rail uses only outside viewport margin, never narrows the body, and falls back to popovers", () => {
   const previous = [
     globalThis.document,
     globalThis.window,
@@ -263,18 +272,23 @@ test("one outer rail uses viewport margin, stacks in reference order and reserve
     let measurements = 0;
     globalThis.NodeFilter = { SHOW_TEXT: 4 };
     globalThis.document = {
-      documentElement: { clientWidth: 1280 },
+      documentElement: { clientWidth: 1800 },
       createTreeWalker: () => {
         measurements++;
         return { nextNode: () => null };
       },
     };
     globalThis.window = { getSelection: () => ({ isCollapsed: true }) };
-    globalThis.innerHeight = 800;
+    globalThis.innerHeight = 900;
     for (const leftNotes of [false, true]) {
-      for (const margin of [0, 100, 300]) {
-        const left = leftNotes ? margin : 0;
-        const width = 1280 - margin;
+      for (const { viewportWidth, outerSpace, expectedMode } of [
+        { viewportWidth: 1800, outerSpace: 300, expectedMode: "side" },
+        { viewportWidth: 1280, outerSpace: 40, expectedMode: "popover" },
+        { viewportWidth: 1280, outerSpace: 100, expectedMode: "popover" },
+      ]) {
+        globalThis.document.documentElement.clientWidth = viewportWidth;
+        const left = leftNotes ? outerSpace : viewportWidth - 1200 - outerSpace;
+        const width = 1200;
         const article = {
           style: style(),
           classList: classes(...(leftNotes ? ["reader-paragraph-chat"] : [])),
@@ -290,15 +304,11 @@ test("one outer rail uses viewport margin, stacks in reference order and reserve
               (parseFloat(article.style.getPropertyValue("--flow-side-bottom-clearance")) || 0),
           }),
         };
-        globalThis.getComputedStyle = () => {
-          const inset =
-            parseFloat(article.style.getPropertyValue("--flow-article-side-inset")) || 0;
-          return {
-            fontSize: "13px",
-            paddingLeft: `${36 + (leftNotes ? inset : 0)}px`,
-            paddingRight: `${36 + (leftNotes ? 0 : inset)}px`,
-          };
-        };
+        globalThis.getComputedStyle = () => ({
+          fontSize: "13px",
+          paddingLeft: "36px",
+          paddingRight: "36px",
+        });
         const records = [220, 100, 70].map((height, index) => {
           const host = {
             style: style(),
@@ -358,6 +368,20 @@ test("one outer rail uses viewport margin, stacks in reference order and reserve
         });
         measurements = 0;
         annotations.layout();
+        assert.equal(
+          article.style.getPropertyValue("--flow-article-side-inset"),
+          "",
+          "Side footnotes must never narrow or indent the article body",
+        );
+        if (expectedMode === "popover") {
+          assert.equal(article.dataset.annotationLayout, "compact");
+          assert.equal(measurements, 0);
+          assert.equal(connectedInk.length, 0);
+          assert.equal(article.style.getPropertyValue("--flow-side-bottom-clearance"), "0px");
+          assert.ok(records.every((record) => record.note.dataset.noteMode === "popover"));
+          continue;
+        }
+        assert.equal(article.dataset.annotationLayout, "side");
         assert.equal(measurements, 1);
         assert.equal(connectedInk.length, 3);
         assert.ok(connectedInk.every((ink) => ink === connectedInk[0]));
@@ -367,19 +391,10 @@ test("one outer rail uses viewport margin, stacks in reference order and reserve
         );
         assert.equal(article.style.getPropertyValue("--flow-side-bottom-clearance"), "172px");
         const railWidth = leftNotes ? 150 : 220;
-        assert.equal(
-          parseFloat(article.style.getPropertyValue("--flow-article-side-inset")),
-          Math.max(0, railWidth + 20 - (margin - 12)),
-        );
+        assert.equal(records[0].note.left, leftNotes ? left - 20 - railWidth : left + width + 20);
         assert.ok(records.every((record) => record.note.left === records[0].note.left));
         assert.ok(records[0].note.left >= 12);
-        assert.ok(records[0].note.left + railWidth <= 1280 - 12);
-        if (margin < railWidth + 32)
-          assert.equal(
-            leftNotes ? records[0].note.left : 1280 - records[0].note.left - railWidth,
-            12,
-            "The rail uses all available outside whitespace up to the viewport edge margin",
-          );
+        assert.ok(records[0].note.left + railWidth <= viewportWidth - 12);
         for (const { host } of records) {
           assert.equal(host.style.getPropertyValue("--flow-side-height"), "");
           assert.equal(host.style.getPropertyValue("--flow-side-width"), "");
@@ -390,12 +405,13 @@ test("one outer rail uses viewport margin, stacks in reference order and reserve
           "172px",
           "Clearance must not accumulate on repeated layout",
         );
-        globalThis.innerHeight = 1400;
+        globalThis.innerHeight = 1600;
         annotations.layout();
-        assert.equal(article.style.getPropertyValue("--flow-article-side-inset"), "0px");
+        assert.equal(article.dataset.annotationLayout, "compact");
+        assert.equal(article.style.getPropertyValue("--flow-article-side-inset"), "");
         assert.equal(article.style.getPropertyValue("--flow-side-bottom-clearance"), "0px");
         assert.ok(records.every((record) => record.note.dataset.noteMode === "popover"));
-        globalThis.innerHeight = 800;
+        globalThis.innerHeight = 900;
       }
     }
   } finally {

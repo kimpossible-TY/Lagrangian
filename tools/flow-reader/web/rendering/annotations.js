@@ -11,11 +11,13 @@ export function shortAnnotation(text, rich = false) {
   return !rich && name.length > 0 && length <= 24 && name.split(" ").length <= 3;
 }
 
-export function sideAnnotations({ width, height, articleWidth, fontSize }) {
+function sideRailWidth(fontSize, leftNotes = false) {
+  return leftNotes ? Math.max(150, fontSize * 11) : Math.max(220, fontSize * 14);
+}
+
+export function sideAnnotations({ width, height, margin, fontSize, leftNotes = false }) {
   return (
-    width >= 960 &&
-    width / height >= 1.15 &&
-    articleWidth >= Math.max(360, fontSize * 26) + Math.max(220, fontSize * 14) + 20
+    width >= 960 && width / height >= 1.15 && margin >= sideRailWidth(fontSize, leftNotes) + 20
   );
 }
 
@@ -370,7 +372,6 @@ export class TextAnnotations {
     this.reserved.clear();
     for (const host of this.sides.keys()) this.clearSide(host);
     this.sides.clear();
-    this.article.style.removeProperty("--flow-article-side-inset");
     this.article.style.removeProperty("--flow-side-bottom-clearance");
     cancelAnimationFrame(this.frame);
     this.frame = null;
@@ -459,7 +460,13 @@ export class TextAnnotations {
 
   sideGroups(enabled, fontSize) {
     const groups = new Map();
-    if (enabled) {
+    const leftNotes = this.article.classList.contains("reader-paragraph-chat");
+    const bounds = this.article.getBoundingClientRect();
+    const width = sideRailWidth(fontSize, leftNotes);
+    const margin = leftNotes
+      ? bounds.left - 12
+      : document.documentElement.clientWidth - bounds.right - 12;
+    if (enabled && margin >= width + 20) {
       for (const record of this.records.values()) {
         if (record.note.classList.contains("flow-unresolved")) continue;
         // Short mannot names keep their nearby labels even on a wide screen.
@@ -477,22 +484,8 @@ export class TextAnnotations {
         groups.get(host).records.push(record);
       }
     }
-    const leftNotes = this.article.classList.contains("reader-paragraph-chat");
-    const bounds = this.article.getBoundingClientRect();
-    const width = leftNotes ? Math.max(150, fontSize * 11) : Math.max(220, fontSize * 14);
-    const margin = leftNotes
-      ? bounds.left - 12
-      : document.documentElement.clientWidth - bounds.right - 12;
-    const inset = groups.size ? Math.max(0, width + 20 - margin) : 0;
-    const value = `${inset}px`;
-    if (this.article.style.getPropertyValue("--flow-article-side-inset") !== value) {
-      this.preserve(() => this.article.style.setProperty("--flow-article-side-inset", value));
-      this.changed();
-      this.schedule();
-    }
-    // Spend the outside margin before taking any body width. The article's
-    // ordinary padding remains the clear channel between body ink and rail.
-    const edge = leftNotes ? bounds.left + inset : bounds.right - inset;
+    // Use only the existing outside viewport margin; never shrink the reading body.
+    const edge = leftNotes ? bounds.left : bounds.right;
     for (const [host, group] of groups) {
       group.lines = this.sides.get(host)?.lines;
       group.leftNotes = leftNotes;
@@ -682,7 +675,6 @@ export class TextAnnotations {
     if (selection && !selection.isCollapsed) return;
     const area = this.article.getBoundingClientRect();
     const fontSize = parseFloat(getComputedStyle(this.article).fontSize);
-    const style = getComputedStyle(this.article);
     const leftNotes = this.article.classList.contains("reader-paragraph-chat");
     const margin = Math.max(
       0,
@@ -691,13 +683,9 @@ export class TextAnnotations {
     const side = sideAnnotations({
       width: document.documentElement.clientWidth,
       height: innerHeight,
-      articleWidth:
-        area.width -
-        parseFloat(style.paddingLeft) -
-        parseFloat(style.paddingRight) +
-        (parseFloat(this.article.style.getPropertyValue("--flow-article-side-inset")) || 0) +
-        margin,
+      margin,
       fontSize,
+      leftNotes,
     });
     const layout = side ? "side" : "compact";
     const geometry = `${area.width}:${fontSize}:${layout}`;

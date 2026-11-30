@@ -830,23 +830,26 @@ At tablet widths of at least 768px, the reading canvas expands to a maximum
 1200px border box, retaining its responsive inner padding. The 76ch compact
 limit no longer narrows every tablet passage to leave a global annotation gutter.
 An adjacent note column is enabled only at a viewport width of at least 960px,
-an aspect ratio of at least 1.15 and an annotated host wide enough to retain
-at least 360px or 26 reading ems for its text/math, plus 220px or 14 reading ems
-for a note and a 20px gap. Portrait screens, narrow nested hosts and large reading
-fonts retain compact presentation. Side notes use the readable note width.
+an aspect ratio of at least 1.15, and an outside viewport margin (beyond a 12px
+outer viewport edge clearance) wide enough to fit the side rail (`max(220px, 14em)`
+on the right, or `max(150px, 11em)` on the left when paragraph chat is active) plus
+a 20px gap without narrowing or indenting the reading body. Portrait screens,
+narrower viewports whose outside margin cannot fit the rail, and large reading
+fonts retain compact popover presentation with zero body-width reduction. Side
+notes use the readable note width.
 Concept 12 note text and mathematics inherit 80% of the body reading size;
 changing presentation restores the existing label/popover sizes.
 A wide viewport does not override a
 short mannot name's label preference: keep concept 3 for those names and use
 concepts 1/12 for longer explanations. Footnotes always take concept 12 when
 eligible. Eligible side notes and footnotes share one document-wide outer side
-rail positioned 20px outside the adjusted article edge, spending outside viewport
-margin first before applying `--flow-article-side-inset` to keep the readable
-body unconstrained. Stack all side-rail notes in DOM reference order with 16px
+rail positioned 20px outside the unconstrained article edge inside the outside
+viewport margin; footnotes never apply an article side inset or shrink the
+reading body. Stack all side-rail notes in DOM reference order with 16px
 vertical gaps and maintain `--flow-side-bottom-clearance` so stacked notes cannot
 overflow past the article bottom; keep sections unparked in `ContinuousSections`
-while any of their owned side notes remains near the viewport. Clear `--flow-article-side-inset`
-and `--flow-side-bottom-clearance` to `0px` when no eligible side notes exist.
+while any of their owned side notes remains near the viewport. Clear
+`--flow-side-bottom-clearance` to `0px` when no eligible side notes exist.
 Each local host group draws an accent reference dot and connector to the shared
 divider, validating routes against all relevant article ink (falling back through
 coarsened band envelopes and clearance detours on dense scenes, and omitting the
@@ -858,7 +861,7 @@ copy text. Their geometry must not increase article clearance on every repaint.
 When a short label shares a host with a longer side note or footnote, preserve
 its label padding and limit its placement to the text/math cell before the
 gutter. Treat those visible labels as connector obstacles. Reserve no side
-rail inset when only short names exist.
+rail space when only short names exist.
 
 Footnote references participate in these same groups. Resolve their bodies from
 the revision-bound section containing the original endnote, even when it is not

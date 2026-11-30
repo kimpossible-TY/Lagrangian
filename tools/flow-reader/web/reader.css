@@ -1023,7 +1023,6 @@ button:disabled {
   max-width: 76ch;
   margin: 2rem auto 6rem;
   padding: 0 clamp(16px, 4vw, 36px);
-  padding-inline-end: calc(clamp(16px, 4vw, 36px) + var(--flow-article-side-inset, 0px));
   padding-bottom: var(--flow-side-bottom-clearance, 0px);
   font-family: "New Computer Modern", "Times New Roman", Georgia, serif;
   font-size: var(--reader-font-size);
@@ -1552,10 +1551,6 @@ button:disabled {
 
 #reader-document.reader-paragraph-chat .flow-side-divider {
   display: none;
-}
-#reader-document.reader-paragraph-chat {
-  padding-inline-start: calc(clamp(16px, 4vw, 36px) + var(--flow-article-side-inset, 0px));
-  padding-inline-end: clamp(16px, 4vw, 36px);
 }
 #reader-document .flow-paragraph-tab {
   display: inline-block;

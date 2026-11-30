@@ -28,7 +28,7 @@ const settle = (page) =>
       }),
   );
 try {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 960 } });
+  const page = await browser.newPage({ viewport: { width: 1800, height: 960 } });
   page.on("pageerror", (error) => errors.push(String(error)));
   const requests = [];
   page.on("request", (request) => requests.push(request.url()));
@@ -222,7 +222,7 @@ try {
         !document.querySelector('[role="doc-endnotes"]'),
     ),
   );
-  const stress = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const stress = await browser.newPage({ viewport: { width: 1800, height: 800 } });
   stress.on("pageerror", (error) => errors.push(String(error)));
   await stress.goto(origin);
   await stress.waitForFunction(
@@ -346,7 +346,7 @@ try {
   await link.press(" ");
   await note.waitFor({ state: "visible" });
   await page.screenshot({ path: `${output}/portrait-popover.png` });
-  await page.setViewportSize({ width: 1280, height: 960 });
+  await page.setViewportSize({ width: 1800, height: 960 });
   await page.waitForFunction(() =>
     document.querySelector('[data-note-kind="footnote"][data-note-mode="side"]'),
   );
@@ -474,7 +474,7 @@ try {
   await phone.close();
 
   // Hold a remote body while the reader replaces its source section.
-  const delayed = await browser.newPage({ viewport: { width: 1280, height: 960 } });
+  const delayed = await browser.newPage({ viewport: { width: 1800, height: 960 } });
   delayed.on("pageerror", (error) => errors.push(String(error)));
   let release;
   const blocked = new Promise((resolve) => {
