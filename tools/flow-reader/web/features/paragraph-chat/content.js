@@ -434,8 +434,14 @@ function reconcileNode(parent, current, candidate, reuse) {
 
 function reconcile(parent, fresh, blockReuse) {
   const next = [...fresh.childNodes];
-  for (let index = 0; index < next.length; index++) {
-    const candidate = next[index], current = parent.childNodes[index];
+  // Consume the original siblings once: deferred obsolete nodes must not shift
+  // matching or cleanup, and math adopted by earlier candidates is already kept.
+  const previous = [...parent.childNodes];
+  let index = 0;
+  for (const candidate of next) {
+    while (index < previous.length && (previous[index].parentNode !== parent ||
+        blockReuse?.kept.has(previous[index]))) index++;
+    const current = previous[index++];
     if (!blockReuse && current?._chatSource === candidate._chatSource) continue;
     const reuse = blockReuse || blockMathReuse(current);
     reconcileNode(parent, current, candidate, reuse);
@@ -443,8 +449,9 @@ function reconcile(parent, fresh, blockReuse) {
       if (!reuse.kept.has(old)) old.remove();
     }
   }
-  // Enumerate siblings once per parent, never once per formula.
-  for (const old of [...parent.childNodes].slice(next.length)) {
+  for (; index < previous.length; index++) {
+    const old = previous[index];
+    if (old.parentNode !== parent || blockReuse?.kept.has(old)) continue;
     if (blockReuse) blockReuse.obsolete.add(old);
     else old.remove();
   }

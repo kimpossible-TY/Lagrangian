@@ -484,6 +484,40 @@ try {
     await unchanged(multiTop, `Orb ${i} toggle does not reflow`);
   }
   await page.unroute("**/api/chat/list");
+  // Supply a focused regression reply through the normal conversation loader.
+  await page.route("**/api/chat/list", async (route) => {
+    const response = await route.fetch(), data = await response.json();
+    const record = data.conversations.find((record) => record.conversation_id === id);
+    record.thread.findLast((message) => message.role === "assistant").text = "Closed $x$ then [link](https://example.com)";
+    await route.fulfill({ response, json: data });
+  });
+  await page.setViewportSize({ width: 414, height: 844 });
+  await page.reload();
+  await page.locator("#first .reader-chat-marker").click();
+  const focusReply = roots.first().locator('.reader-chat-message[data-role="assistant"]').last();
+  await focusReply.locator('.reader-chat-math[data-typeset="true"] mjx-container').waitFor();
+  await focusReply.locator("a").evaluate((link) => {
+    window.resizeLink = link;
+    window.resizeMath = link.parentNode.querySelector(".reader-chat-math");
+    window.resizeSiblings = [...link.parentNode.childNodes];
+    link.focus();
+  });
+  check("Trailing reply link receives manual focus", await focusReply.locator("a").evaluate((link) => document.activeElement === link));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => {
+    const math = window.resizeLink.parentNode?.querySelector(".reader-chat-math");
+    return math && math !== window.resizeMath && math.dataset.metricKey !== window.resizeMath.dataset.metricKey &&
+      math.dataset.typeset === "true" && math.querySelector("mjx-container");
+  });
+  check("Math resize preserves exact trailing link identity and manual focus", await focusReply.locator("a").evaluate((link) =>
+    link === window.resizeLink && link.isConnected && document.activeElement === link));
+  check("Math resize preserves sibling order without obsolete nodes", await focusReply.locator("a").evaluate((link) => {
+    const siblings = [...link.parentNode.childNodes];
+    return !window.resizeMath.isConnected && siblings.length === window.resizeSiblings.length &&
+      siblings.every((node, index) => window.resizeSiblings[index] === window.resizeMath
+        ? node.classList?.contains("reader-chat-math") : node === window.resizeSiblings[index]);
+  }));
+  await page.unroute("**/api/chat/list");
   await page.setViewportSize({ width: 1280, height: 850 });
   await control({ revision: "fixture-updated" }); await page.reload(); await page.locator("#first .reader-chat-marker").click();
   check("Revision requires reselection and preserves draft", (await roots.first().locator(".reader-chat-status").textContent()).includes("다시 선택") && await roots.first().locator("textarea").inputValue() === "Draft survives resizing");

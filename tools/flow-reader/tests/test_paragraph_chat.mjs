@@ -1088,6 +1088,46 @@ test("metric changes and detached targets discard delayed conversions without ca
   });
 });
 
+test("math resize preserves trailing sibling identity and order through deferred replacements", async (t) => {
+  for (const source of [
+    "Closed $x$ then [link](https://example.com)",
+    "$x$ and $y$ then [link](https://example.com)",
+    "$x$$y$ then [link](https://example.com)",
+  ]) await t.test(source, async (t) => {
+    const f = mathFixture(t), node = f.container();
+    node.clientWidth = 400;
+    await f.render(node, source);
+    const block = node.children[0], siblings = [...block.childNodes];
+    const maths = node.querySelectorAll(".reader-chat-math");
+    const link = node.querySelector("a");
+    link.focus();
+    node.clientWidth = 390;
+    await f.render(node, source);
+    const resized = node.querySelectorAll(".reader-chat-math");
+    assert.equal(node.children[0], block);
+    assert.ok(node.querySelector("a") === link, "trailing link retains its exact DOM object");
+    assert.equal(link.isConnected, true);
+    assert.equal(f.doc.activeElement, link);
+    assert.equal(block.childNodes.length, siblings.length, "obsolete nodes do not leak");
+    for (const [index, sibling] of siblings.entries()) {
+      if (!maths.includes(sibling)) {
+        assert.equal(block.childNodes[index], sibling, "unchanged siblings retain identity and order");
+        assert.equal(sibling.isConnected, true);
+      }
+    }
+    assert.equal(resized.length, maths.length);
+    for (const [index, math] of resized.entries()) {
+      assert.notEqual(math, maths[index]);
+      assert.notEqual(math.dataset.metricKey, maths[index].dataset.metricKey);
+      assert.equal(math.dataset.typeset, "true");
+      assert.equal(math.isConnected, true);
+      assert.equal(maths[index].isConnected, false);
+      assert.equal(block.childNodes[siblings.indexOf(maths[index])], math);
+    }
+    assert.equal(f.calls.length, maths.length * 2, "each expression is re-typeset for the new width");
+  });
+});
+
 test("closing inline Markdown wrappers adopts exact connected math nodes in document order", async (t) => {
   for (const wrapper of ["**", "*", "~~"]) await t.test(wrapper, async (t) => {
     const f = mathFixture(t), node = f.container();
