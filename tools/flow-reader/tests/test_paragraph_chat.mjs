@@ -3,7 +3,7 @@ import test from "node:test";
 import { panelPosition, clampPosition, sheetViewport } from "../web/features/paragraph-chat/geometry.js";
 import { chatIcon } from "../web/features/paragraph-chat/icons.js";
 import { ParagraphChatController } from "../web/features/paragraph-chat/controller.js";
-import { stripMathDelimiters, renderChatContent } from "../web/features/paragraph-chat/content.js";
+import { stripMathDelimiters, renderChatContent, ChatMathCoordinator, ChatTranscript, chatProgressStage, chatStatus } from "../web/features/paragraph-chat/content.js";
 import { conversationSummary } from "../../reader-common/paragraph-chat/state.js";
 
 test("document account entry uses configured Homepage and never includes host proof", (t) => {
@@ -668,6 +668,15 @@ function mountedFixture(t) {
         toggle: (name, force) => { if (force ?? !this.classList.contains(name)) this.classList.add(name); else this.classList.remove(name); },
       };
     }
+    get nodeType() { return this.tagName === "#text" ? 3 : 1; }
+    get nodeName() { return this.tagName; }
+    get childNodes() { return this.children; }
+    get outerHTML() {
+      if (this.nodeType === 3) return undefined;
+      const attributes = { ...this.attributes, class: this.className, ...Object.fromEntries(Object.entries(this.dataset).map(([key, value]) => ["data-" + key, value])), href: this.href };
+      return `<${this.tagName}${Object.entries(attributes).filter(([, value]) => value).map(([key, value]) => ` ${key}="${value}"`).join("")}>${this._text || ""}${this.children.map((child) => child.outerHTML ?? child.textContent).join("")}</${this.tagName}>`;
+    }
+    insertBefore(node, target) { node.remove(); node.parentNode = this; this.children.splice(target ? this.children.indexOf(target) : this.children.length, 0, node); }
     setAttribute(key, value) { this.attributes[key] = String(value); }
     getAttribute(key) { return this.attributes[key] ?? null; }
     removeAttribute(key) { delete this.attributes[key]; }
@@ -682,18 +691,23 @@ function mountedFixture(t) {
       return null;
     }
     get textContent() { return (this._text || "") + this.children.map((node) => node.textContent).join(""); }
-    set textContent(value) { this.replaceChildren(); this._text = String(value); }
+    set textContent(value) {
+      this.replaceChildren();
+      if (this.nodeType === 3) this._text = String(value);
+      else if (String(value)) { const text = new Node("#text"); text._text = String(value); this.append(text); }
+    }
     get isConnected() { return this === doc.body || Boolean(this.parentNode?.isConnected); }
     querySelectorAll(selector) {
       const found = [];
       const visit = (node) => { for (const child of node.children) {
-        if (selector.split(",").some((part) => part.startsWith(".") ? child.classList.contains(part.slice(1)) : child.tagName === part)) found.push(child);
+        if (selector.split(",").some((part) => part === "*" ? child.nodeType === 1 : part.startsWith(".") ? child.classList.contains(part.slice(1)) : child.tagName === part)) found.push(child);
         visit(child);
       } };
       visit(this); return found;
     }
     cloneNode(deep) {
       const clone = new Node(this.tagName);
+      clone.attributes = { ...this.attributes }; clone.href = this.href;
       clone.className = this.className; clone.dataset = { ...this.dataset }; clone._text = this._text;
       if (deep) clone.append(...this.children.map((node) => node.cloneNode(true)));
       return clone;
@@ -870,7 +884,7 @@ test("live math hydrates closed expressions, caches safe output, flushes complet
   await renderChatContent(container, "$final$", { complete: true }); await throttled;
   assert.equal(container.textContent, "final");
   const obsolete = renderChatContent(container, "$late$", { complete: true });
-  await new Promise((resolve) => setImmediate(resolve)); assert.ok(delayed);
+  await new Promise((resolve) => setTimeout(resolve, 10)); assert.ok(delayed);
   await renderChatContent(container, "new content", { complete: false }); delayed(); await obsolete;
   assert.equal(container.textContent, "new content");
   const beforeStaleRetry = calls;
@@ -884,9 +898,250 @@ test("live math hydrates closed expressions, caches safe output, flushes complet
   const beforeBurst = calls;
   await Promise.all(Array.from({ length: 20 }, (_, index) => renderChatContent(container, `$burst_${index}$`, { complete: false, streaming: true })));
   assert.equal(calls - beforeBurst, 1, "rapid deltas coalesce into the latest conversion");
-  await renderChatContent(container, "$cache_oldest$");
-  await renderChatContent(container, Array.from({ length: 200 }, (_, index) => `$cache_${index}$`).join(" "));
+  const cacheCoordinator = new ChatMathCoordinator();
+  const cacheOwner = cacheCoordinator.createOwner();
+  const cacheContainer = doc.createElement("div"); doc.body.append(cacheContainer);
+  const renderCached = (text) => renderChatContent(cacheContainer, text, { coordinator: cacheCoordinator, owner: cacheOwner });
+  await renderCached("$cache_oldest$");
+  // Independent turns share the transcript LRU and each retain their own allowance.
+  for (let i = 0; i < 128; i++) {
+    const next = doc.createElement("div"); doc.body.append(next);
+    await renderChatContent(next, `$cache_${i}$`, { coordinator: cacheCoordinator, owner: cacheOwner });
+  }
   const beforeEvicted = calls;
-  await renderChatContent(container, "$cache_oldest$");
-  assert.equal(calls, beforeEvicted + 1, "the 201st safe template evicts the oldest entry");
+  const next = doc.createElement("div"); doc.body.append(next);
+  await renderChatContent(next, "$cache_oldest$", { coordinator: cacheCoordinator, owner: cacheOwner });
+  assert.equal(calls, beforeEvicted + 1, "transcript LRU evicts its oldest template");
+  cacheCoordinator.dispose();
+});
+
+function mathFixture(t, convert, { realTime = false } = {}) {
+  const fixture = mountedFixture(t);
+  let tick = 0;
+  const calls = [];
+  const coordinator = new ChatMathCoordinator({
+    ...(realTime ? {} : { now: () => (tick += 100) }),
+    load: async () => ({
+      getMetricsFor: (node) => { node.measured = (node.measured || 0) + 1; return { em: 16, ex: 8 }; },
+      tex2chtmlPromise: async (tex) => {
+        calls.push({ tex, time: Date.now() });
+        if (convert) return convert(tex, fixture.doc);
+        const result = fixture.doc.createElement("mjx-container"); result.textContent = tex; return result;
+      },
+      startup: { document: { reset() {}, updateDocument() {} } },
+    }),
+  });
+  t.after(() => coordinator.dispose());
+  const owner = coordinator.createOwner();
+  const container = () => { const node = fixture.doc.createElement("div"); fixture.doc.body.append(node); return node; };
+  const render = (node, text, complete = false) => renderChatContent(node, text, { coordinator, owner, complete, streaming: !complete });
+  return { ...fixture, coordinator, owner, calls, container, render };
+}
+const until = async (predicate) => {
+  const deadline = Date.now() + 5000;
+  while (!predicate()) { assert.ok(Date.now() < deadline, "conversion deadline"); await new Promise((resolve) => setTimeout(resolve, 2)); }
+};
+
+test("controller serializes all transcripts, bounds pending snapshots/jobs and shares four-per-100ms batches", async (t) => {
+  let active = 0, maximum = 0, release;
+  const f = mathFixture(t, async (tex, doc) => {
+    active++; maximum = Math.max(maximum, active);
+    if (!release) await new Promise((resolve) => { release = resolve; });
+    const node = doc.createElement("mjx-container"); node.textContent = tex; active--; return node;
+  }, { realTime: true });
+  const a = f.container(), b = f.container();
+  const aWork = f.render(a, Array.from({ length: 60 }, (_, i) => `$a_${i}$`).join(" "));
+  await until(() => release);
+  const otherOwner = f.coordinator.createOwner();
+  const renderB = (text) => renderChatContent(b, text, { coordinator: f.coordinator, owner: otherOwner, complete: false, streaming: true });
+  const obsolete = Array.from({ length: 20 }, (_, i) => renderB(`$stale_${i}$`));
+  const latest = renderB(Array.from({ length: 6 }, (_, i) => `$b_${i}$`).join(" "));
+  assert.equal(f.coordinator.snapshots.size, 2);
+  assert.ok(f.coordinator.jobs.length <= 32);
+  // Cancel the large first snapshot; its running result must be discarded.
+  f.coordinator.cancel([...f.owner.states][0]); release();
+  const sampler = setInterval(() => assert.ok(f.coordinator.jobs.length <= 32), 1);
+  t.after(() => clearInterval(sampler));
+  await Promise.all([aWork, latest, ...obsolete]);
+  assert.equal(maximum, 1);
+  assert.ok(f.calls.every(({ tex }) => !tex.startsWith("stale")));
+  assert.equal(a.querySelectorAll("mjx-container").length, 0);
+  assert.equal(b.querySelectorAll("mjx-container").length, 6);
+  assert.ok(f.calls[4].time - f.calls[0].time >= 95, "fifth conversion waits for next controller batch");
+});
+
+test("live/final turn attempt budgets survive deltas, metric changes and hide/reopen", async (t) => {
+  const f = mathFixture(t), root = f.container();
+  const transcript = new ChatTranscript(root, f.coordinator);
+  t.after(() => transcript.dispose());
+  const message = { id: "turn", role: "assistant", status: "streaming", text: Array.from({ length: 270 }, (_, i) => `$v_${i}$`).join(" ") };
+  transcript.update([message]);
+  await until(() => f.calls.length === 128 && !f.coordinator.snapshots.size);
+  const state = [...transcript.owner.states][0];
+  assert.equal(state.live.attempts, 128);
+  transcript.update([{ ...message, text: message.text + " delta" }]);
+  await until(() => !f.coordinator.snapshots.size);
+  transcript.update([message], { visible: false });
+  assert.equal(transcript.owner.cache.size, 0);
+  root.clientWidth = 500; transcript.update([message]);
+  await until(() => !f.coordinator.snapshots.size);
+  assert.equal(f.calls.length, 128, "reopening/metrics do not reset live allowance");
+  transcript.update([{ ...message, status: "completed" }]);
+  await until(() => f.calls.length === 256 && !f.coordinator.snapshots.size);
+  assert.equal(state.final.attempts, 128);
+  assert.ok(root.textContent.includes("$v_269$"), "over-budget tail keeps delimiters");
+  transcript.update([{ ...message, status: "completed" }]);
+  assert.equal(f.calls.length, 256, "unchanged completion does not retry");
+});
+
+test("128000-character budgets are independent for live/final and exhausted TeX stays literal", async (t) => {
+  const f = mathFixture(t), node = f.container();
+  const source = Array.from({ length: 16 }, (_, i) => `$${String(i).padStart(2, "0") + "x".repeat(7998)}$`);
+  // Each snapshot is below the whole-answer limit; the turn allowance spans deltas.
+  for (const expression of source) await f.render(node, expression);
+  await f.render(node, "$extra$");
+  assert.equal(f.calls.length, 16);
+  assert.equal(node.textContent, "$extra$");
+  const state = [...f.owner.states][0];
+  assert.equal(state.live.characters, 128000);
+  for (let i = 0; i < 16; i++) await f.render(node, `$${String(i).padStart(2, "0") + "y".repeat(7998)}$`, true);
+  await f.render(node, "$final_overflow$", true);
+  assert.equal(state.final.characters, 128000);
+  assert.equal(f.calls.length, 32);
+  assert.equal(node.textContent, "$final_overflow$");
+});
+
+test("failed, unsafe and oversized output is negatively memoized per TeX/display/metric turn key", async (t) => {
+  const f = mathFixture(t, (tex, doc) => {
+    if (tex === "fail") throw new Error("invalid TeX");
+    const result = doc.createElement("mjx-container");
+    if (tex === "bytes") result.textContent = "한".repeat(22000); // UTF-8 exceeds 64KiB, JS length does not.
+    if (tex === "elements") for (let i = 0; i < 4096; i++) result.append(doc.createElement("i"));
+    if (tex === "unsafe") result.append(doc.createElement("script"));
+    if (tex === "error") result.append(doc.createElement("mjx-merror"));
+    return result;
+  });
+  const node = f.container(), source = "$fail$ $bytes$ $elements$ $unsafe$ $error$ $\\require{evil}$";
+  await f.render(node, source);
+  assert.equal(f.calls.length, 5);
+  assert.equal(node.textContent, source);
+  assert.equal(node.querySelectorAll("mjx-container").length, 0);
+  assert.equal(f.owner.cache.size, 0);
+  for (let i = 0; i < 4; i++) await f.render(node, source + " delta".repeat(i));
+  await f.render(node, source, true);
+  assert.equal(f.calls.length, 5, "failures remain memoized across deltas and final reconciliation");
+  node.clientWidth = 500; await f.render(node, source);
+  assert.equal(f.calls.length, 10, "a different compatible-metric key may be attempted once");
+});
+
+test("incremental updates preserve exact paragraph, focused link and hydrated math objects; width invalidates CHTML", async (t) => {
+  const f = mathFixture(t), node = f.container(); node.clientWidth = 100;
+  const source = "Earlier [link](https://example.com).\n\nNow $x^2$ trailing";
+  await f.render(node, source);
+  const paragraph = node.children[0], link = node.querySelector("a"), math = node.querySelector(".reader-chat-math");
+  link.focus(); const key = math.dataset.metricKey;
+  await f.render(node, source + " text");
+  assert.equal(node.children[0], paragraph); assert.equal(node.querySelector("a"), link);
+  assert.equal(f.doc.activeElement, link); assert.equal(node.querySelector(".reader-chat-math"), math);
+  assert.equal(f.calls.length, 1);
+  node.clientWidth = 500; await f.render(node, source + " text");
+  const resizedMath = node.querySelector(".reader-chat-math");
+  assert.notEqual(resizedMath.dataset.metricKey, key);
+  assert.equal(resizedMath.measured, 1); assert.equal(f.calls.length, 2);
+  assert.equal(node.children[0], paragraph); assert.equal(node.querySelector("a"), link);
+});
+
+test("transcript/controller caches enforce count and byte LRUs without removing mounted output", (t) => {
+  const f = mathFixture(t), c = f.coordinator, owners = Array.from({ length: 5 }, () => c.createOwner());
+  const output = f.doc.createElement("mjx-container"); output.textContent = "safe";
+  const bytes = new TextEncoder().encode(output.outerHTML).length;
+  const mounted = output.cloneNode(true); const host = f.container(); host.append(mounted);
+  for (let i = 0; i < 128; i++) c.put(owners[0], `a${i}`, output, bytes);
+  c.get(owners[0], "a0"); c.put(owners[0], "a128", output, bytes);
+  assert.equal(owners[0].cache.size, 128); assert.equal(c.get(owners[0], "a1"), null); assert.ok(c.get(owners[0], "a0"));
+  for (let index = 1; index < 5; index++) {
+    for (let i = 0; i < 128; i++) c.put(owners[index], `${index}:${i}`, output, bytes);
+  }
+  assert.equal(c.cache.size, 512); assert.equal(owners[0].cache.size, 0);
+  c.get(owners[1], "1:0"); c.put(c.createOwner(), "new", output, bytes);
+  assert.ok(c.get(owners[1], "1:0")); assert.equal(c.get(owners[1], "1:1"), null);
+  for (const owner of c.owners) c.release(owner);
+  output.textContent = "x".repeat(60000);
+  const largeBytes = new TextEncoder().encode(output.outerHTML).length;
+  for (const owner of owners) {
+    for (let i = 0; i < 20; i++) {
+      c.put(owner, `large${i}`, output, largeBytes);
+      assert.ok(owner.bytes <= 1048576); assert.ok(c.bytes <= 4194304);
+    }
+    assert.equal(c.get(owner, "large0"), null); assert.ok(c.get(owner, "large19"));
+  }
+  assert.ok(c.cache.size < 85, "controller byte bound evicts before count bound");
+  assert.equal(host.children[0], mounted); assert.ok(mounted.isConnected);
+  c.dispose(); assert.equal(c.cache.size, 0); assert.equal(c.bytes, 0);
+});
+
+test("hide, message replacement, clearNodes and controller disposal invalidate in-flight paint/cache and release jobs", async (t) => {
+  let finish;
+  const f = mathFixture(t, async (_tex, doc) => {
+    await new Promise((resolve) => { finish = resolve; });
+    return doc.createElement("mjx-container");
+  });
+  const root = f.container(), transcript = new ChatTranscript(root, f.coordinator);
+  const message = { id: "old", role: "assistant", status: "streaming", text: "$wait$ $queued$" };
+  transcript.update([message]); await until(() => finish);
+  const state = [...transcript.owner.states][0];
+  transcript.update([message], { visible: false }); finish();
+  await until(() => !f.coordinator.inFlight);
+  assert.equal(transcript.owner.cache.size, 0); assert.equal(root.querySelectorAll("mjx-container").length, 0);
+  assert.equal(state.live.attempts, 1); assert.equal(f.coordinator.jobs.length, 0);
+  finish = null; transcript.update([message]); await until(() => finish);
+  transcript.update([{ ...message, id: "replacement", text: "new answer" }]); finish();
+  await until(() => !f.coordinator.inFlight);
+  assert.equal(root.textContent.includes("new answer"), true); assert.equal(transcript.owner.cache.size, 0);
+  finish = null; transcript.update([{ ...message, id: "dispose" }]); await until(() => finish);
+  transcript.dispose(); finish(); await until(() => !f.coordinator.inFlight);
+  assert.equal(f.coordinator.snapshots.size, 0); assert.equal(f.coordinator.jobs.length, 0); assert.equal(f.coordinator.cache.size, 0);
+  // The actual controller replacement path releases its own transcript owners.
+  const n = f.controller.nodes.get("a"); n.transcript.update([message]);
+  f.controller.clearNodes(); assert.equal(f.controller.mathCoordinator.owners.size, 0);
+  f.controller.dispose(); assert.equal(f.controller.mathCoordinator.disposed, true);
+});
+
+test("final reconciliation bypasses a pending live throttle and keeps reusable safe math", async (t) => {
+  const f = mathFixture(t, null, { realTime: true }), node = f.container();
+  await f.render(node, "$a$ $b$ $c$ $d$");
+  const math = node.querySelector(".reader-chat-math");
+  const pending = f.render(node, "$a$ $b$ $c$ $d$ $live$");
+  await until(() => f.coordinator.timer);
+  await f.render(node, "$a$ $b$ $c$ $d$ $final$", true); await pending;
+  assert.equal(node.querySelector(".reader-chat-math"), math);
+  assert.equal(f.calls.at(-1).tex, "final"); assert.ok(!f.calls.some(({ tex }) => tex === "live"));
+  assert.equal([...f.owner.states][0].final.attempts, 1);
+});
+
+test("send and quick study immediately re-pin a scrolled-up transcript; smooth follow hides navigation until user interruption", async (t) => {
+  const { controller: c, a } = mountedFixture(t), n = c.nodes.get("a");
+  a.thread.push({ id: "user", role: "user", text: "old", status: "completed" });
+  c.setChosenModel("a", "model"); c.render(); c.open("a");
+  Object.assign(n.messages, { scrollHeight: 1000, clientHeight: 100, scrollTop: 0 }); n.pinned = false;
+  c.updateScroll(n); assert.equal(n.scrollBottom.hidden, false);
+  const requests = []; n.messages.scrollTo = (options) => { requests.push(options); if (options.behavior === "auto") n.messages.scrollTop = 900; };
+  c.action = async () => { c.updateScroll(n, true); return true; }; c.watch = () => {};
+  n.input.value = "new"; await c.send("a");
+  assert.equal(requests[0].behavior, "auto"); assert.ok(n.pinned); assert.equal(n.scrollBottom.hidden, true);
+  n.messages.scrollTop = 0; n.input.value = ""; n.pinned = false;
+  fire(n.quick[0], "click"); assert.equal(requests.at(-1).behavior, "auto"); assert.ok(n.pinned);
+  n.messages.scrollTop = 0; n.pinned = false; fire(n.scrollBottom, "click");
+  c.updateScroll(n); assert.equal(n.scrollBottom.hidden, true); assert.equal(n.following, true);
+  fire(n.messages, "wheel", { deltaY: -50 }); c.updateScroll(n);
+  assert.equal(n.following, false); assert.equal(n.pinned, false); assert.equal(n.scrollBottom.hidden, false);
+});
+
+test("one shared provider progress mapping supplies visual and accessible labels", () => {
+  for (const progress of ["Connecting…", "Thinking…", "Reading current document…"]) {
+    const visual = chatProgressStage(progress);
+    assert.ok(chatStatus({ status: "streaming", attachment: { state: "attached" }, progress }).includes(visual + "…"));
+  }
+  assert.equal(chatProgressStage("unknown"), "생성 중");
+  assert.equal(chatProgressStage("unknown", { ellipsis: true }), "unknown");
 });

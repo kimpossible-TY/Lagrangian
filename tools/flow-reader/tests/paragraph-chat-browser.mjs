@@ -127,6 +127,8 @@ try {
   check("Bespoke icons", await quick.count() === 2 && await quick.locator("svg[stroke-width='1.6']").count() === 2);
   await input.fill("unsent draft");
   check("Draft disables quick actions", await quick.nth(0).isDisabled() && await quick.nth(1).isDisabled());
+  await quick.nth(0).hover();
+  check("Disabled quick-action tooltip stays hidden", await quick.nth(0).evaluate((node) => getComputedStyle(node, "::after").visibility === "hidden"));
   await input.fill("");
   let before = await top();
   await first.getByRole("button", { name: "대화 접기" }).click();
@@ -177,19 +179,41 @@ try {
   check("Omit exact prompt", (await history()).find((record) => record.conversation_id === id).thread.some((m) => m.role === "user" && m.text === "이 부분을 삭제하거나 생략해도 전체 논리와 전개에 문제가 없는지 검토해 주세요."));
   const sendButton = first.locator("button[type=submit]");
   const stopButton = first.getByRole("button", { name: "생성 중단", exact: true });
+  // Multiple historical turns make the transcript scrollable before sending.
+  const awayFromBottom = async (root) => root.locator(".reader-chat-messages").evaluate((node) => {
+    node.dispatchEvent(new WheelEvent("wheel", { deltaY: -1000 }));
+    node.scrollTop = 0; node.dispatchEvent(new Event("scroll"));
+  });
+  const assertFollowing = async (root, target, name) => {
+    // Math attachment notifies ResizeObserver on the next layout frame.
+    await target.evaluate((node) => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const scroll = await root.locator(".reader-chat-messages").evaluate((node) => {
+      const button = node.parentNode.querySelector(".reader-chat-scroll-bottom");
+      return { gap: node.scrollHeight - node.scrollTop - node.clientHeight, hidden: button.hidden, unread: button.dataset.unread };
+    });
+    const bounds = await target.evaluate((node) => {
+      const box = node.getBoundingClientRect(), scroller = node.closest(".reader-chat-messages").getBoundingClientRect();
+      return { bottom: box.bottom, top: scroller.top, viewportBottom: scroller.bottom };
+    });
+    check(`${name}: ${JSON.stringify({ scroll, bounds })}`, scroll.gap <= 24 && scroll.hidden && scroll.unread === "false" && bounds.bottom <= bounds.viewportBottom + 1 && bounds.bottom > bounds.top);
+  };
+  await awayFromBottom(first);
   await control({ mode: "stall-connecting" });
   await input.fill("Wait for a connection"); await sendButton.click();
   await first.locator('.reader-chat-message-state[data-streaming="true"]').filter({ hasText: "연결 중" }).waitFor();
   const connecting = first.locator('.reader-chat-message[data-role="assistant"]').last();
+  await assertFollowing(first, connecting.locator(".reader-chat-skeleton"), "Desktop send immediately reveals connecting skeleton without unread navigation");
   check("Connecting pill breathes with two skeleton bars", await connecting.locator(".reader-chat-skeleton > span").count() === 2 && await connecting.locator(".reader-chat-state-dot").evaluate((node) => getComputedStyle(node).animationName === "reader-chat-breathe"));
   check("Streaming status is sr-only and Stop occupies the send slot", await sendButton.isHidden() && await stopButton.isVisible() && await stopButton.locator(".reader-chat-interrupt-orb").count() === 1 && await first.locator(".reader-chat-status").evaluate((node) => node.getAttribute("aria-live") === "polite" && getComputedStyle(node).clipPath === "inset(50%)" && node.getBoundingClientRect().height === 1));
   await stopButton.click();
   await page.waitForFunction(() => document.querySelector("#reader-chat-overlay-layer .reader-chat-status")?.dataset.state === "interrupted");
   check("Interruption restores send and visible notice", await sendButton.isVisible() && await stopButton.isHidden() && await first.locator(".reader-chat-status").evaluate((node) => getComputedStyle(node).clipPath === "none" && node.getBoundingClientRect().height > 1));
+  await awayFromBottom(first);
   await control({ mode: "stall-math" });
   await input.fill("Stream live equations"); await sendButton.click();
   const live = first.locator('.reader-chat-message[data-role="assistant"]').last();
   await live.locator("mjx-container").nth(1).waitFor();
+  await assertFollowing(first, live.locator(".reader-chat-content"), "Desktop streaming math follows immediately after another send");
   check("Closed math typesets before completion and trailing math stays literal", await stopButton.isVisible() && await live.getAttribute("data-status") === "streaming" && (await live.locator(".reader-chat-content").textContent()).includes("$\\sum_{k=1}^n"));
   const messages = first.locator(".reader-chat-messages"), bottomButton = first.getByRole("button", { name: "맨 아래로 이동" });
   await live.evaluate((node) => { const filler = document.createElement("div"); filler.className = "fixture-scroll-filler"; filler.style.height = "1200px"; node.append(filler); });
@@ -299,6 +323,24 @@ try {
   await page.waitForFunction(() => { const button = document.querySelectorAll("[data-quick-prompt=explain]")[1]; return button && !button.disabled; });
   await unchanged(before, "Narrow morph does not reflow");
   check("Narrow morph does not reflow subsequent equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
+  for (const mode of ["stall-connecting", "stall-math"]) {
+    const mobileInput = second.locator("textarea");
+    await mobileInput.fill("");
+    await awayFromBottom(second);
+    await control({ mode });
+    // Quick study and composer send both reset an older transcript's position.
+    if (mode === "stall-connecting") await second.locator(".reader-chat-quick-action").first().click();
+    else { await mobileInput.fill("Mobile live equations"); await second.locator("button[type=submit]").click(); }
+    const latest = second.locator('.reader-chat-message[data-role="assistant"]').last();
+    const target = mode === "stall-connecting" ? latest.locator(".reader-chat-skeleton") : latest.locator(".reader-chat-content");
+    if (mode === "stall-math") await latest.locator("mjx-container").nth(1).waitFor();
+    else await target.waitFor();
+    await assertFollowing(second, target, `Mobile ${mode} follows new turn immediately`);
+    check(`Mobile ${mode} disabled tooltips stay hidden`, await second.locator(".reader-chat-quick-action").evaluateAll((nodes) => nodes.every((node) => node.disabled && getComputedStyle(node, "::after").visibility === "hidden")));
+    await second.getByRole("button", { name: "생성 중단", exact: true }).click();
+    await second.locator('.reader-chat-status[data-state="interrupted"]').waitFor({ state: "visible" });
+  }
+  await control({ mode: "success" });
   await page.evaluate(() => {
     window.savedViewportDescriptors = Object.fromEntries(["height", "offsetTop"].map((key) => [key, Object.getOwnPropertyDescriptor(window.visualViewport, key)]));
     Object.defineProperty(window.visualViewport, "height", { configurable: true, get: () => 500 });

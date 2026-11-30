@@ -1,4 +1,4 @@
-import { ChatTranscript, chatStatus } from "./content.js";
+import { ChatTranscript, ChatMathCoordinator, chatStatus } from "./content.js";
 import {
   ConversationState,
   conversationSummary,
@@ -32,6 +32,7 @@ export class ParagraphChatController {
     Object.assign(this, { article, view, transport });
     this.state = new ConversationState();
     this.nodes = new Map();
+    this.mathCoordinator = new ChatMathCoordinator();
     this.createAccountSettings();
     this.drafts = new Map();
     this.recovery = new DraftRecovery();
@@ -314,14 +315,16 @@ export class ParagraphChatController {
       this.hideScrollBottom(node);
     });
     messages.addEventListener("scroll", () => {
-      this.updateScroll(node);
+      // Layout/MathJax can dispatch scroll before ResizeObserver. Preserve the
+      // existing follow intent when the viewport changed underneath the reader.
+      this.updateScroll(node, messages.scrollHeight !== node.lastHeight || messages.clientHeight !== node.lastClientHeight);
     }, { passive: true });
-    for (const type of ["wheel", "touchstart", "pointerdown"]) messages.addEventListener(type, () => {
+    for (const type of ["wheel", "touchmove", "pointerdown"]) messages.addEventListener(type, () => {
       messages.scrollTo?.({ top: messages.scrollTop, behavior: "instant" });
       node.following = false;
       node.pinned = messages.scrollHeight - messages.scrollTop - messages.clientHeight <= 24;
     }, { passive: true });
-    const transcript = new ChatTranscript(messages);
+    const transcript = new ChatTranscript(messages, this.mathCoordinator);
     const status = element("p", "", "reader-chat-status");
     status.id = `reader-chat-status-${id}`;
     status.setAttribute("role", "status");
@@ -406,6 +409,8 @@ export class ParagraphChatController {
       button.addEventListener("click", () => {
         this.updateSend(node);
         if (button.disabled) return;
+        node.pinned = true; node.following = true;
+        this.scrollToBottom(node, { instant: true });
         input.value = prompt;
         panel.focus({ preventScroll: true });
         this.send(id);
@@ -501,7 +506,11 @@ export class ParagraphChatController {
       handle.addEventListener("pointercancel", end);
     });
     handle.addEventListener("dblclick", () => { node.dragged = null; this.schedule(); });
-    node.contentResize = new ResizeObserver(() => this.updateScroll(node, true));
+    node.contentResize = new ResizeObserver(() => {
+      const record = this.state.records.get(id);
+      if (record) node.transcript.update(record.thread, { visible: !node.panel.hidden, progress: record.progress });
+      this.updateScroll(node, true);
+    });
     node.contentResize.observe(messages);
     this.resize.observe(panel);
     this.nodes.set(id, node);
@@ -524,6 +533,8 @@ export class ParagraphChatController {
     else node.panel.focus({ preventScroll: true });
     const record = this.state.records.get(id);
     node.transcript.update(record.thread, { visible: true, progress: record.progress });
+    node.pinned = true; node.following = true;
+    this.scrollToBottom(node, { instant: true });
     this.updateScroll(node, true);
     this.loadAccount();
     this.reload();
@@ -660,8 +671,8 @@ export class ParagraphChatController {
     node.scrollBottom.dataset.unread = "false";
   }
 
-  scrollToBottom(node) {
-    const behavior = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "auto" : "smooth";
+  scrollToBottom(node, { instant = false } = {}) {
+    const behavior = instant || window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "auto" : "smooth";
     if (node.messages.scrollTo) node.messages.scrollTo({ top: node.messages.scrollHeight, behavior });
     else node.messages.scrollTop = node.messages.scrollHeight;
   }
@@ -670,7 +681,7 @@ export class ParagraphChatController {
     const messages = node.messages;
     const height = messages.scrollHeight;
     const grew = height > node.lastHeight;
-    if (layoutChanged) node.lastHeight = height;
+    if (layoutChanged) { node.lastHeight = height; node.lastClientHeight = messages.clientHeight; }
     if (node.panel.hidden || node.panel.dataset.stage !== "expanded") {
       this.hideScrollBottom(node);
       return;
@@ -678,15 +689,17 @@ export class ParagraphChatController {
     let gap = height - messages.scrollTop - messages.clientHeight;
     if (layoutChanged && (grew || contentChanged) && node.pinned) {
       node.following = true;
-      this.scrollToBottom(node);
+      this.scrollToBottom(node, { instant: true });
       gap = height - messages.scrollTop - messages.clientHeight;
     }
     if (gap <= 24) {
       node.pinned = true;
       node.following = false;
       this.hideScrollBottom(node);
+    } else if (node.following) {
+      this.hideScrollBottom(node);
     } else {
-      if (!node.following) node.pinned = false;
+      node.pinned = false;
       node.scrollBottom.hidden = false;
       if (layoutChanged && (grew || contentChanged) && !node.pinned &&
           this.state.records.get(node.root.dataset.conversationId)?.status === "streaming")
@@ -874,6 +887,9 @@ export class ParagraphChatController {
     clearTimeout(node.draftTimer);
     const question = node.input.value;
     if (!question.trim()) return;
+    node.pinned = true; node.following = true;
+    this.scrollToBottom?.(node, { instant: true });
+    this.hideScrollBottom?.(node);
     if (!node.pendingMessage || node.pendingMessage.question !== question)
       node.pendingMessage = { question, id: crypto.randomUUID() };
     this.drafts.set(id, question);
@@ -1083,6 +1099,7 @@ export class ParagraphChatController {
     window.removeEventListener("beforeunload", this.warnDraftLoss);
     document.fonts?.removeEventListener("loadingdone", this.reflow);
     this.clearNodes();
+    this.mathCoordinator.dispose();
     this.unresolved.remove();
     this.overlay.remove();
     this.accountSettings.dialog.remove();
