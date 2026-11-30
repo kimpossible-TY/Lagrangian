@@ -4,7 +4,7 @@ Refine the existing HTML Reader floating Ask conversation with keyboard-safe ope
 
 ## ADDED Requirements
 
-### Requirement: Explicit composer focus
+### Requirement: Panel focus on activation
 
 Opening Ask through the Ask button, paragraph-end anchor orb or summary, and activating a quick-study icon button, SHALL focus the mounted `.reader-chat-panel` with `tabindex='-1'`, without automatically focusing its composer textarea. Manual typing access and the existing Escape focus-return contract SHALL remain available.
 
@@ -16,9 +16,10 @@ Opening Ask through the Ask button, paragraph-end anchor orb or summary, and act
 
 #### Scenario: Quick study without composer focus
 
-- **WHEN** the reader activates an enabled quick-study icon button
+- **WHEN** the reader activates an enabled quick-study icon button to explain a passage/formula (`자세히 설명`) or review whether it can be omitted (`삭제해도 되는지`)
 - **THEN** focus SHALL land on the mounted panel container and the existing guarded send path SHALL run without focusing the textarea
 - **AND** the exact quick-study prompts, model/context guards, non-empty-draft protection, accepted-send recovery and immutable question context SHALL remain unchanged; disabled actions SHALL NOT send or overwrite a draft.
+- **AND** these preserved contracts SHALL follow [Floating conversation model and quick study](../../../redesign-inline-ask-floating-capsule/specs/reader-paragraph-chat/spec.md#requirement-floating-conversation-model-and-quick-study), [Unacknowledged draft recovery](../../../refine-reader-paragraph-chat/specs/reader-paragraph-chat/spec.md#requirement-unacknowledged-draft-recovery), [Clear streaming composer](../../../refine-reader-paragraph-chat/specs/reader-paragraph-chat/spec.md#requirement-clear-streaming-composer) and [Immutable question context and safe reselection](../../../add-reader-paragraph-chat/specs/reader-paragraph-chat/spec.md#requirement-immutable-question-context-and-safe-reselection), including exact accepted-message identity recovery after a lost send acknowledgment.
 
 #### Scenario: Immediate Escape and focus return
 
@@ -26,6 +27,14 @@ Opening Ask through the Ask button, paragraph-end anchor orb or summary, and act
 - **THEN** the panel SHALL collapse without deleting its conversation, draft or partial response, following the existing collapse/reset contract
 - **AND** attached conversations SHALL return focus to their own connected orb, falling back to connected, visible, focusable `#reader-menu`, then `.reader-skip`, then a programmatically focusable body without scrolling when the orb is unavailable; detached or hidden controls SHALL NOT receive focus
 - **AND** an unresolved conversation SHALL retain its existing summary-based focus-return behavior in the unresolved section.
+- **AND** the governing [floating placement lifecycle](../../../redesign-inline-ask-floating-capsule/specs/reader-paragraph-chat/spec.md#requirement-floating-attached-conversation-placement), specifically “Collapse and reopen”, “Drag retention and reset” and the mobile-threshold focus transfer, SHALL remain in force: collapse resets dragged placement so reopening uses automatic placement; unresolved Escape SHALL return to its summary toggle per “키보드 및 터치 인터랙션” in [the original interaction contract](../../../add-reader-paragraph-chat/specs/reader-paragraph-chat/spec.md).
+
+#### Scenario: Attachment state is independent of answer state
+
+- **WHEN** an Ask panel opens or updates its attachment status
+- **THEN** attached/resolved SHALL mean that combined anchor evidence uniquely matches a paragraph in the accepted document, not that an answer is completed; attached conversations can be idle, streaming, failed or interrupted
+- **AND** unresolved SHALL mean no unique paragraph match: history remains accessible in the unresolved section without guessing an anchor, and a later unique accepted match can reattach it; temporary section unmounting alone SHALL NOT make an attachment unresolved
+- **AND** needs-selection SHALL mean composer context from an older revision even if attached, requiring explicit reselection after the active response finishes or is interrupted; these meanings SHALL follow [attachment identity and recovery](../../../add-reader-paragraph-chat/specs/reader-paragraph-chat/spec.md) and [Floating conversation continuity and accessibility](../../../redesign-inline-ask-floating-capsule/specs/reader-paragraph-chat/spec.md#requirement-floating-conversation-continuity-and-accessibility).
 
 #### Scenario: Intentional typing
 
@@ -62,7 +71,7 @@ When `.reader-chat-messages` is more than 24 CSS px from its bottom, a Liquid Gl
 #### Scenario: Streaming unseen content
 
 - **WHEN** streaming adds unseen assistant content below the visible transcript while the reader is away from the bottom
-- **THEN** the visible button SHALL show a subtle forest-sage unread dot with `data-unread='true'`, without forcing the reader to the bottom
+- **THEN** the visible button SHALL show a forest-sage unread dot with `data-unread='true'`, without forcing the reader to the bottom
 - **AND** returning to the bottom SHALL clear unread state and hide the button; scrolling into older existing content alone SHALL NOT fabricate unread content.
 
 #### Scenario: Activate and dismiss
@@ -87,14 +96,14 @@ Connecting and streaming progress SHALL use an assistant-label glass pill and em
 
 - **WHEN** an active assistant response is connecting or streaming
 - **THEN** a breathing sage dot and translucent glass status pill SHALL appear beside its `답변` label, using `연결 중`, `생각 중`, `문서를 살펴보는 중` or `생성 중` according to known progress, with `생성 중` as the generic active fallback
-- **AND** while that streaming assistant message's text is still empty, two warm-toned shimmer skeleton bars SHALL indicate connecting/waiting; they SHALL disappear when text arrives or the response terminates
+- **AND** while that streaming assistant message's text is still empty, two shimmer skeleton bars using Reader paper/wash surface tokens SHALL indicate connecting/waiting; they SHALL disappear when text arrives or the response terminates
 - **AND** skeletons, dot and progress ring SHALL be decorative for assistive technology, with progress conveyed by the live status; neither skeletons nor pills SHALL enter stored messages or model context
 - **AND** unknown provider progress SHALL remain available through accessible status without being falsely mapped to a known phase.
 
 #### Scenario: Composer send slot morphs into Stop
 
 - **WHEN** a response is streaming, including connecting/waiting
-- **THEN** the composer send slot SHALL display a morphed circular Stop button in place of the send visual and plain-text `생성 중단` control: a 38px forest-sage Liquid Glass circle inside a 44x44px hit target, a crisp rounded-square `■` SVG icon, a subtle progress ring and `aria-label='생성 중단'`
+- **THEN** the composer send slot SHALL display a morphed circular Stop button in place of the send visual and plain-text `생성 중단` control: a 38px forest-sage Liquid Glass circle inside a 44x44px hit target, a rounded-square `■` SVG icon, a decorative progress ring and `aria-label='생성 중단'`
 - **AND** activating Stop SHALL invoke the existing cancel action without submitting the form, creating a turn, deleting partial output or overwriting a newer draft
 - **WHEN** the response completes, fails or is interrupted
 - **THEN** the send slot SHALL return to its ordinary send appearance and existing enablement rules, preserving usable focus through the transition and leaving failure/interruption notices visible.
@@ -121,13 +130,32 @@ While an assistant message is streaming and visible, closed `$...$`, `$$...$$`, 
 - **WHEN** successive answer deltas or progress-only updates retain the same closed TeX expressions
 - **THEN** existing successful typeset results SHALL be reused by TeX key with compatible display mode and layout metrics; updates SHALL be throttled/coalesced and only new or changed expressions SHALL require conversion, avoiding whole-transcript replacement and visible math flicker
 - **AND** the reader's transcript position, focused controls and open question-context details SHALL be preserved; new content or math height changes SHALL NOT force a reader away from older messages or reflow document paragraphs.
+- **AND** live updates SHALL retain the chosen bounded incremental behavior, whose trade-offs against completion-only and periodic whole-answer rendering are recorded in [design alternatives](../../design.md#alternatives-for-streaming-presentation-and-mathematics).
 
 #### Scenario: Unsafe, invalid and stale results
 
 - **WHEN** TeX exceeds existing limits, matches `forbiddenTex`, produces `mjx-merror`, yields links/scripts/images or other forbidden embedded content, fails conversion, or the loader is unavailable
 - **THEN** its literal source SHALL remain, without enabling dynamic extensions, fetching model-specified resources or inserting executable markup; existing Markdown DOM allowlisting and safe-link restrictions SHALL remain unchanged
+- **AND** streaming and final rendering SHALL both preserve [Safe formatted answers](../../../refine-reader-paragraph-chat/specs/reader-paragraph-chat/spec.md#requirement-safe-formatted-answers) and [its security design](../../../refine-reader-paragraph-chat/design.md), with the concrete guard policy in [`content.js`](../../../../../tools/flow-reader/web/features/paragraph-chat/content.js): `mathLimit` is 8000 characters per TeX expression, and answers longer than 120000 characters remain entirely literal; `forbiddenTex` rejects `href`, `url`, `style`, `class`, `cssId`, `html*`, `includegraphics`, `require`, `def`, `gdef`, `newcommand`, `renewcommand`, `label` and `tag` commands
+- **AND** the same owner's `appendTokens`/`allowed` policy constructs allowlisted DOM without raw HTML or `innerHTML`, turns Markdown images into alt text, and `safeChatLink` permits only HTTP(S)/mailto URLs without credentials (`noopener noreferrer` for new-tab links); this Markdown link allowance SHALL NOT permit links in MathJax output, whose `mjx-merror` and `a[href],img,image,foreignObject,script,iframe` rejection remains enforced with base+AMS-only loading
 - **WHEN** an asynchronous conversion finishes after its document, message generation or mounted target has changed, or the controller has been disposed
 - **THEN** it SHALL NOT paint that obsolete result into current content, including through a cache hit.
+
+#### Scenario: Aggregate rendering budget exhaustion
+
+- **WHEN** many distinct closed expressions or repeated metric changes exhaust live rendering capacity
+- **THEN** the renderer SHALL obey the [rendering budgets and lifetime](../../design.md#rendering-budgets-and-lifetime): one in-flight conversion and at most 32 pending expression jobs across the controller, with a single latest pending snapshot per message and at most four new conversions per 100ms batch across that controller
+- **AND** each assistant turn SHALL permit at most 128 live conversion attempts and 128000 total input TeX characters across those attempts; token deltas, layout changes and hide/reopen SHALL NOT reset that allowance
+- **AND** work beyond these bounds SHALL remain literal with delimiters intact instead of growing a queue, retrying on every poll or blocking text delivery, cancellation or transcript navigation; previously rendered safe expressions SHALL remain stable
+- **AND** final completion SHALL reconcile the entire latest answer once outside the stream throttle, retaining reusable safe results and permitting a separate final allowance of at most 128 conversion attempts and 128000 input TeX characters under the same queue/output/security bounds; any expression still over budget SHALL remain literal, without truncating the answer or marking it failed.
+
+#### Scenario: Bounded cache ownership and disposal
+
+- **WHEN** successful typeset results are cached or reused across visible messages
+- **THEN** `content.js` SHALL own ephemeral transcript-scoped LRU caches keyed by exact TeX, display mode and compatible metrics, limited to 128 entries and 1 MiB of serialized output per transcript, with combined controller limits of 512 entries and 4 MiB; least-recently-used entries SHALL be evicted before exceeding either bound
+- **AND** output exceeding 64 KiB serialized UTF-8 or 4096 element nodes per expression SHALL remain literal and SHALL NOT be cached or attached; cache eviction SHALL NOT remove already mounted safe output
+- **WHEN** a transcript is hidden, replaced or disposed, or its controller is disposed
+- **THEN** pending live work SHALL be canceled or invalidated; hidden transcripts SHALL release detached cached output, while replacement/disposal SHALL release their cache entries, timers and queued snapshots/jobs; an already running obsolete result SHALL be discarded rather than painted or cached, and reopening SHALL catch up within the retained turn budget.
 
 #### Scenario: Completion, hiding and interruption
 
