@@ -3588,6 +3588,77 @@
             "sha256": "af332843247c7f09c7d46ee8c537dab872a60fdda19b9341cf0c5e16dde68d50"
           }
         ]
+      },
+      {
+        "revision": "ff5719c4d6571aeb1fdba0f6ca0d7cbbfb6457eb",
+        "baseRevision": "5b00400080bfccb5edbc12d9ed45426f2bb89484",
+        "files": [
+          {
+            "path": "openspec/changes/polish-inline-ask-streaming-ux/.openspec.yaml",
+            "baseSHA256": null,
+            "sha256": "4fc0a5c3b9228bd9c5b1f2e271155536a96ee14296299e2371dea615497a02e2"
+          },
+          {
+            "path": "openspec/changes/polish-inline-ask-streaming-ux/design.md",
+            "baseSHA256": null,
+            "sha256": "1b2f692b6a1e41f9364c0aaedb561978749c38cd2ad1d258287bb68a3a3804a5"
+          },
+          {
+            "path": "openspec/changes/polish-inline-ask-streaming-ux/proposal.md",
+            "baseSHA256": null,
+            "sha256": "90085b6e5ed8cb9f7b1a80bc78093f939cdb283e7af76973ba27af7845769572"
+          },
+          {
+            "path": "openspec/changes/polish-inline-ask-streaming-ux/specs/reader-paragraph-chat/spec.md",
+            "baseSHA256": null,
+            "sha256": "3339bd4b1ad02c5fa0fb37ce120f2d9ad2abbe45e727e37d0ab65bf09a49cdd4"
+          },
+          {
+            "path": "openspec/changes/polish-inline-ask-streaming-ux/tasks.md",
+            "baseSHA256": null,
+            "sha256": "8267b7e87c0454c50effa9b52b7d502dfa54540c4bd00b02a5acffa98eac5b30"
+          },
+          {
+            "path": "tools/flow-reader/tests/chat_fixture.py",
+            "baseSHA256": "d02b5be2f958bc70c4150219cc0c936b4951434983c17527f6f990d2154148e1",
+            "sha256": "b309e860de65fbf925ada74ff46e790ceccd279ed472d877f02d5d05b22fbff6"
+          },
+          {
+            "path": "tools/flow-reader/tests/paragraph-chat-browser.mjs",
+            "baseSHA256": "75f08b6d252896265a4947a079a99d4bf90b4bc0c818bf19e062b584a3d4580e",
+            "sha256": "0d5cf5c0ae5dbb4fad58ebefdfaa1836a4b33dbaada49f0dc4bbaa6a3337823b"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_chat_panel_contrast.mjs",
+            "baseSHA256": "9e71296c856f3c46374d9f346580d7c292136c306b3f0e3d904170a6938a2254",
+            "sha256": "42231aa46ae640c5040c6e8031f9e1e501dfc1c1b25e57fd4840c95ebee6b1c9"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_paragraph_chat.mjs",
+            "baseSHA256": "7d4977a3df09451607c88c1d51d74dec5d489b5d127eefaf0f06799f4dd99b13",
+            "sha256": "bd4b345486bc24d6596b71bb696750b69b1263aade24ecd30695982b65df780a"
+          },
+          {
+            "path": "tools/flow-reader/web/features/paragraph-chat/content.js",
+            "baseSHA256": "563d2a91960247971c25d7dc7bc00457e4d9985d65de8a88edcea04fe07cbea4",
+            "sha256": "cbbc97f5c4d11a0a02b2b5d85d161be71290661089c5569b62f5efe74dc87e64"
+          },
+          {
+            "path": "tools/flow-reader/web/features/paragraph-chat/controller.js",
+            "baseSHA256": "8c9d4a262fbd4d71b3bde98515c88c1f5ef2537eca8b8caf76d1d90509347bd1",
+            "sha256": "c059902884498bebc72eb791bafae4623ed1497246f8a4710f5b55f7adec39ae"
+          },
+          {
+            "path": "tools/flow-reader/web/features/paragraph-chat/icons.js",
+            "baseSHA256": "648f49dfaa48119abb7ca773d6ead5dcdd7c40a382a77ca57989f0f37d68b8bc",
+            "sha256": "2dc5effab2045861425ea4801a619c6d551a6e2ea8d194fc5018d132cd521780"
+          },
+          {
+            "path": "tools/flow-reader/web/reader.css",
+            "baseSHA256": "748705c71ae6cb60baae1ca13927373b03757d615654cc4837bc7de948980cc2",
+            "sha256": "bc4116c71bb3add0a4539c7d3b864e0a89b4ee981a1b7851545b2285e6a319fc"
+          }
+        ]
       }
     ]
   }

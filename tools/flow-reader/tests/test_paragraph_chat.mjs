@@ -3,7 +3,7 @@ import test from "node:test";
 import { panelPosition, clampPosition, sheetViewport } from "../web/features/paragraph-chat/geometry.js";
 import { chatIcon } from "../web/features/paragraph-chat/icons.js";
 import { ParagraphChatController } from "../web/features/paragraph-chat/controller.js";
-import { stripMathDelimiters } from "../web/features/paragraph-chat/content.js";
+import { stripMathDelimiters, renderChatContent, ChatMathCoordinator, ChatTranscript, chatProgressStage, chatStatus } from "../web/features/paragraph-chat/content.js";
 import { conversationSummary } from "../../reader-common/paragraph-chat/state.js";
 
 test("document account entry uses configured Homepage and never includes host proof", (t) => {
@@ -574,6 +574,7 @@ test("controller summary UI renders plain-text title preserving currency ranges 
       renderModels() {},
       updateSend() {},
       renderAccount() {},
+      updateScroll() {},
       schedule() {},
       nodes: new Map([[convId, node]]),
       state: { records: new Map([[convId, record]]) },
@@ -632,7 +633,7 @@ test("study and control icons use static rounded monoline SVGs", (t) => {
   Object.defineProperty(globalThis, "document", { configurable: true, value: {
     createElementNS(_namespace, tag) { return { tag, attributes: {}, children: [], setAttribute(key, value) { this.attributes[key] = value; }, append(child) { this.children.push(child); } }; },
   } });
-  for (const name of ["explain", "omit", "source", "settings", "close", "send"]) {
+  for (const name of ["explain", "omit", "source", "settings", "close", "send", "scrollBottom", "stop"]) {
     const svg = chatIcon(name);
     assert.equal(svg.attributes.viewBox, "0 0 24 24");
     assert.equal(svg.attributes["stroke-width"], "1.6");
@@ -659,6 +660,7 @@ function mountedFixture(t) {
       super(); this.tagName = tag; this.children = []; this.dataset = {}; this.attributes = {};
       this.style = { setProperty(key, value) { this[key] = value; }, removeProperty(key) { delete this[key]; } };
       this.className = ""; this.value = ""; this.hidden = false; this.ownerDocument = doc;
+      this.scrollHeight = 0; this.clientHeight = 0; this.scrollTop = 0;
       this.classList = {
         add: (...names) => { this.className = [...new Set([...this.className.split(/\s+/u), ...names])].join(" "); },
         remove: (...names) => { this.className = this.className.split(/\s+/u).filter((name) => !names.includes(name)).join(" "); },
@@ -666,24 +668,55 @@ function mountedFixture(t) {
         toggle: (name, force) => { if (force ?? !this.classList.contains(name)) this.classList.add(name); else this.classList.remove(name); },
       };
     }
+    get nodeType() { return this.tagName === "#text" ? 3 : 1; }
+    get nodeName() { return this.tagName; }
+    get childNodes() { return this.children; }
+    get outerHTML() {
+      if (this.nodeType === 3) return undefined;
+      const attributes = { ...this.attributes, class: this.className, ...Object.fromEntries(Object.entries(this.dataset).map(([key, value]) => ["data-" + key, value])), href: this.href };
+      return `<${this.tagName}${Object.entries(attributes).filter(([, value]) => value).map(([key, value]) => ` ${key}="${value}"`).join("")}>${this._text || ""}${this.children.map((child) => child.outerHTML ?? child.textContent).join("")}</${this.tagName}>`;
+    }
+    insertBefore(node, target) { node.remove(); node.parentNode = this; this.children.splice(target ? this.children.indexOf(target) : this.children.length, 0, node); }
     setAttribute(key, value) { this.attributes[key] = String(value); }
     getAttribute(key) { return this.attributes[key] ?? null; }
     removeAttribute(key) { delete this.attributes[key]; }
     append(...nodes) { for (const node of nodes) { node.remove(); node.parentNode = this; this.children.push(node); } }
     after(node) { const parent = this.parentNode; node.remove(); node.parentNode = parent; parent.children.splice(parent.children.indexOf(this) + 1, 0, node); }
     remove() { if (this.parentNode) { const children = this.parentNode.children; children.splice(children.indexOf(this), 1); this.parentNode = null; } }
-    replaceChildren(...nodes) { for (const node of this.children) node.parentNode = null; this.children = []; this.append(...nodes); }
+    replaceChildren(...nodes) { this._text = ""; for (const node of this.children) node.parentNode = null; this.children = []; this.append(...nodes); }
     contains(node) { return node === this || this.children.some((child) => child.contains(node)); }
     querySelector(selector) {
-      const match = (node) => selector.startsWith(".") ? node.classList.contains(selector.slice(1)) : selector.startsWith("[data-reader-key=") ? node.dataset.readerKey === selector.slice(18, -2) : node.tagName === selector;
+      const match = (node) => selector.split(",").some((part) => part.startsWith(".") ? node.classList.contains(part.slice(1)) : part.startsWith("[data-reader-key=") ? node.dataset.readerKey === part.slice(18, -2) : node.tagName === part);
       for (const child of this.children) { if (match(child)) return child; const found = child.querySelector(selector); if (found) return found; }
       return null;
+    }
+    get textContent() { return (this._text || "") + this.children.map((node) => node.textContent).join(""); }
+    set textContent(value) {
+      this.replaceChildren();
+      if (this.nodeType === 3) this._text = String(value);
+      else if (String(value)) { const text = new Node("#text"); text._text = String(value); this.append(text); }
+    }
+    get isConnected() { return this === doc.body || Boolean(this.parentNode?.isConnected); }
+    querySelectorAll(selector) {
+      const found = [];
+      const visit = (node) => { for (const child of node.children) {
+        if (selector.split(",").some((part) => part === "*" ? child.nodeType === 1 : part.startsWith(".") ? child.classList.contains(part.slice(1)) : child.tagName === part)) found.push(child);
+        visit(child);
+      } };
+      visit(this); return found;
+    }
+    cloneNode(deep) {
+      const clone = new Node(this.tagName);
+      clone.attributes = { ...this.attributes }; clone.href = this.href;
+      clone.className = this.className; clone.dataset = { ...this.dataset }; clone._text = this._text;
+      if (deep) clone.append(...this.children.map((node) => node.cloneNode(true)));
+      return clone;
     }
     focus() { doc.activeElement = this; }
     scrollIntoView() { this.scrolled = true; }
     getBoundingClientRect() { return this.rect || { left: Number.parseFloat(this.style.left) || 0, top: Number.parseFloat(this.style.top) || 0, right: 200, bottom: 120, width: 400, height: 200 }; }
   }
-  doc = { createElement: (tag) => new Node(tag), createElementNS: (_ns, tag) => new Node(tag), activeElement: null };
+  doc = { createElement: (tag) => new Node(tag), createElementNS: (_ns, tag) => new Node(tag), createTextNode: (text) => { const node = new Node("#text"); node.textContent = text; return node; }, activeElement: null };
   doc.body = new Node("body");
   const win = new EventTarget(); Object.assign(win, { innerWidth: 1000, innerHeight: 800, visualViewport: Object.assign(new EventTarget(), { height: 500, offsetTop: 30 }) });
   install("document", doc); install("window", win); install("CSS", { escape: (s) => s });
@@ -751,4 +784,585 @@ test("mounted quick study actions dispatch prompts and enforce guards", (t) => {
     n.input.value = ""; a.status = "idle"; a.attachment.state = "attached"; a.context.revision = "r"; n.model.value = "model";
     change(); fire(n.quick[0], "click"); assert.equal(sent.length, 2); assert.ok(n.quick[0].disabled);
   }
+});
+
+
+test("opening and quick study focus the panel, preserve intentional typing and return to the orb on Escape", (t) => {
+  const { controller: c, doc } = mountedFixture(t), n = c.nodes.get("a");
+  c.open("a");
+  assert.equal(n.panel.tabIndex, -1);
+  assert.equal(doc.activeElement, n.panel);
+  n.input.focus(); c.render(); assert.equal(doc.activeElement, n.input);
+  fire(n.root, "keydown", { key: "Escape" });
+  assert.equal(n.panel.hidden, true); assert.equal(doc.activeElement, n.marker);
+  fire(n.marker, "click"); assert.equal(doc.activeElement, n.panel);
+  c.setChosenModel("a", "model"); c.render();
+  c.send = () => { n.quick[0].disabled = true; };
+  fire(n.quick[0], "click"); assert.equal(doc.activeElement, n.panel);
+  fire(n.root, "keydown", { key: "Escape" }); assert.equal(doc.activeElement, n.marker);
+  const icon = n.marker.querySelector(".reader-chat-marker-orb").querySelector(".reader-chat-marker-icon");
+  assert.match(icon.src, /chatgpt\.ico$/u); assert.equal(icon.alt, "");
+  assert.equal(icon.getAttribute("aria-hidden"), "true");
+});
+
+test("bottom navigation uses the 24px threshold, tracks only unseen streaming growth, and respects motion", (t) => {
+  const { controller: c, a, doc, win } = mountedFixture(t), n = c.nodes.get("a");
+  a.thread.push({ id: "u", role: "user", text: "question", status: "completed" });
+  c.render(); c.open("a");
+  Object.assign(n.messages, { scrollHeight: 500, clientHeight: 100, scrollTop: 376 });
+  fire(n.messages, "scroll"); assert.equal(n.scrollBottom.hidden, true);
+  n.messages.scrollTop = 375; fire(n.messages, "scroll"); assert.equal(n.scrollBottom.hidden, false);
+  assert.equal(n.scrollBottom.dataset.unread, "false");
+  a.status = "streaming"; n.messages.scrollHeight += 10; c.updateScroll(n, true);
+  assert.equal(n.messages.scrollTop, 375); assert.equal(n.scrollBottom.dataset.unread, "true");
+  let request;
+  n.messages.scrollTo = (options) => { request = options; n.messages.scrollTop = options.top - n.messages.clientHeight; };
+  n.scrollBottom.focus(); fire(n.scrollBottom, "click");
+  assert.equal(request.behavior, "smooth"); assert.equal(n.scrollBottom.hidden, true);
+  assert.equal(n.scrollBottom.dataset.unread, "false"); assert.equal(doc.activeElement, n.panel);
+  win.matchMedia = () => ({ matches: true }); fire(n.scrollBottom, "click"); assert.equal(request.behavior, "auto");
+  delete n.messages.scrollTo; n.messages.scrollTop = 0; fire(n.messages, "scroll"); fire(n.scrollBottom, "click");
+  assert.equal(n.messages.scrollTop, n.messages.scrollHeight);
+  n.messages.scrollTop = 400; c.updateScroll(n); n.messages.scrollHeight += 20;
+  c.updateScroll(n, true); assert.equal(n.messages.scrollTop, n.messages.scrollHeight, "pinned transcripts follow content");
+});
+
+test("streaming progress pills, skeletons and the composer Stop follow response state", (t) => {
+  const { controller: c, a } = mountedFixture(t), n = c.nodes.get("a");
+  a.status = "streaming"; a.thread.push({ id: "answer", role: "assistant", text: "", status: "streaming" });
+  c.open("a");
+  for (const [progress, label] of [["Connecting…", "연결 중"], ["Thinking…", "생각 중"], ["Reading current document…", "문서를 살펴보는 중"], ["Other phase", "생성 중"]]) {
+    a.progress = progress; c.render();
+    assert.equal(n.messages.querySelector(".reader-chat-message-state").textContent, label);
+    assert.equal(n.messages.querySelector(".reader-chat-skeleton").children.length, 2);
+    assert.equal(n.send.hidden, true); assert.equal(n.cancel.hidden, false);
+    assert.equal(n.status.dataset.state, "streaming"); assert.equal(n.status.getAttribute("aria-live"), "polite");
+  }
+  assert.equal(n.cancel.getAttribute("aria-label"), "생성 중단");
+  assert.ok(n.cancel.querySelector(".reader-chat-interrupt-orb"));
+  let action; c.action = (...args) => { action = args; }; fire(n.cancel, "click"); assert.deepEqual(action, ["a", "cancel"]);
+  a.thread[0].text = "Partial answer"; c.render();
+  assert.equal(n.messages.querySelector(".reader-chat-skeleton"), null);
+  assert.equal(n.messages.querySelector(".reader-chat-content").dataset.streaming, "true");
+  for (const state of ["failed", "interrupted", "completed"]) {
+    a.status = state; a.thread[0].status = state; c.render();
+    assert.equal(n.status.dataset.state, state); assert.equal(n.send.hidden, false); assert.equal(n.cancel.hidden, true);
+    assert.equal(n.messages.querySelector(".reader-chat-content").dataset.streaming, "false");
+  }
+});
+
+test("live math hydrates closed expressions, caches safe output, flushes completion and discards obsolete work", async (t) => {
+  const { doc } = mountedFixture(t);
+  let calls = 0, delayed;
+  const mathjax = {
+    getMetricsFor: () => ({}),
+    tex2chtmlPromise: async (tex) => {
+      calls++;
+      if (tex === "late" && !delayed) await new Promise((resolve) => { delayed = resolve; });
+      const result = doc.createElement("mjx-container"); result.textContent = tex;
+      if (tex === "bad") result.append(doc.createElement("mjx-merror"));
+      if (tex === "unsafe") result.append(doc.createElement("script"));
+      return result;
+    },
+    startup: { promise: Promise.resolve(), document: { reset() {}, updateDocument() {} } },
+  };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "MathJax");
+  t.after(() => { if (previous) Object.defineProperty(globalThis, "MathJax", previous); else delete globalThis.MathJax; });
+  doc.head = { append(script) { globalThis.MathJax = mathjax; script.onload(); } };
+  const container = doc.createElement("div"); doc.body.append(container);
+  const text = "Closed $E = mc^2$\n\n$$\\int_0^1 x^2\\,dx = \\frac{1}{3}$$\n\n and then $\\sum_{k=1}^n";
+  await renderChatContent(container, text, { complete: false, streaming: true });
+  assert.equal(container.querySelectorAll("mjx-container").length, 2);
+  assert.ok(container.textContent.includes("$\\sum_{k=1}^n")); assert.equal(calls, 2);
+  const subsequent = renderChatContent(container, text + " extra", { complete: false, streaming: true });
+  assert.equal(container.querySelectorAll("mjx-container").length, 2, "cache is synchronous before throttle");
+  await subsequent; assert.equal(calls, 2);
+  await renderChatContent(container, "$\\href{https://bad}{bad}$ $bad$ $unsafe$", { complete: false, streaming: true });
+  assert.equal(container.querySelectorAll("mjx-container").length, 0);
+  assert.ok(container.textContent.includes("\\href")); assert.equal(calls, 4);
+  const throttled = renderChatContent(container, "$pending$", { complete: false, streaming: true });
+  await renderChatContent(container, "$final$", { complete: true }); await throttled;
+  assert.equal(container.textContent, "final");
+  const obsolete = renderChatContent(container, "$late$", { complete: true });
+  await new Promise((resolve) => setTimeout(resolve, 10)); assert.ok(delayed);
+  await renderChatContent(container, "new content", { complete: false }); delayed(); await obsolete;
+  assert.equal(container.textContent, "new content");
+  const beforeStaleRetry = calls;
+  await renderChatContent(container, "$late$");
+  assert.equal(calls, beforeStaleRetry + 1, "obsolete results are not cached");
+  const beforeLiteral = calls;
+  await renderChatContent(container, "x".repeat(120001));
+  assert.equal(container.textContent.length, 120001); assert.equal(calls, beforeLiteral);
+  await renderChatContent(container, "$hidden$", { complete: false, streaming: false });
+  assert.equal(container.querySelectorAll("mjx-container").length, 0);
+  const beforeBurst = calls;
+  await Promise.all(Array.from({ length: 20 }, (_, index) => renderChatContent(container, `$burst_${index}$`, { complete: false, streaming: true })));
+  assert.equal(calls - beforeBurst, 1, "rapid deltas coalesce into the latest conversion");
+  const cacheCoordinator = new ChatMathCoordinator();
+  const cacheOwner = cacheCoordinator.createOwner();
+  const cacheContainer = doc.createElement("div"); doc.body.append(cacheContainer);
+  const renderCached = (text) => renderChatContent(cacheContainer, text, { coordinator: cacheCoordinator, owner: cacheOwner });
+  await renderCached("$cache_oldest$");
+  // Independent turns share the transcript LRU and each retain their own allowance.
+  for (let i = 0; i < 128; i++) {
+    const next = doc.createElement("div"); doc.body.append(next);
+    await renderChatContent(next, `$cache_${i}$`, { coordinator: cacheCoordinator, owner: cacheOwner });
+  }
+  const beforeEvicted = calls;
+  const next = doc.createElement("div"); doc.body.append(next);
+  await renderChatContent(next, "$cache_oldest$", { coordinator: cacheCoordinator, owner: cacheOwner });
+  assert.equal(calls, beforeEvicted + 1, "transcript LRU evicts its oldest template");
+  cacheCoordinator.dispose();
+});
+
+function mathFixture(t, convert, { realTime = false } = {}) {
+  const fixture = mountedFixture(t);
+  let tick = 0;
+  const calls = [];
+  const coordinator = new ChatMathCoordinator({
+    ...(realTime ? {} : { now: () => (tick += 100) }),
+    load: async () => ({
+      getMetricsFor: (node) => { node.measured = (node.measured || 0) + 1; return { em: 16, ex: 8 }; },
+      tex2chtmlPromise: async (tex) => {
+        calls.push({ tex, time: Date.now() });
+        if (convert) return convert(tex, fixture.doc);
+        const result = fixture.doc.createElement("mjx-container"); result.textContent = tex; return result;
+      },
+      startup: { document: { reset() {}, updateDocument() {} } },
+    }),
+  });
+  t.after(() => coordinator.dispose());
+  const owner = coordinator.createOwner();
+  const container = () => { const node = fixture.doc.createElement("div"); fixture.doc.body.append(node); return node; };
+  const render = (node, text, complete = false) => renderChatContent(node, text, { coordinator, owner, complete, streaming: !complete });
+  return { ...fixture, coordinator, owner, calls, container, render };
+}
+const until = async (predicate) => {
+  const deadline = Date.now() + 5000;
+  while (!predicate()) { assert.ok(Date.now() < deadline, "conversion deadline"); await new Promise((resolve) => setTimeout(resolve, 2)); }
+};
+
+test("controller serializes all transcripts, bounds pending snapshots/jobs and shares four-per-100ms batches", async (t) => {
+  let active = 0, maximum = 0, release;
+  const f = mathFixture(t, async (tex, doc) => {
+    active++; maximum = Math.max(maximum, active);
+    if (!release) await new Promise((resolve) => { release = resolve; });
+    const node = doc.createElement("mjx-container"); node.textContent = tex; active--; return node;
+  }, { realTime: true });
+  const a = f.container(), b = f.container();
+  const aWork = f.render(a, Array.from({ length: 60 }, (_, i) => `$a_${i}$`).join(" "));
+  await until(() => release);
+  const otherOwner = f.coordinator.createOwner();
+  const renderB = (text) => renderChatContent(b, text, { coordinator: f.coordinator, owner: otherOwner, complete: false, streaming: true });
+  const obsolete = Array.from({ length: 20 }, (_, i) => renderB(`$stale_${i}$`));
+  const latest = renderB(Array.from({ length: 6 }, (_, i) => `$b_${i}$`).join(" "));
+  assert.equal(f.coordinator.snapshots.size, 2);
+  assert.ok(f.coordinator.jobs.length <= 32);
+  // Cancel the large first snapshot; its running result must be discarded.
+  f.coordinator.cancel([...f.owner.states][0]); release();
+  const sampler = setInterval(() => assert.ok(f.coordinator.jobs.length <= 32), 1);
+  t.after(() => clearInterval(sampler));
+  await Promise.all([aWork, latest, ...obsolete]);
+  assert.equal(maximum, 1);
+  assert.ok(f.calls.every(({ tex }) => !tex.startsWith("stale")));
+  assert.equal(a.querySelectorAll("mjx-container").length, 0);
+  assert.equal(b.querySelectorAll("mjx-container").length, 6);
+  assert.ok(f.calls[4].time - f.calls[0].time >= 95, "fifth conversion waits for next controller batch");
+});
+
+test("live/final turn attempt budgets survive deltas, metric changes and hide/reopen", async (t) => {
+  const f = mathFixture(t), root = f.container();
+  const transcript = new ChatTranscript(root, f.coordinator);
+  t.after(() => transcript.dispose());
+  const message = { id: "turn", role: "assistant", status: "streaming", text: Array.from({ length: 270 }, (_, i) => `$v_${i}$`).join(" ") };
+  transcript.update([message]);
+  await until(() => f.calls.length === 128 && !f.coordinator.snapshots.size);
+  const state = [...transcript.owner.states][0];
+  assert.equal(state.live.attempts, 128);
+  transcript.update([{ ...message, text: message.text + " delta" }]);
+  await until(() => !f.coordinator.snapshots.size);
+  transcript.update([message], { visible: false });
+  assert.equal(transcript.owner.cache.size, 0);
+  root.clientWidth = 500; transcript.update([message]);
+  await until(() => !f.coordinator.snapshots.size);
+  assert.equal(f.calls.length, 128, "reopening/metrics do not reset live allowance");
+  transcript.update([{ ...message, status: "completed" }]);
+  await until(() => f.calls.length === 256 && !f.coordinator.snapshots.size);
+  assert.equal(state.final.attempts, 128);
+  assert.ok(root.textContent.includes("$v_269$"), "over-budget tail keeps delimiters");
+  transcript.update([{ ...message, status: "completed" }]);
+  assert.equal(f.calls.length, 256, "unchanged completion does not retry");
+});
+
+test("controller hide at zero width preserves all 128 mounted formulas and the last visible metric at final exhaustion", async (t) => {
+  const f = mathFixture(t), c = f.controller, n = c.nodes.get("a");
+  n.transcript.dispose(); n.transcript = new ChatTranscript(n.messages, f.coordinator);
+  Object.defineProperty(n.messages, "clientWidth", { get: () => n.panel.hidden ? 0 : 400 });
+  const message = { id: "full", role: "assistant", status: "completed", text: Array.from({ length: 128 }, (_, i) => `$x_${i}$`).join(" ") };
+  f.a.thread = [message]; f.a.status = "completed"; c.open("a");
+  const content = n.messages.querySelector(".reader-chat-content");
+  Object.defineProperty(content, "clientWidth", { get: () => n.panel.hidden ? 0 : 400 });
+  content.getBoundingClientRect = () => ({ width: content.clientWidth });
+  await until(() => f.calls.length === 128 && !f.coordinator.snapshots.size);
+  const maths = content.querySelectorAll(".reader-chat-math"), state = [...n.transcript.owner.states][0];
+  const metric = state.metric, characters = state.final.characters;
+  assert.equal(state.final.attempts, 128);
+  c.close("a"); c.render();
+  assert.equal(content.clientWidth, 0); assert.equal(n.messages.clientWidth, 0);
+  assert.equal(n.transcript.owner.cache.size, 0); assert.equal(f.coordinator.jobs.length, 0);
+  assert.equal(f.coordinator.snapshots.size, 0); assert.equal(state.metric, metric);
+  message.text += " hidden delta"; c.render();
+  assert.ok(!content.textContent.includes("hidden delta"), "hidden updates defer content reconciliation");
+  for (const [index, math] of content.querySelectorAll(".reader-chat-math").entries()) {
+    assert.equal(math, maths[index]); assert.ok(math.isConnected);
+    assert.equal(math.dataset.metricKey, metric); assert.equal(math.dataset.typeset, "true");
+  }
+  c.open("a"); await until(() => !f.coordinator.snapshots.size);
+  assert.ok(content.textContent.includes("hidden delta"));
+  assert.equal(content.querySelectorAll("mjx-container").length, 128);
+  assert.equal(content.querySelectorAll(".reader-chat-math").length, maths.length);
+  assert.ok(content.querySelectorAll(".reader-chat-math").every((math, i) => math === maths[i]));
+  assert.ok(maths.every((math) => math.isConnected));
+  assert.equal(f.calls.length, 128); assert.equal(state.final.attempts, 128);
+  assert.equal(state.final.characters, characters); assert.equal(state.live.attempts, 0);
+  assert.equal(state.metric, metric); assert.equal(n.transcript.owner.cache.size, 0);
+});
+
+test("compatible in-flight math survives trailing deltas and memoizes every delayed failure", async (t) => {
+  for (const outcome of ["safe", "reject", "merror", "unsafe", "bytes", "elements"]) await t.test(outcome, async (t) => {
+    let finish;
+    const f = mathFixture(t, async (_tex, doc) => {
+      await new Promise((resolve) => { finish = resolve; });
+      if (outcome === "reject") throw new Error("invalid delayed TeX");
+      const result = doc.createElement("mjx-container"); result.textContent = "x";
+      if (outcome === "merror") result.append(doc.createElement("mjx-merror"));
+      if (outcome === "unsafe") result.append(doc.createElement("script"));
+      if (outcome === "bytes") result.textContent = "한".repeat(22000);
+      if (outcome === "elements") for (let i = 0; i < 4096; i++) result.append(doc.createElement("i"));
+      return result;
+    });
+    const node = f.container(), first = f.render(node, "$x$ a");
+    await until(() => finish);
+    const math = node.querySelector(".reader-chat-math");
+    const second = f.render(node, "$x$ a b"), third = f.render(node, "$x$ a b c");
+    assert.equal(node.querySelector(".reader-chat-math"), math); assert.ok(math.isConnected);
+    finish(); await Promise.all([first, second, third]);
+    const state = [...f.owner.states][0];
+    assert.equal(f.calls.length, 1); assert.equal(state.live.attempts, 1);
+    assert.equal(state.live.characters, 1);
+    assert.equal(node.querySelectorAll("mjx-container").length, outcome === "safe" ? 1 : 0);
+    assert.equal(state.failed.has(JSON.stringify(["false", "x", state.metric])), outcome !== "safe");
+    assert.equal(f.owner.cache.size, outcome === "safe" ? 1 : 0);
+    await f.render(node, "$x$ a b c d"); await f.render(node, "$x$ a b c d e", true);
+    assert.equal(f.calls.length, 1, "later deltas and final rendering never retry the same key");
+    assert.equal(node.querySelector(".reader-chat-math"), math); assert.ok(math.isConnected);
+    if (outcome !== "safe") assert.ok(node.textContent.includes("$x$"));
+  });
+});
+
+test("metric changes and detached targets discard delayed conversions without caching or memoizing stale failures", async (t) => {
+  for (const change of ["metric", "detached"]) await t.test(change, async (t) => {
+    let finish;
+    const f = mathFixture(t, async (_tex, doc) => {
+      if (!finish) {
+        await new Promise((resolve) => { finish = resolve; });
+        throw new Error("obsolete failure");
+      }
+      return doc.createElement("mjx-container");
+    });
+    const node = f.container(); node.clientWidth = 400;
+    const first = f.render(node, "$x$ a"); await until(() => finish);
+    const oldMath = node.querySelector(".reader-chat-math");
+    let next;
+    if (change === "metric") { node.clientWidth = 390; next = f.render(node, "$x$ a b"); }
+    else oldMath.remove();
+    finish(); await first; if (next) await next;
+    await until(() => !f.coordinator.inFlight);
+    assert.equal([...f.owner.states][0].failed.size, 0);
+    assert.equal(oldMath.querySelectorAll("mjx-container").length, 0);
+    assert.equal(f.owner.cache.size, change === "metric" ? 1 : 0);
+    if (change === "metric") {
+      assert.equal(node.querySelectorAll("mjx-container").length, 1);
+      assert.equal(f.calls.length, 2);
+    }
+  });
+});
+
+test("math resize preserves trailing sibling identity and order through deferred replacements", async (t) => {
+  for (const source of [
+    "Closed $x$ then [link](https://example.com)",
+    "$x$ and $y$ then [link](https://example.com)",
+    "$x$$y$ then [link](https://example.com)",
+  ]) await t.test(source, async (t) => {
+    const f = mathFixture(t), node = f.container();
+    node.clientWidth = 400;
+    await f.render(node, source);
+    const block = node.children[0], siblings = [...block.childNodes];
+    const maths = node.querySelectorAll(".reader-chat-math");
+    const link = node.querySelector("a");
+    link.focus();
+    node.clientWidth = 390;
+    await f.render(node, source);
+    const resized = node.querySelectorAll(".reader-chat-math");
+    assert.equal(node.children[0], block);
+    assert.ok(node.querySelector("a") === link, "trailing link retains its exact DOM object");
+    assert.equal(link.isConnected, true);
+    assert.equal(f.doc.activeElement, link);
+    assert.equal(block.childNodes.length, siblings.length, "obsolete nodes do not leak");
+    for (const [index, sibling] of siblings.entries()) {
+      if (!maths.includes(sibling)) {
+        assert.equal(block.childNodes[index], sibling, "unchanged siblings retain identity and order");
+        assert.equal(sibling.isConnected, true);
+      }
+    }
+    assert.equal(resized.length, maths.length);
+    for (const [index, math] of resized.entries()) {
+      assert.notEqual(math, maths[index]);
+      assert.notEqual(math.dataset.metricKey, maths[index].dataset.metricKey);
+      assert.equal(math.dataset.typeset, "true");
+      assert.equal(math.isConnected, true);
+      assert.equal(maths[index].isConnected, false);
+      assert.equal(block.childNodes[siblings.indexOf(maths[index])], math);
+    }
+    assert.equal(f.calls.length, maths.length * 2, "each expression is re-typeset for the new width");
+  });
+});
+
+test("closing inline Markdown wrappers adopts exact connected math nodes in document order", async (t) => {
+  for (const wrapper of ["**", "*", "~~"]) await t.test(wrapper, async (t) => {
+    const f = mathFixture(t), node = f.container();
+    const source = `${wrapper}The result is $x^2$ and $x^2$`;
+    await f.render(node, source);
+    const maths = node.querySelectorAll(".reader-chat-math");
+    const tag = { "**": "strong", "*": "em", "~~": "s" }[wrapper];
+    // Observe the actual adoption: the old target and new parent are both mounted.
+    const originalInsert = Object.getPrototypeOf(node).insertBefore;
+    let adoptions = 0;
+    Object.getPrototypeOf(node).insertBefore = function (child, before) {
+      if (maths.includes(child)) {
+        assert.ok(child.isConnected); assert.ok(this.isConnected); adoptions++;
+      }
+      return originalInsert.call(this, child, before);
+    };
+    try { await f.render(node, source + wrapper); }
+    finally { Object.getPrototypeOf(node).insertBefore = originalInsert; }
+    assert.equal(adoptions, 2);
+    assert.equal(node.querySelectorAll(".reader-chat-math").length, maths.length);
+    assert.ok(node.querySelectorAll(".reader-chat-math").every((math, i) => math === maths[i]));
+    assert.ok(maths.every((math) => math.isConnected && math.parentNode.tagName === tag));
+    assert.equal(f.calls.length, 1, "duplicate TeX uses the safe cache");
+  });
+});
+
+test("wrapper reconciliation consumes duplicate math once and repairs wrappers from which math moved", async (t) => {
+  const f = mathFixture(t), node = f.container();
+  await f.render(node, "**$x$** $x$");
+  const maths = node.querySelectorAll(".reader-chat-math");
+  await f.render(node, "*$x$* **$x$**");
+  assert.equal(node.querySelectorAll(".reader-chat-math").length, maths.length);
+  assert.ok(node.querySelectorAll(".reader-chat-math").every((math, i) => math === maths[i]));
+  assert.equal(node.querySelector("em").querySelector(".reader-chat-math"), maths[0]);
+  assert.equal(node.querySelector("strong").querySelector(".reader-chat-math"), maths[1]);
+  assert.ok(maths.every((math) => math.isConnected)); assert.equal(f.calls.length, 1);
+});
+
+test("5000-formula block reconciliation enumerates siblings linearly and preserves mounted output", async (t) => {
+  const f = mathFixture(t), node = f.container(), count = 5000;
+  const source = Array.from({ length: count }, () => "$x$").join(" ");
+  const render = (text) => renderChatContent(node, text, { coordinator: f.coordinator, owner: f.owner, complete: false });
+  await render(source);
+  const maths = node.querySelectorAll(".reader-chat-math");
+  // Seed safe mounted output without spending seconds scheduling identical fake conversions.
+  for (const math of maths) { math.replaceChildren(f.doc.createElement("mjx-container")); math.dataset.typeset = "true"; }
+  const block = node.children[0], children = block.childNodes;
+  let enumerated = 0;
+  const counted = new Proxy(children, { get(target, key, receiver) {
+    if (/^\d+$/u.test(String(key))) enumerated++;
+    return Reflect.get(target, key, receiver);
+  } });
+  Object.defineProperty(block, "childNodes", { get: () => counted });
+  const started = performance.now();
+  await render(source + " trailing delta");
+  assert.ok(enumerated < count * 10, `visited ${enumerated} sibling entries for ${count} formulas`);
+  assert.ok(performance.now() - started < 2000, "large unchanged math remains responsive");
+  assert.equal(node.querySelectorAll(".reader-chat-math").length, maths.length);
+  assert.ok(node.querySelectorAll(".reader-chat-math").every((math, i) => math === maths[i]));
+  assert.ok(maths.every((math) => math.isConnected)); assert.equal(f.calls.length, 0);
+});
+
+test("interrupted and failed partial answers re-typeset closed math on resize/reopen, keeping unfinished TeX literal", async (t) => {
+  for (const status of ["interrupted", "failed"]) await t.test(status, async (t) => {
+    const f = mathFixture(t), root = f.container(), transcript = new ChatTranscript(root, f.coordinator);
+    t.after(() => transcript.dispose());
+    const message = { id: "partial", role: "assistant", status: "streaming", text: "Closed $x^2$ then $unclosed" };
+    root.clientWidth = 600; transcript.update([message], { visible: false });
+    const content = root.querySelector(".reader-chat-content"); content.clientWidth = 600;
+    transcript.update([message]);
+    await until(() => !f.coordinator.snapshots.size);
+    const oldMath = content.querySelector(".reader-chat-math");
+    message.status = status; root.clientWidth = content.clientWidth = 390;
+    transcript.update([message]); await until(() => !f.coordinator.snapshots.size);
+    const mobileMath = content.querySelector(".reader-chat-math");
+    assert.notEqual(mobileMath.dataset.metricKey, oldMath.dataset.metricKey);
+    assert.equal(content.querySelectorAll("mjx-container").length, 1);
+    assert.ok(content.textContent.includes("$unclosed"));
+    transcript.update([message], { visible: false });
+    root.clientWidth = content.clientWidth = 500;
+    transcript.update([message]); await until(() => !f.coordinator.snapshots.size);
+    assert.equal(content.querySelectorAll("mjx-container").length, 1);
+    assert.ok(content.textContent.includes("$unclosed"));
+    assert.equal(f.calls.length, 3); assert.equal([...transcript.owner.states][0].final.attempts, 2);
+  });
+});
+
+test("128000-character budgets are independent for live/final and exhausted TeX stays literal", async (t) => {
+  const f = mathFixture(t), node = f.container();
+  const source = Array.from({ length: 16 }, (_, i) => `$${String(i).padStart(2, "0") + "x".repeat(7998)}$`);
+  // Each snapshot is below the whole-answer limit; the turn allowance spans deltas.
+  for (const expression of source) await f.render(node, expression);
+  await f.render(node, "$extra$");
+  assert.equal(f.calls.length, 16);
+  assert.equal(node.textContent, "$extra$");
+  const state = [...f.owner.states][0];
+  assert.equal(state.live.characters, 128000);
+  for (let i = 0; i < 16; i++) await f.render(node, `$${String(i).padStart(2, "0") + "y".repeat(7998)}$`, true);
+  await f.render(node, "$final_overflow$", true);
+  assert.equal(state.final.characters, 128000);
+  assert.equal(f.calls.length, 32);
+  assert.equal(node.textContent, "$final_overflow$");
+});
+
+test("failed, unsafe and oversized output is negatively memoized per TeX/display/metric turn key", async (t) => {
+  const f = mathFixture(t, (tex, doc) => {
+    if (tex === "fail") throw new Error("invalid TeX");
+    const result = doc.createElement("mjx-container");
+    if (tex === "bytes") result.textContent = "한".repeat(22000); // UTF-8 exceeds 64KiB, JS length does not.
+    if (tex === "elements") for (let i = 0; i < 4096; i++) result.append(doc.createElement("i"));
+    if (tex === "unsafe") result.append(doc.createElement("script"));
+    if (tex === "error") result.append(doc.createElement("mjx-merror"));
+    return result;
+  });
+  const node = f.container(), source = "$fail$ $bytes$ $elements$ $unsafe$ $error$ $\\require{evil}$";
+  await f.render(node, source);
+  assert.equal(f.calls.length, 5);
+  assert.equal(node.textContent, source);
+  assert.equal(node.querySelectorAll("mjx-container").length, 0);
+  assert.equal(f.owner.cache.size, 0);
+  for (let i = 0; i < 4; i++) await f.render(node, source + " delta".repeat(i));
+  await f.render(node, source, true);
+  assert.equal(f.calls.length, 5, "failures remain memoized across deltas and final reconciliation");
+  node.clientWidth = 500; await f.render(node, source);
+  assert.equal(f.calls.length, 10, "a different compatible-metric key may be attempted once");
+});
+
+test("incremental updates preserve exact paragraph, focused link and hydrated math objects; width invalidates CHTML", async (t) => {
+  const f = mathFixture(t), node = f.container(); node.clientWidth = 100;
+  const source = "Earlier [link](https://example.com).\n\nNow $x^2$ trailing";
+  await f.render(node, source);
+  const paragraph = node.children[0], link = node.querySelector("a"), math = node.querySelector(".reader-chat-math");
+  link.focus(); const key = math.dataset.metricKey;
+  await f.render(node, source + " text");
+  assert.equal(node.children[0], paragraph); assert.equal(node.querySelector("a"), link);
+  assert.equal(f.doc.activeElement, link); assert.equal(node.querySelector(".reader-chat-math"), math);
+  assert.equal(f.calls.length, 1);
+  node.clientWidth = 500; await f.render(node, source + " text");
+  const resizedMath = node.querySelector(".reader-chat-math");
+  assert.notEqual(resizedMath.dataset.metricKey, key);
+  assert.equal(resizedMath.measured, 1); assert.equal(f.calls.length, 2);
+  assert.equal(node.children[0], paragraph); assert.equal(node.querySelector("a"), link);
+});
+
+test("transcript/controller caches enforce count and byte LRUs without removing mounted output", (t) => {
+  const f = mathFixture(t), c = f.coordinator, owners = Array.from({ length: 5 }, () => c.createOwner());
+  const output = f.doc.createElement("mjx-container"); output.textContent = "safe";
+  const bytes = new TextEncoder().encode(output.outerHTML).length;
+  const mounted = output.cloneNode(true); const host = f.container(); host.append(mounted);
+  for (let i = 0; i < 128; i++) c.put(owners[0], `a${i}`, output, bytes);
+  c.get(owners[0], "a0"); c.put(owners[0], "a128", output, bytes);
+  assert.equal(owners[0].cache.size, 128); assert.equal(c.get(owners[0], "a1"), null); assert.ok(c.get(owners[0], "a0"));
+  for (let index = 1; index < 5; index++) {
+    for (let i = 0; i < 128; i++) c.put(owners[index], `${index}:${i}`, output, bytes);
+  }
+  assert.equal(c.cache.size, 512); assert.equal(owners[0].cache.size, 0);
+  c.get(owners[1], "1:0"); c.put(c.createOwner(), "new", output, bytes);
+  assert.ok(c.get(owners[1], "1:0")); assert.equal(c.get(owners[1], "1:1"), null);
+  for (const owner of c.owners) c.release(owner);
+  output.textContent = "x".repeat(60000);
+  const largeBytes = new TextEncoder().encode(output.outerHTML).length;
+  for (const owner of owners) {
+    for (let i = 0; i < 20; i++) {
+      c.put(owner, `large${i}`, output, largeBytes);
+      assert.ok(owner.bytes <= 1048576); assert.ok(c.bytes <= 4194304);
+    }
+    assert.equal(c.get(owner, "large0"), null); assert.ok(c.get(owner, "large19"));
+  }
+  assert.ok(c.cache.size < 85, "controller byte bound evicts before count bound");
+  assert.equal(host.children[0], mounted); assert.ok(mounted.isConnected);
+  c.dispose(); assert.equal(c.cache.size, 0); assert.equal(c.bytes, 0);
+});
+
+test("hide, message replacement, clearNodes and controller disposal invalidate in-flight paint/cache and release jobs", async (t) => {
+  let finish;
+  const f = mathFixture(t, async (_tex, doc) => {
+    await new Promise((resolve) => { finish = resolve; });
+    return doc.createElement("mjx-container");
+  });
+  const root = f.container(), transcript = new ChatTranscript(root, f.coordinator);
+  const message = { id: "old", role: "assistant", status: "streaming", text: "$wait$ $queued$" };
+  transcript.update([message]); await until(() => finish);
+  const state = [...transcript.owner.states][0];
+  transcript.update([message], { visible: false }); finish();
+  await until(() => !f.coordinator.inFlight);
+  assert.equal(transcript.owner.cache.size, 0); assert.equal(root.querySelectorAll("mjx-container").length, 0);
+  assert.equal(state.live.attempts, 1); assert.equal(f.coordinator.jobs.length, 0);
+  finish = null; transcript.update([message]); await until(() => finish);
+  transcript.update([{ ...message, id: "replacement", text: "new answer" }]); finish();
+  await until(() => !f.coordinator.inFlight);
+  assert.equal(root.textContent.includes("new answer"), true); assert.equal(transcript.owner.cache.size, 0);
+  finish = null; transcript.update([{ ...message, id: "dispose" }]); await until(() => finish);
+  transcript.dispose(); finish(); await until(() => !f.coordinator.inFlight);
+  assert.equal(f.coordinator.snapshots.size, 0); assert.equal(f.coordinator.jobs.length, 0); assert.equal(f.coordinator.cache.size, 0);
+  // The actual controller replacement path releases its own transcript owners.
+  const n = f.controller.nodes.get("a"); n.transcript.update([message]);
+  f.controller.clearNodes(); assert.equal(f.controller.mathCoordinator.owners.size, 0);
+  f.controller.dispose(); assert.equal(f.controller.mathCoordinator.disposed, true);
+});
+
+test("final reconciliation bypasses a pending live throttle and keeps reusable safe math", async (t) => {
+  const f = mathFixture(t, null, { realTime: true }), node = f.container();
+  await f.render(node, "$a$ $b$ $c$ $d$");
+  const math = node.querySelector(".reader-chat-math");
+  const pending = f.render(node, "$a$ $b$ $c$ $d$ $live$");
+  await until(() => f.coordinator.timer);
+  await f.render(node, "$a$ $b$ $c$ $d$ $final$", true); await pending;
+  assert.equal(node.querySelector(".reader-chat-math"), math);
+  assert.equal(f.calls.at(-1).tex, "final"); assert.ok(!f.calls.some(({ tex }) => tex === "live"));
+  assert.equal([...f.owner.states][0].final.attempts, 1);
+});
+
+test("send and quick study immediately re-pin a scrolled-up transcript; smooth follow hides navigation until user interruption", async (t) => {
+  const { controller: c, a } = mountedFixture(t), n = c.nodes.get("a");
+  a.thread.push({ id: "user", role: "user", text: "old", status: "completed" });
+  c.setChosenModel("a", "model"); c.render(); c.open("a");
+  Object.assign(n.messages, { scrollHeight: 1000, clientHeight: 100, scrollTop: 0 }); n.pinned = false;
+  c.updateScroll(n); assert.equal(n.scrollBottom.hidden, false);
+  const requests = []; n.messages.scrollTo = (options) => { requests.push(options); if (options.behavior === "auto") n.messages.scrollTop = 900; };
+  c.action = async () => { c.updateScroll(n, true); return true; }; c.watch = () => {};
+  n.input.value = "new"; await c.send("a");
+  assert.equal(requests[0].behavior, "auto"); assert.ok(n.pinned); assert.equal(n.scrollBottom.hidden, true);
+  n.messages.scrollTop = 0; n.input.value = ""; n.pinned = false;
+  fire(n.quick[0], "click"); assert.equal(requests.at(-1).behavior, "auto"); assert.ok(n.pinned);
+  n.messages.scrollTop = 0; n.pinned = false; fire(n.scrollBottom, "click");
+  c.updateScroll(n); assert.equal(n.scrollBottom.hidden, true); assert.equal(n.following, true);
+  fire(n.messages, "wheel", { deltaY: -50 }); c.updateScroll(n);
+  assert.equal(n.following, false); assert.equal(n.pinned, false); assert.equal(n.scrollBottom.hidden, false);
+});
+
+test("one shared provider progress mapping supplies visual and accessible labels", () => {
+  for (const progress of ["Connecting…", "Thinking…", "Reading current document…"]) {
+    const visual = chatProgressStage(progress);
+    assert.ok(chatStatus({ status: "streaming", attachment: { state: "attached" }, progress }).includes(visual + "…"));
+  }
+  assert.equal(chatProgressStage("unknown"), "생성 중");
+  assert.equal(chatProgressStage("unknown", { ellipsis: true }), "unknown");
 });

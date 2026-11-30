@@ -91,11 +91,17 @@ class FakeOpenAI:
                 def emit(value):
                     self.wfile.write(("data: " + json.dumps(value) + "\n\n").encode())
                     self.wfile.flush()
-                if terminal and owner.mode == "stall":
-                    emit({"type": "response.output_text.delta", "delta": "Incomplete "})
+                if terminal and owner.mode in {"stall", "stall-connecting", "stall-math"}:
+                    if owner.mode == "stall":
+                        emit({"type": "response.output_text.delta", "delta": "Incomplete "})
+                    elif owner.mode == "stall-math":
+                        for delta in ["Live math $E = mc^2$\n\n", r"$$\int_0^1 x^2\,dx = \frac{1}{3}$$", "\n\n and then " + r"$\sum_{k=1}^n"]:
+                            emit({"type": "response.output_text.delta", "delta": delta})
+                    if owner.mode == "stall-connecting":
+                        time.sleep(2)  # Make the pre-event Connecting phase observable.
                     emit({"type": "response.in_progress"})
                     owner.stream_started.set()
-                    self.connection.settimeout(5)
+                    self.connection.settimeout(5 if owner.mode == "stall" else None)
                     try:
                         self.connection.recv(1)  # Cancellation must close the upstream socket.
                     finally:

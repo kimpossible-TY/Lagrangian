@@ -15,7 +15,7 @@ function inlineMath(state, silent) {
   let end = start + opening.length;
   for (;;) {
     end = source.indexOf(closing, end);
-    if (end < 0 || end - start > mathLimit) {
+    if (end < 0 || end - start - opening.length > mathLimit) {
       if (!silent) state.push("text", "", 0).content = opening;
       state.pos = start + opening.length;
       return true;
@@ -47,7 +47,7 @@ function blockMath(state, startLine, endLine, silent) {
   if (!opening || state.sCount[startLine] >= 4) return false;
   const closing = opening === "$$" ? "$$" : "\\]";
   const end = state.src.indexOf(closing, start + opening.length);
-  if (end < 0 || end - start > mathLimit || end >= (state.bMarks[endLine] ?? state.src.length))
+  if (end < 0 || end - start - opening.length > mathLimit || end >= (state.bMarks[endLine] ?? state.src.length))
     return false;
   let next = startLine;
   while (next < endLine && state.eMarks[next] < end + closing.length) next++;
@@ -156,50 +156,343 @@ function appendTokens(parent, tokens) {
   }
 }
 
-const generations = new WeakMap();
-// Only base + AMS TeX are loaded. No autoload, require, HTML, URL, image or
-// user-defined extension packages can run from model-provided mathematics.
+// All rendering state is ephemeral. A controller shares one coordinator; standalone
+// callers get an isolated owner per content container, never a process-wide cache.
+const renderStates = new WeakMap();
+const mathKey = (node, metric) => JSON.stringify([node.dataset.display, node.dataset.tex, metric]);
 const forbiddenTex =
   /\\(?:href|url|style|class|cssId|html\w*|includegraphics|require|def|gdef|newcommand|renewcommand|label|tag)\b/u;
-export async function renderChatContent(container, text, { complete = true } = {}) {
-  const ticket = {};
-  generations.set(container, ticket);
-  container.replaceChildren();
-  if (text.length > 120000) {
-    container.textContent = text;
-    return;
+
+function metricKey(container) {
+  const style = globalThis.getComputedStyle?.(container);
+  return JSON.stringify([
+    Math.round(container.clientWidth || container.getBoundingClientRect?.().width || 0),
+    style?.fontSize, style?.fontFamily, style?.fontWeight, style?.lineHeight,
+  ]);
+}
+
+/** Bounded controller queue, turn allowances and transcript-owned output LRU. */
+export class ChatMathCoordinator {
+  constructor({ load = loadMathJax, now = () => Date.now() } = {}) {
+    this.load = load;
+    this.now = now;
+    this.owners = new Set();
+    this.cache = new Map();
+    this.bytes = 0;
+    this.snapshots = new Map();
+    this.jobs = [];
+    this.inFlight = false;
+    this.batchStart = -Infinity;
+    this.batchCount = 0;
   }
-  appendTokens(container, chatTokens(text));
-  if (!complete) return;
-  const maths = [...container.querySelectorAll(".reader-chat-math")];
-  if (!maths.length) return;
-  try {
-    const mathjax = await loadMathJax();
-    for (const node of maths) {
-      if (generations.get(container) !== ticket || !container.isConnected) return;
-      const tex = node.dataset.tex;
-      if (tex.length > mathLimit || forbiddenTex.test(tex)) continue;
-      try {
-        const result = await mathjax.tex2chtmlPromise(tex, {
-          ...mathjax.getMetricsFor(node, node.dataset.display === "true"),
-          display: node.dataset.display === "true",
-        });
-        if (generations.get(container) !== ticket || !container.isConnected) return;
-        if (result.querySelector("mjx-merror")) continue;
-        // Defense in depth: the supported mathematical vocabulary has no links
-        // or embedded content. Preserve the source when conversion fails.
-        if (result.querySelector("a[href],img,image,foreignObject,script,iframe")) continue;
-        node.replaceChildren(result);
-        node.dataset.typeset = "true";
-        mathjax.startup.document.reset();
-        mathjax.startup.document.updateDocument();
-      } catch {
-        node.title = "수식 원문 · 조판하지 못했습니다";
+  createOwner() {
+    const owner = { cache: new Map(), bytes: 0, states: new Set() };
+    this.owners.add(owner);
+    return owner;
+  }
+  evict(entry) {
+    entry.owner.cache.delete(entry.key);
+    this.cache.delete(entry);
+    entry.owner.bytes -= entry.bytes;
+    this.bytes -= entry.bytes;
+  }
+  get(owner, key) {
+    const entry = owner.cache.get(key);
+    if (!entry) return null;
+    owner.cache.delete(key); owner.cache.set(key, entry);
+    this.cache.delete(entry); this.cache.set(entry, true);
+    return entry.output;
+  }
+  put(owner, key, output, bytes) {
+    if (owner.cache.has(key)) this.evict(owner.cache.get(key));
+    while (owner.cache.size >= 128 || owner.bytes + bytes > 1048576)
+      this.evict(owner.cache.values().next().value);
+    while (this.cache.size >= 512 || this.bytes + bytes > 4194304)
+      this.evict(this.cache.keys().next().value);
+    const entry = { owner, key, output: output.cloneNode(true), bytes };
+    owner.cache.set(key, entry); this.cache.set(entry, true);
+    owner.bytes += bytes; this.bytes += bytes;
+  }
+  cancel(state, invalidate = true) {
+    // A new text snapshot supersedes queued work, but a compatible mounted
+    // conversion still belongs to this turn. Lifecycle/metric changes revoke it.
+    if (invalidate) state.ticket = {};
+    this.jobs = this.jobs.filter((job) => job.state !== state);
+    const snapshot = this.snapshots.get(state);
+    this.snapshots.delete(state);
+    snapshot?.resolve();
+    if (!this.snapshots.size) { clearTimeout(this.timer); this.timer = null; }
+  }
+  release(owner, dispose = false) {
+    for (const state of owner.states) this.cancel(state);
+    for (const entry of owner.cache.values()) this.evict(entry);
+    if (dispose) {
+      for (const state of owner.states) renderStates.delete(state.container);
+      owner.states.clear(); this.owners.delete(owner);
+    }
+  }
+  dispose() {
+    this.disposed = true;
+    for (const owner of this.owners) this.release(owner, true);
+    clearTimeout(this.timer);
+  }
+  valid(snapshot) {
+    return !this.disposed && snapshot.state.ticket === snapshot.ticket &&
+      snapshot.state.container.isConnected && snapshot.state.metric === snapshot.metric &&
+      (!snapshot.node || (snapshot.node.isConnected &&
+        snapshot.state.container.contains(snapshot.node) &&
+        mathKey(snapshot.node, snapshot.node.dataset.metricKey) === snapshot.key));
+  }
+  submit(state, nodes, phase) {
+    return new Promise((resolve) => {
+      this.snapshots.set(state, { state, nodes, phase, index: 0, ticket: state.ticket, metric: state.metric, resolve });
+      if (phase === "final") { clearTimeout(this.timer); this.timer = null; }
+      this.schedule();
+    });
+  }
+  schedule(delay = 0) {
+    if (this.disposed || this.inFlight || this.timer) return;
+    this.timer = setTimeout(() => { this.timer = null; void this.drain(); }, delay);
+  }
+  fill() {
+    for (const snapshot of this.snapshots.values()) {
+      while (snapshot.index < snapshot.nodes.length && this.jobs.length < 32) {
+        const node = snapshot.nodes[snapshot.index++];
+        if (node.dataset.typeset !== "true") this.jobs.push({ ...snapshot, node });
+      }
+      if (this.jobs.length >= 32) break;
+    }
+  }
+  async drain() {
+    if (this.inFlight || this.disposed) return;
+    this.fill();
+    // Final work bypasses the live batch throttle, but never the single converter.
+    const index = this.jobs.findIndex((job) => job.phase === "final");
+    const urgent = index < 0 && [...this.snapshots.values()].find((snapshot) =>
+      snapshot.phase === "final" && snapshot.index < snapshot.nodes.length);
+    const job = urgent ? { ...urgent, node: urgent.nodes[urgent.index++] }
+      : this.jobs.splice(index < 0 ? 0 : index, 1)[0];
+    if (!job) { this.settle(); return; }
+    const { state, node, phase, metric } = job;
+    const key = job.key = mathKey(node, metric);
+    const budget = state[phase];
+    const tex = node.dataset.tex;
+    if (!this.valid(job) || node.dataset.typeset === "true" || state.failed.has(key) || budget.denied.has(key)) {
+      this.schedule(); return;
+    }
+    const cached = this.get(state.owner, key);
+    if (cached) {
+      node.replaceChildren(cached.cloneNode(true)); node.dataset.typeset = "true";
+      this.schedule(); return;
+    }
+    if (tex.length > mathLimit || forbiddenTex.test(tex)) {
+      state.failed.add(key); this.schedule(); return;
+    }
+    if (budget.attempts >= 128 || budget.characters + tex.length > 128000) {
+      budget.denied.add(key); this.schedule(); return;
+    }
+    const now = this.now();
+    if (now - this.batchStart >= 100) { this.batchStart = now; this.batchCount = 0; }
+    if (phase === "live" && this.batchCount >= 4) {
+      this.jobs.unshift(job); this.schedule(Math.max(1, 100 - (now - this.batchStart))); return;
+    }
+    if (phase === "live") this.batchCount++;
+    budget.attempts++; budget.characters += tex.length;
+    this.inFlight = true;
+    try {
+      const mathjax = await this.load();
+      if (!this.valid(job) || !node.isConnected) return;
+      const display = node.dataset.display === "true";
+      const result = await mathjax.tex2chtmlPromise(tex, { ...mathjax.getMetricsFor(node, display), display });
+      if (!this.valid(job) || !node.isConnected) return;
+      const bytes = new TextEncoder().encode(result.outerHTML).length;
+      const elements = result.querySelectorAll("*").length + 1;
+      if (bytes > 65536 || elements > 4096 || result.querySelector("mjx-merror,a[href],img,image,foreignObject,script,iframe")) {
+        state.failed.add(key); return;
+      }
+      this.put(state.owner, key, result, bytes);
+      node.replaceChildren(result); node.dataset.typeset = "true";
+      mathjax.startup.document.reset(); mathjax.startup.document.updateDocument();
+    } catch {
+      if (this.valid(job)) state.failed.add(key);
+    } finally {
+      this.inFlight = false;
+      this.settle(); this.schedule();
+    }
+  }
+  settle() {
+    for (const [state, snapshot] of this.snapshots) {
+      if (snapshot.index === snapshot.nodes.length && !this.jobs.some((job) => job.state === state)) {
+        this.snapshots.delete(state); snapshot.resolve();
       }
     }
-  } catch {
-    for (const node of maths) node.title = "수식 원문 · 조판 엔진에 연결하지 못했습니다";
   }
+}
+
+function stateFor(container, coordinator, owner) {
+  let state = renderStates.get(container);
+  if (!state) {
+    coordinator ||= new ChatMathCoordinator();
+    owner ||= coordinator.createOwner();
+    const allowance = () => ({ attempts: 0, characters: 0, denied: new Set() });
+    state = { container, coordinator, owner, failed: new Set(), live: allowance(), final: allowance() };
+    renderStates.set(container, state); owner.states.add(state);
+  }
+  return state;
+}
+function cancelMath(container) {
+  const state = renderStates.get(container);
+  state?.coordinator.cancel(state);
+}
+
+// One lookup per changed block, shared across inline parents. Keep obsolete
+// wrappers mounted until every reusable math target has moved to its new parent.
+function blockMathReuse(block) {
+  const byKey = new Map();
+  const nodes = block?.querySelectorAll(".reader-chat-math") || [];
+  for (const node of nodes) {
+    const key = mathKey(node, node.dataset.metricKey);
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(node);
+  }
+  if (block?.classList?.contains("reader-chat-math"))
+    byKey.set(mathKey(block, block.dataset.metricKey), [block]);
+  // pop() consumes document order without quadratic Array.shift() calls.
+  for (const matches of byKey.values()) matches.reverse();
+  return { block, byKey, kept: new Set(), obsolete: new Set() };
+}
+
+function keepMath(node, reuse) {
+  reuse.kept.add(node);
+  for (const math of node.querySelectorAll?.(".reader-chat-math") || []) reuse.kept.add(math);
+}
+
+function matchingMath(candidate, current, reuse) {
+  const key = mathKey(candidate, candidate.dataset.metricKey);
+  if (current?.classList?.contains("reader-chat-math") && current.isConnected &&
+      !reuse.kept.has(current) && mathKey(current, current.dataset.metricKey) === key) return current;
+  const matches = reuse.byKey.get(key);
+  while (matches?.length) {
+    const match = matches.pop();
+    if (!reuse.kept.has(match) && match.isConnected) return match;
+  }
+  return null;
+}
+
+function moveMath(parent, match, before, reuse) {
+  // An unvisited old wrapper no longer matches its remembered source once one
+  // of its formulas moves out. Otherwise duplicate TeX could leave it empty.
+  for (let old = match.parentNode; old && old !== reuse.block?.parentNode; old = old.parentNode) {
+    old._chatSource = null;
+    if (old === reuse.block) break;
+  }
+  parent.insertBefore(match, before || null);
+  reuse.kept.add(match);
+}
+
+function reconcileNode(parent, current, candidate, reuse) {
+  const source = candidate._chatSource;
+  if (current?._chatSource === source && !reuse.kept.has(current)) {
+    keepMath(current, reuse);
+    return current;
+  }
+  const math = candidate.classList?.contains("reader-chat-math");
+  if (math) {
+    const match = matchingMath(candidate, current, reuse);
+    if (match) {
+      if (match !== current) {
+        moveMath(parent, match, current, reuse);
+        if (current) reuse.obsolete.add(current);
+      }
+      reuse.kept.add(match);
+      return match;
+    }
+  }
+  if (current && !reuse.kept.has(current) && current.nodeType === candidate.nodeType &&
+      current.nodeName === candidate.nodeName && !math &&
+      !current.classList?.contains("reader-chat-math") &&
+      (candidate.nodeType === 3 || current.cloneNode(false).outerHTML === candidate.cloneNode(false).outerHTML)) {
+    if (candidate.nodeType === 3) current.textContent = candidate.textContent;
+    else reconcile(current, candidate, reuse);
+    current._chatSource = source;
+    reuse.kept.add(current);
+    return current;
+  }
+  parent.insertBefore(candidate, current || null);
+  if (current) reuse.obsolete.add(current);
+  reuse.kept.add(candidate);
+  // Insert the new wrapper first, so its existing math targets stay connected
+  // until they can be adopted into another connected parent.
+  for (const placeholder of candidate.querySelectorAll?.(".reader-chat-math") || []) {
+    const match = matchingMath(placeholder, null, reuse);
+    if (!match) continue;
+    moveMath(placeholder.parentNode, match, placeholder, reuse);
+    placeholder.remove();
+  }
+  return candidate;
+}
+
+function reconcile(parent, fresh, blockReuse) {
+  const next = [...fresh.childNodes];
+  // Consume the original siblings once: deferred obsolete nodes must not shift
+  // matching or cleanup, and math adopted by earlier candidates is already kept.
+  const previous = [...parent.childNodes];
+  let index = 0;
+  for (const candidate of next) {
+    while (index < previous.length && (previous[index].parentNode !== parent ||
+        blockReuse?.kept.has(previous[index]))) index++;
+    const current = previous[index++];
+    if (!blockReuse && current?._chatSource === candidate._chatSource) continue;
+    const reuse = blockReuse || blockMathReuse(current);
+    reconcileNode(parent, current, candidate, reuse);
+    if (!blockReuse) for (const old of reuse.obsolete) {
+      if (!reuse.kept.has(old)) old.remove();
+    }
+  }
+  for (; index < previous.length; index++) {
+    const old = previous[index];
+    if (old.parentNode !== parent || blockReuse?.kept.has(old)) continue;
+    if (blockReuse) blockReuse.obsolete.add(old);
+    else old.remove();
+  }
+}
+
+export async function renderChatContent(container, text, {
+  complete = true, streaming = false, coordinator, owner,
+} = {}) {
+  const state = stateFor(container, coordinator, owner);
+  const metric = metricKey(container);
+  state.coordinator.cancel(state, state.metric !== metric || (!complete && !streaming));
+  state.metric = metric;
+  const fresh = container.ownerDocument.createElement("div");
+  if (text.length > 120000) fresh.textContent = text;
+  else appendTokens(fresh, chatTokens(text));
+  for (const node of fresh.querySelectorAll(".reader-chat-math")) node.dataset.metricKey = state.metric;
+  const remember = (node) => {
+    node._chatSource = node.outerHTML ?? node.textContent;
+    for (const child of node.childNodes) remember(child);
+  };
+  remember(fresh);
+  reconcile(container, fresh);
+  const maths = [...container.querySelectorAll(".reader-chat-math")];
+  if (!complete && !streaming) return;
+  for (const node of maths) {
+    if (node.dataset.typeset === "true") continue;
+    const cached = state.coordinator.get(state.owner, mathKey(node, state.metric));
+    if (cached && container.isConnected) {
+      node.replaceChildren(cached.cloneNode(true)); node.dataset.typeset = "true";
+    }
+  }
+  await state.coordinator.submit(state, maths, complete ? "final" : "live");
+}
+
+export function chatProgressStage(progress, { ellipsis = false } = {}) {
+  const label = {
+    "Connecting…": "연결 중",
+    "Thinking…": "생각 중",
+    "Reading current document…": "문서를 살펴보는 중",
+  }[progress];
+  return label ? label + (ellipsis ? "…" : "") : ellipsis ? progress : "생성 중";
 }
 
 export function chatStatus(record) {
@@ -214,15 +507,8 @@ export function chatStatus(record) {
     record.attachment.state === "unresolved"
       ? "문단 위치를 확인하지 못했습니다. 기록은 보존되어 있습니다. "
       : "";
-  const progressLabels = {
-    "Connecting…": "연결 중…",
-    "Thinking…": "생각 중…",
-    "Reading current document…": "문서를 살펴보는 중…",
-  };
-  const progress =
-    record.status === "completed" || record.status === "idle"
-      ? ""
-      : progressLabels[record.progress] || record.progress;
+  const progress = record.status === "completed" || record.status === "idle"
+    ? "" : chatProgressStage(record.progress, { ellipsis: true });
   return (
     unresolved +
     (labels[record.status] || "대화 상태 미확인 · 연결을 확인해 주세요") +
@@ -232,11 +518,27 @@ export function chatStatus(record) {
 
 /** Keyed message nodes preserve expanded context and focus during streaming. */
 export class ChatTranscript {
-  constructor(root) {
+  constructor(root, coordinator = new ChatMathCoordinator()) {
     this.root = root;
+    this.coordinator = coordinator;
+    this.owner = coordinator.createOwner();
     this.nodes = new Map();
   }
-  update(thread, { visible = true } = {}) {
+  hide() {
+    this.coordinator.release(this.owner);
+    for (const item of this.nodes.values()) {
+      cancelMath(item.content);
+      item.contentSignature = null;
+      item.signature = null;
+    }
+  }
+  dispose() {
+    this.hide();
+    this.coordinator.release(this.owner, true);
+    this.nodes.clear();
+  }
+  update(thread, { visible = true, progress = "" } = {}) {
+    if (!visible) this.hide();
     const document = this.root.ownerDocument;
     const alive = new Set();
     for (const [index, message] of thread.entries()) {
@@ -275,29 +577,51 @@ export class ChatTranscript {
       const signature = JSON.stringify([
         message.text,
         message.status,
-        visible ? this.root.clientWidth : 0,
+        message.status === "streaming" ? progress : "",
+        visible ? metricKey(this.root) : null,
       ]);
       if (item.signature !== signature) {
         item.signature = signature;
         item.root.dataset.status = message.status;
-        item.state.textContent =
-          message.role === "assistant" && message.status !== "completed"
-            ? {
-                streaming: " · 생성 중",
-                failed: " · 부분 답변 · 오류",
-                interrupted: " · 부분 답변 · 중단됨",
-              }[message.status] || " · 상태 미확인"
-            : "";
-        // Questions remain literal; Markdown/math belong only to answers.
-        if (message.role === "user") item.content.textContent = message.text;
-        else
-          void renderChatContent(item.content, message.text, {
-            complete: visible && message.status === "completed",
+        const streaming = message.role === "assistant" && message.status === "streaming";
+        item.state.dataset.streaming = String(streaming);
+        item.state.replaceChildren();
+        if (streaming) {
+          const dot = document.createElement("span");
+          dot.className = "reader-chat-state-dot";
+          dot.setAttribute("aria-hidden", "true");
+          item.state.append(dot, document.createTextNode(chatProgressStage(progress)));
+        } else item.state.textContent = message.role === "assistant" && message.status !== "completed"
+          ? { failed: " · 부분 답변 · 오류", interrupted: " · 부분 답변 · 중단됨" }[message.status] || " · 상태 미확인"
+          : "";
+        const contentSignature = JSON.stringify([message.text, message.status, visible, visible ? metricKey(this.root) : null]);
+        // Progress-only changes update the pill without replacing live content.
+        if (visible && item.contentSignature !== contentSignature) {
+          item.contentSignature = contentSignature;
+          item.content.dataset.streaming = String(streaming && Boolean(message.text.trim()));
+          // Questions remain literal; Markdown/math belong only to answers.
+          if (message.role === "user") item.content.textContent = message.text;
+          else if (streaming && !message.text.trim()) {
+            cancelMath(item.content);
+            const skeleton = document.createElement("div");
+            skeleton.className = "reader-chat-skeleton";
+            skeleton.setAttribute("aria-hidden", "true");
+            skeleton.append(document.createElement("span"), document.createElement("span"));
+            item.content.replaceChildren(skeleton);
+          } else void renderChatContent(item.content, message.text, {
+            complete: visible && message.status !== "streaming",
+            streaming: visible && message.status === "streaming",
+            coordinator: this.coordinator, owner: this.owner,
           });
+        }
       }
     }
     for (const [key, item] of this.nodes) {
       if (!alive.has(key)) {
+        cancelMath(item.content);
+        const state = renderStates.get(item.content);
+        this.owner.states.delete(state);
+        renderStates.delete(item.content);
         item.root.remove();
         this.nodes.delete(key);
       }

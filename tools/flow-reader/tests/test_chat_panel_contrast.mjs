@@ -68,6 +68,11 @@ test("Chat colors and hover remain legible across themes and materials", () => {
       const ratio = contrast(rgb(resolve(`var(${foreground})`, values)), rgb(resolve(`var(${background})`, values)));
       assert.ok(ratio >= 4.5, `${name}, ${foreground} on ${background}: ${ratio.toFixed(2)}:1`);
     }
+    // Stop uses 95% action glass; text remains >=4.5:1 even over extreme backdrops.
+    for (const backdrop of [0, 255]) {
+      const composite = rgb(resolve("var(--color-action)", values)).map((channel) => channel * 0.95 + backdrop * 0.05);
+      assert.ok(contrast(rgb(resolve("var(--color-surface)", values)), composite) >= 4.5, `${name} Stop glass contrast`);
+    }
     const match = /^rgb\((\d+) (\d+) (\d+) \/ (\d+)%\)$/.exec(resolve("var(--glass-fill)", values));
     assert.ok(match);
     for (const backdrop of [0, 255]) {
@@ -149,4 +154,87 @@ test("Floating controls keep their focus and material boundaries", () => {
       rule.walkDecls(/^(?:-webkit-)?backdrop-filter$/, () => assert.fail(`Nested blur in ${rule.selector}`));
     }
   });
+});
+
+
+test("orb identity inverts the image alone and retains panel keyboard access", () => {
+  assert.equal(ruleWith(':root[data-theme="dark"] .reader-chat-marker-icon').filter, "invert(1)");
+  assert.equal(ruleWith(':root:not([data-theme="light"]) .reader-chat-marker-icon', "prefers-color-scheme: dark").filter, "invert(1)");
+  const icon = css.nodes.find((node) => node.selector === ".reader-chat-marker-icon");
+  assert.equal(declarations(icon).width, "15px"); assert.equal(declarations(icon).height, "15px");
+  const orb = css.nodes.find((node) => node.selector === ".reader-chat-marker-orb");
+  assert.equal(declarations(orb).display, "inline-grid"); assert.equal(declarations(orb)["place-items"], "center");
+  assert.equal(ruleWith(".reader-chat-panel:focus:not(:focus-visible)").outline, "none");
+});
+
+test("bottom and Stop controls retain glass, solid, high contrast and system color fallbacks", () => {
+  for (const selector of [".reader-chat-scroll-bottom-orb", ".reader-chat-interrupt-orb"]) {
+    const forced = ruleWith(selector, "forced-colors: active");
+    assert.equal(forced.background, "Canvas"); assert.equal(forced.color, "CanvasText");
+    assert.equal(forced.border, "1px solid CanvasText"); assert.equal(forced["backdrop-filter"], "none");
+    assert.equal(ruleWith(selector, "prefers-contrast: more").border, "2px solid var(--color-text)");
+    assert.equal(ruleWith(selector, "prefers-reduced-transparency: reduce")["backdrop-filter"], "none");
+    assert.equal(ruleWith(selector, "backdrop-filter: blur(1px)")["backdrop-filter"], "var(--glass-blur)");
+  }
+  const baseline = css.nodes.find((node) => node.selectors?.includes(".reader-chat-scroll-bottom-orb"));
+  assert.equal(declarations(baseline).background, "var(--glass-solid)");
+  assert.equal(ruleWith(".reader-chat-scroll-bottom-orb", "prefers-reduced-transparency: reduce").background, "var(--glass-solid)");
+  assert.equal(ruleWith(".reader-chat-interrupt-orb", "prefers-reduced-transparency: reduce").background, "var(--color-action)");
+  assert.equal(ruleWith(".reader-chat-interrupt-orb::before", "prefers-reduced-motion: reduce").animation, "none");
+  assert.equal(ruleWith(".reader-chat .reader-chat-interrupt:focus-visible", "forced-colors: active").outline, "2px solid Highlight");
+  for (const selector of [".reader-chat .reader-chat-scroll-bottom", ".reader-chat .reader-chat-interrupt"]) {
+    const sizing = css.nodes.find((node) => node.selectors?.includes(selector));
+    assert.equal(declarations(sizing).width, "44px"); assert.equal(declarations(sizing).height, "44px");
+  }
+  // The opaque Stop pair is already covered by the >=4.5:1 theme matrix above.
+  const stop = css.nodes.find((node) => node.selector === ".reader-chat-interrupt-orb");
+  assert.equal(declarations(stop).color, "var(--color-surface)");
+  assert.equal(declarations(stop).background, "var(--color-action)");
+});
+
+test("normal live status stays accessible while recovery notices remain visible", () => {
+  const selector = '.reader-chat-status:is([data-state="idle"], [data-state="completed"], [data-state="streaming"]):not([data-unresolved="true"])';
+  const hidden = ruleWith(selector);
+  assert.equal(hidden.position, "absolute"); assert.equal(hidden["clip-path"], "inset(50%)");
+  assert.equal(hidden.display, undefined);
+  for (const state of ["failed", "interrupted", "needs-selection", "request-failed"]) assert.ok(!selector.includes(`[data-state="${state}"]`));
+  assert.equal(ruleWith(".reader-chat-state-dot", "prefers-reduced-motion: reduce").animation, "none");
+  assert.equal(ruleWith(".reader-chat-skeleton > span", "prefers-reduced-motion: reduce").animation, "none");
+});
+
+test("disabled tooltips cannot linger and Stop tooltip stays within the composer", () => {
+  assert.equal(ruleWith(".reader-chat [data-tooltip]:not(:disabled):focus-visible::after").visibility, "visible");
+  assert.equal(ruleWith(".reader-chat [data-tooltip]:not(:disabled):hover::after", "hover: hover").visibility, "visible");
+  css.walkRules((rule) => {
+    if (rule.selector.includes("[data-tooltip]") && rule.nodes.some((node) => node.prop === "visibility" && node.value === "visible"))
+      assert.ok(rule.selector.includes(":not(:disabled)"), rule.selector);
+  });
+  const stop = ruleWith(".reader-chat .reader-chat-interrupt[data-tooltip]::after");
+  assert.equal(stop.left, "auto"); assert.equal(stop.right, "0"); assert.equal(stop.transform, "none");
+});
+
+test("bottom alignment, rim-seated unread dot, Stop air gap and neutral shimmer match streaming presentation", () => {
+  const bottom = ruleWith(".reader-chat .reader-chat-scroll-bottom");
+  assert.equal(bottom.right, "0"); assert.equal(bottom.bottom, "8px");
+  const dot = declarations(css.nodes.find((rule) => rule.selector === ".reader-chat-scroll-bottom-dot"));
+  assert.equal(dot.top, "1px"); assert.equal(dot.right, "1px");
+  assert.equal(dot.width, "8px"); assert.equal(dot.height, "8px"); assert.equal(dot.border, "1.5px solid var(--glass-solid)");
+  const stop = declarations(css.nodes.find((rule) => rule.selector === ".reader-chat-interrupt-orb"));
+  assert.equal(stop.width, "36px"); assert.equal(stop.height, "36px");
+  const track = declarations(css.nodes.find((rule) => rule.selector === ".reader-chat-interrupt-orb::before"));
+  assert.equal(track.inset, "-4px"); assert.equal(track.border, "1.5px solid color-mix(in srgb, var(--accent) 22%, transparent)");
+  assert.equal(track["border-top-color"], "var(--accent)");
+  const shimmer = declarations(css.nodes.find((rule) => rule.selector === ".reader-chat-skeleton > span"));
+  assert.equal(shimmer.background, "linear-gradient(100deg, color-mix(in srgb, var(--color-text) 8%, transparent) 20%, color-mix(in srgb, var(--color-text) 16%, transparent) 45%, color-mix(in srgb, var(--color-text) 8%, transparent) 70%)");
+  assert.equal(shimmer["background-size"], "200% 100%");
+  assert.equal(ruleWith('.reader-chat-panel[data-stage="expanded"] .reader-chat-messages')["padding-block-end"], "12px");
+  for (const selector of [':root[data-theme="dark"] .reader-chat-scroll-bottom-orb', ':root:not([data-theme="light"]) .reader-chat-scroll-bottom-orb']) {
+    let solid;
+    css.walkRules((rule) => { if (rule.selector === selector && declarations(rule).background === "#323538") solid = declarations(rule); });
+    assert.ok(solid); assert.equal(solid["box-shadow"], "0 4px 12px rgb(0 0 0 / 38%), inset 0 1px 1px rgb(255 255 255 / 16%)");
+    assert.ok(luminance(rgb(solid.background)) > luminance(rgb("#242628")));
+    assert.equal(ruleWith(selector, selector.includes("not") ? "prefers-color-scheme: dark" : "backdrop-filter: blur(1px)").background, "rgb(50 53 56 / 84%)");
+  }
+  assert.equal(ruleWith(":root[data-theme] .reader-chat-scroll-bottom-orb", "forced-colors: active").background, "Canvas");
+  assert.equal(ruleWith(":root[data-theme] .reader-chat-scroll-bottom-orb", "prefers-reduced-transparency: reduce").background, "var(--glass-solid)");
 });
