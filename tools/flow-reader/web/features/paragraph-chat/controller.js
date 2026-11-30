@@ -508,7 +508,7 @@ export class ParagraphChatController {
     handle.addEventListener("dblclick", () => { node.dragged = null; this.schedule(); });
     node.contentResize = new ResizeObserver(() => {
       const record = this.state.records.get(id);
-      if (record) node.transcript.update(record.thread, { visible: !node.panel.hidden, progress: record.progress });
+      if (record && !node.panel.hidden) node.transcript.update(record.thread, { visible: true, progress: record.progress });
       this.updateScroll(node, true);
     });
     node.contentResize.observe(messages);

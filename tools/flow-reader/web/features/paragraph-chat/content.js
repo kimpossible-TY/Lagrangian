@@ -213,8 +213,10 @@ export class ChatMathCoordinator {
     owner.cache.set(key, entry); this.cache.set(entry, true);
     owner.bytes += bytes; this.bytes += bytes;
   }
-  cancel(state) {
-    state.ticket = {};
+  cancel(state, invalidate = true) {
+    // A new text snapshot supersedes queued work, but a compatible mounted
+    // conversion still belongs to this turn. Lifecycle/metric changes revoke it.
+    if (invalidate) state.ticket = {};
     this.jobs = this.jobs.filter((job) => job.state !== state);
     const snapshot = this.snapshots.get(state);
     this.snapshots.delete(state);
@@ -236,11 +238,14 @@ export class ChatMathCoordinator {
   }
   valid(snapshot) {
     return !this.disposed && snapshot.state.ticket === snapshot.ticket &&
-      snapshot.state.container.isConnected;
+      snapshot.state.container.isConnected && snapshot.state.metric === snapshot.metric &&
+      (!snapshot.node || (snapshot.node.isConnected &&
+        snapshot.state.container.contains(snapshot.node) &&
+        mathKey(snapshot.node, snapshot.node.dataset.metricKey) === snapshot.key));
   }
   submit(state, nodes, phase) {
     return new Promise((resolve) => {
-      this.snapshots.set(state, { state, nodes, phase, index: 0, ticket: state.ticket, resolve });
+      this.snapshots.set(state, { state, nodes, phase, index: 0, ticket: state.ticket, metric: state.metric, resolve });
       if (phase === "final") { clearTimeout(this.timer); this.timer = null; }
       this.schedule();
     });
@@ -268,11 +273,11 @@ export class ChatMathCoordinator {
     const job = urgent ? { ...urgent, node: urgent.nodes[urgent.index++] }
       : this.jobs.splice(index < 0 ? 0 : index, 1)[0];
     if (!job) { this.settle(); return; }
-    const { state, node, phase } = job;
-    const key = mathKey(node, state.metric);
+    const { state, node, phase, metric } = job;
+    const key = job.key = mathKey(node, metric);
     const budget = state[phase];
     const tex = node.dataset.tex;
-    if (!this.valid(job) || !node.isConnected || state.failed.has(key) || budget.denied.has(key)) {
+    if (!this.valid(job) || node.dataset.typeset === "true" || state.failed.has(key) || budget.denied.has(key)) {
       this.schedule(); return;
     }
     const cached = this.get(state.owner, key);
@@ -340,53 +345,118 @@ function cancelMath(container) {
   state?.coordinator.cancel(state);
 }
 
-// Reconcile in place: unchanged blocks/links and compatible hydrated math never
-// leave the document, including when text in their containing paragraph grows.
-function reconcile(parent, fresh) {
+// One lookup per changed block, shared across inline parents. Keep obsolete
+// wrappers mounted until every reusable math target has moved to its new parent.
+function blockMathReuse(block) {
+  const byKey = new Map();
+  const nodes = block?.querySelectorAll(".reader-chat-math") || [];
+  for (const node of nodes) {
+    const key = mathKey(node, node.dataset.metricKey);
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(node);
+  }
+  if (block?.classList?.contains("reader-chat-math"))
+    byKey.set(mathKey(block, block.dataset.metricKey), [block]);
+  // pop() consumes document order without quadratic Array.shift() calls.
+  for (const matches of byKey.values()) matches.reverse();
+  return { block, byKey, kept: new Set(), obsolete: new Set() };
+}
+
+function keepMath(node, reuse) {
+  reuse.kept.add(node);
+  for (const math of node.querySelectorAll?.(".reader-chat-math") || []) reuse.kept.add(math);
+}
+
+function matchingMath(candidate, current, reuse) {
+  const key = mathKey(candidate, candidate.dataset.metricKey);
+  if (current?.classList?.contains("reader-chat-math") && current.isConnected &&
+      !reuse.kept.has(current) && mathKey(current, current.dataset.metricKey) === key) return current;
+  const matches = reuse.byKey.get(key);
+  while (matches?.length) {
+    const match = matches.pop();
+    if (!reuse.kept.has(match) && match.isConnected) return match;
+  }
+  return null;
+}
+
+function moveMath(parent, match, before, reuse) {
+  // An unvisited old wrapper no longer matches its remembered source once one
+  // of its formulas moves out. Otherwise duplicate TeX could leave it empty.
+  for (let old = match.parentNode; old && old !== reuse.block?.parentNode; old = old.parentNode) {
+    old._chatSource = null;
+    if (old === reuse.block) break;
+  }
+  parent.insertBefore(match, before || null);
+  reuse.kept.add(match);
+}
+
+function reconcileNode(parent, current, candidate, reuse) {
+  const source = candidate._chatSource;
+  if (current?._chatSource === source && !reuse.kept.has(current)) {
+    keepMath(current, reuse);
+    return current;
+  }
+  const math = candidate.classList?.contains("reader-chat-math");
+  if (math) {
+    const match = matchingMath(candidate, current, reuse);
+    if (match) {
+      if (match !== current) {
+        moveMath(parent, match, current, reuse);
+        if (current) reuse.obsolete.add(current);
+      }
+      reuse.kept.add(match);
+      return match;
+    }
+  }
+  if (current && !reuse.kept.has(current) && current.nodeType === candidate.nodeType &&
+      current.nodeName === candidate.nodeName && !math &&
+      !current.classList?.contains("reader-chat-math") &&
+      (candidate.nodeType === 3 || current.cloneNode(false).outerHTML === candidate.cloneNode(false).outerHTML)) {
+    if (candidate.nodeType === 3) current.textContent = candidate.textContent;
+    else reconcile(current, candidate, reuse);
+    current._chatSource = source;
+    reuse.kept.add(current);
+    return current;
+  }
+  parent.insertBefore(candidate, current || null);
+  if (current) reuse.obsolete.add(current);
+  reuse.kept.add(candidate);
+  // Insert the new wrapper first, so its existing math targets stay connected
+  // until they can be adopted into another connected parent.
+  for (const placeholder of candidate.querySelectorAll?.(".reader-chat-math") || []) {
+    const match = matchingMath(placeholder, null, reuse);
+    if (!match) continue;
+    moveMath(placeholder.parentNode, match, placeholder, reuse);
+    placeholder.remove();
+  }
+  return candidate;
+}
+
+function reconcile(parent, fresh, blockReuse) {
   const next = [...fresh.childNodes];
   for (let index = 0; index < next.length; index++) {
-    const candidate = next[index];
-    let current = parent.childNodes[index];
-    const math = candidate.classList?.contains("reader-chat-math");
-    if (math) {
-      const match = [...parent.childNodes].slice(index).find((node) =>
-        node.classList?.contains("reader-chat-math") && node._chatSource === candidate.outerHTML);
-      if (match) {
-        // Remove obsolete siblings before moving math: an insertion/deletion of
-        // surrounding prose should not detach an otherwise unchanged formula.
-        while (current && current !== match && !current.classList?.contains("reader-chat-math")) {
-          current.remove(); current = parent.childNodes[index];
-        }
-        if (match !== current) parent.insertBefore(match, current || null);
-        continue;
-      }
+    const candidate = next[index], current = parent.childNodes[index];
+    if (!blockReuse && current?._chatSource === candidate._chatSource) continue;
+    const reuse = blockReuse || blockMathReuse(current);
+    reconcileNode(parent, current, candidate, reuse);
+    if (!blockReuse) for (const old of reuse.obsolete) {
+      if (!reuse.kept.has(old)) old.remove();
     }
-    const source = candidate.outerHTML ?? candidate.textContent;
-    if (current?._chatSource === source) continue;
-    if (current && current.nodeType === candidate.nodeType && current.nodeName === candidate.nodeName && !math &&
-        !current.classList?.contains("reader-chat-math")) {
-      if (candidate.nodeType === 3) current.textContent = candidate.textContent;
-      else if (current.cloneNode(false).outerHTML === candidate.cloneNode(false).outerHTML) reconcile(current, candidate);
-      else current = null;
-    } else current = null;
-    if (!current) {
-      const old = parent.childNodes[index];
-      const retainMath = old?.classList?.contains("reader-chat-math") && next.slice(index + 1).some((node) => node.outerHTML === old._chatSource);
-      parent.insertBefore(candidate, old || null);
-      if (!retainMath) old?.remove();
-      current = candidate;
-    }
-    current._chatSource = source;
   }
-  while (parent.childNodes.length > next.length) parent.childNodes[parent.childNodes.length - 1].remove();
+  // Enumerate siblings once per parent, never once per formula.
+  for (const old of [...parent.childNodes].slice(next.length)) {
+    if (blockReuse) blockReuse.obsolete.add(old);
+    else old.remove();
+  }
 }
 
 export async function renderChatContent(container, text, {
   complete = true, streaming = false, coordinator, owner,
 } = {}) {
   const state = stateFor(container, coordinator, owner);
-  state.coordinator.cancel(state);
-  state.metric = metricKey(container);
+  const metric = metricKey(container);
+  state.coordinator.cancel(state, state.metric !== metric || (!complete && !streaming));
+  state.metric = metric;
   const fresh = container.ownerDocument.createElement("div");
   if (text.length > 120000) fresh.textContent = text;
   else appendTokens(fresh, chatTokens(text));
@@ -519,7 +589,7 @@ export class ChatTranscript {
           : "";
         const contentSignature = JSON.stringify([message.text, message.status, visible, visible ? metricKey(this.root) : null]);
         // Progress-only changes update the pill without replacing live content.
-        if (item.contentSignature !== contentSignature) {
+        if (visible && item.contentSignature !== contentSignature) {
           item.contentSignature = contentSignature;
           item.content.dataset.streaming = String(streaming && Boolean(message.text.trim()));
           // Questions remain literal; Markdown/math belong only to answers.
@@ -532,7 +602,7 @@ export class ChatTranscript {
             skeleton.append(document.createElement("span"), document.createElement("span"));
             item.content.replaceChildren(skeleton);
           } else void renderChatContent(item.content, message.text, {
-            complete: visible && message.status === "completed",
+            complete: visible && message.status !== "streaming",
             streaming: visible && message.status === "streaming",
             coordinator: this.coordinator, owner: this.owner,
           });

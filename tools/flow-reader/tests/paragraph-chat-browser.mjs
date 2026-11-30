@@ -236,6 +236,19 @@ try {
   await live.locator(".fixture-scroll-filler").evaluate((node) => node.remove());
   await stopButton.click();
   await page.waitForFunction(() => document.querySelector("#reader-chat-overlay-layer .reader-chat-status")?.dataset.state === "interrupted");
+  const desktopMetric = await live.locator(".reader-chat-math").first().getAttribute("data-metric-key");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction((metric) => {
+    const partial = document.querySelector('#reader-chat-overlay-layer .reader-chat-message[data-status="interrupted"]:last-child');
+    const maths = partial?.querySelectorAll(".reader-chat-math");
+    return maths?.length === 2 && [...maths].every((node) =>
+      node.dataset.metricKey !== metric && node.dataset.typeset === "true" && node.querySelector("mjx-container"));
+  }, desktopMetric);
+  check("Interrupted partial math re-typesets after mobile resize and keeps unfinished TeX literal",
+    await live.locator("mjx-container").count() === 2 &&
+    (await live.locator(".reader-chat-content").textContent()).includes("$\\sum_{k=1}^n"));
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await live.locator("mjx-container").nth(1).waitFor();
   await control({ mode: "stall" });
   await input.fill("Interrupt this response");
   await first.locator("button[type=submit]").click();
