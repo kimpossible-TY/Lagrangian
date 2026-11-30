@@ -3,7 +3,7 @@ import test from "node:test";
 import { panelPosition, clampPosition, sheetViewport } from "../web/features/paragraph-chat/geometry.js";
 import { chatIcon } from "../web/features/paragraph-chat/icons.js";
 import { ParagraphChatController } from "../web/features/paragraph-chat/controller.js";
-import { stripMathDelimiters } from "../web/features/paragraph-chat/content.js";
+import { stripMathDelimiters, renderChatContent } from "../web/features/paragraph-chat/content.js";
 import { conversationSummary } from "../../reader-common/paragraph-chat/state.js";
 
 test("document account entry uses configured Homepage and never includes host proof", (t) => {
@@ -574,6 +574,7 @@ test("controller summary UI renders plain-text title preserving currency ranges 
       renderModels() {},
       updateSend() {},
       renderAccount() {},
+      updateScroll() {},
       schedule() {},
       nodes: new Map([[convId, node]]),
       state: { records: new Map([[convId, record]]) },
@@ -632,7 +633,7 @@ test("study and control icons use static rounded monoline SVGs", (t) => {
   Object.defineProperty(globalThis, "document", { configurable: true, value: {
     createElementNS(_namespace, tag) { return { tag, attributes: {}, children: [], setAttribute(key, value) { this.attributes[key] = value; }, append(child) { this.children.push(child); } }; },
   } });
-  for (const name of ["explain", "omit", "source", "settings", "close", "send"]) {
+  for (const name of ["explain", "omit", "source", "settings", "close", "send", "scrollBottom", "stop"]) {
     const svg = chatIcon(name);
     assert.equal(svg.attributes.viewBox, "0 0 24 24");
     assert.equal(svg.attributes["stroke-width"], "1.6");
@@ -659,6 +660,7 @@ function mountedFixture(t) {
       super(); this.tagName = tag; this.children = []; this.dataset = {}; this.attributes = {};
       this.style = { setProperty(key, value) { this[key] = value; }, removeProperty(key) { delete this[key]; } };
       this.className = ""; this.value = ""; this.hidden = false; this.ownerDocument = doc;
+      this.scrollHeight = 0; this.clientHeight = 0; this.scrollTop = 0;
       this.classList = {
         add: (...names) => { this.className = [...new Set([...this.className.split(/\s+/u), ...names])].join(" "); },
         remove: (...names) => { this.className = this.className.split(/\s+/u).filter((name) => !names.includes(name)).join(" "); },
@@ -672,18 +674,35 @@ function mountedFixture(t) {
     append(...nodes) { for (const node of nodes) { node.remove(); node.parentNode = this; this.children.push(node); } }
     after(node) { const parent = this.parentNode; node.remove(); node.parentNode = parent; parent.children.splice(parent.children.indexOf(this) + 1, 0, node); }
     remove() { if (this.parentNode) { const children = this.parentNode.children; children.splice(children.indexOf(this), 1); this.parentNode = null; } }
-    replaceChildren(...nodes) { for (const node of this.children) node.parentNode = null; this.children = []; this.append(...nodes); }
+    replaceChildren(...nodes) { this._text = ""; for (const node of this.children) node.parentNode = null; this.children = []; this.append(...nodes); }
     contains(node) { return node === this || this.children.some((child) => child.contains(node)); }
     querySelector(selector) {
-      const match = (node) => selector.startsWith(".") ? node.classList.contains(selector.slice(1)) : selector.startsWith("[data-reader-key=") ? node.dataset.readerKey === selector.slice(18, -2) : node.tagName === selector;
+      const match = (node) => selector.split(",").some((part) => part.startsWith(".") ? node.classList.contains(part.slice(1)) : part.startsWith("[data-reader-key=") ? node.dataset.readerKey === part.slice(18, -2) : node.tagName === part);
       for (const child of this.children) { if (match(child)) return child; const found = child.querySelector(selector); if (found) return found; }
       return null;
+    }
+    get textContent() { return (this._text || "") + this.children.map((node) => node.textContent).join(""); }
+    set textContent(value) { this.replaceChildren(); this._text = String(value); }
+    get isConnected() { return this === doc.body || Boolean(this.parentNode?.isConnected); }
+    querySelectorAll(selector) {
+      const found = [];
+      const visit = (node) => { for (const child of node.children) {
+        if (selector.split(",").some((part) => part.startsWith(".") ? child.classList.contains(part.slice(1)) : child.tagName === part)) found.push(child);
+        visit(child);
+      } };
+      visit(this); return found;
+    }
+    cloneNode(deep) {
+      const clone = new Node(this.tagName);
+      clone.className = this.className; clone.dataset = { ...this.dataset }; clone._text = this._text;
+      if (deep) clone.append(...this.children.map((node) => node.cloneNode(true)));
+      return clone;
     }
     focus() { doc.activeElement = this; }
     scrollIntoView() { this.scrolled = true; }
     getBoundingClientRect() { return this.rect || { left: Number.parseFloat(this.style.left) || 0, top: Number.parseFloat(this.style.top) || 0, right: 200, bottom: 120, width: 400, height: 200 }; }
   }
-  doc = { createElement: (tag) => new Node(tag), createElementNS: (_ns, tag) => new Node(tag), activeElement: null };
+  doc = { createElement: (tag) => new Node(tag), createElementNS: (_ns, tag) => new Node(tag), createTextNode: (text) => { const node = new Node("#text"); node.textContent = text; return node; }, activeElement: null };
   doc.body = new Node("body");
   const win = new EventTarget(); Object.assign(win, { innerWidth: 1000, innerHeight: 800, visualViewport: Object.assign(new EventTarget(), { height: 500, offsetTop: 30 }) });
   install("document", doc); install("window", win); install("CSS", { escape: (s) => s });
@@ -751,4 +770,123 @@ test("mounted quick study actions dispatch prompts and enforce guards", (t) => {
     n.input.value = ""; a.status = "idle"; a.attachment.state = "attached"; a.context.revision = "r"; n.model.value = "model";
     change(); fire(n.quick[0], "click"); assert.equal(sent.length, 2); assert.ok(n.quick[0].disabled);
   }
+});
+
+
+test("opening and quick study focus the panel, preserve intentional typing and return to the orb on Escape", (t) => {
+  const { controller: c, doc } = mountedFixture(t), n = c.nodes.get("a");
+  c.open("a");
+  assert.equal(n.panel.tabIndex, -1);
+  assert.equal(doc.activeElement, n.panel);
+  n.input.focus(); c.render(); assert.equal(doc.activeElement, n.input);
+  fire(n.root, "keydown", { key: "Escape" });
+  assert.equal(n.panel.hidden, true); assert.equal(doc.activeElement, n.marker);
+  fire(n.marker, "click"); assert.equal(doc.activeElement, n.panel);
+  c.setChosenModel("a", "model"); c.render();
+  c.send = () => { n.quick[0].disabled = true; };
+  fire(n.quick[0], "click"); assert.equal(doc.activeElement, n.panel);
+  fire(n.root, "keydown", { key: "Escape" }); assert.equal(doc.activeElement, n.marker);
+  const icon = n.marker.querySelector(".reader-chat-marker-orb").querySelector(".reader-chat-marker-icon");
+  assert.match(icon.src, /chatgpt\.ico$/u); assert.equal(icon.alt, "");
+  assert.equal(icon.getAttribute("aria-hidden"), "true");
+});
+
+test("bottom navigation uses the 24px threshold, tracks only unseen streaming growth, and respects motion", (t) => {
+  const { controller: c, a, doc, win } = mountedFixture(t), n = c.nodes.get("a");
+  a.thread.push({ id: "u", role: "user", text: "question", status: "completed" });
+  c.render(); c.open("a");
+  Object.assign(n.messages, { scrollHeight: 500, clientHeight: 100, scrollTop: 376 });
+  fire(n.messages, "scroll"); assert.equal(n.scrollBottom.hidden, true);
+  n.messages.scrollTop = 375; fire(n.messages, "scroll"); assert.equal(n.scrollBottom.hidden, false);
+  assert.equal(n.scrollBottom.dataset.unread, "false");
+  a.status = "streaming"; n.messages.scrollHeight += 10; c.updateScroll(n, true);
+  assert.equal(n.messages.scrollTop, 375); assert.equal(n.scrollBottom.dataset.unread, "true");
+  let request;
+  n.messages.scrollTo = (options) => { request = options; n.messages.scrollTop = options.top - n.messages.clientHeight; };
+  n.scrollBottom.focus(); fire(n.scrollBottom, "click");
+  assert.equal(request.behavior, "smooth"); assert.equal(n.scrollBottom.hidden, true);
+  assert.equal(n.scrollBottom.dataset.unread, "false"); assert.equal(doc.activeElement, n.panel);
+  win.matchMedia = () => ({ matches: true }); fire(n.scrollBottom, "click"); assert.equal(request.behavior, "auto");
+  delete n.messages.scrollTo; n.messages.scrollTop = 0; fire(n.messages, "scroll"); fire(n.scrollBottom, "click");
+  assert.equal(n.messages.scrollTop, n.messages.scrollHeight);
+  n.messages.scrollTop = 400; c.updateScroll(n); n.messages.scrollHeight += 20;
+  c.updateScroll(n, true); assert.equal(n.messages.scrollTop, n.messages.scrollHeight, "pinned transcripts follow content");
+});
+
+test("streaming progress pills, skeletons and the composer Stop follow response state", (t) => {
+  const { controller: c, a } = mountedFixture(t), n = c.nodes.get("a");
+  a.status = "streaming"; a.thread.push({ id: "answer", role: "assistant", text: "", status: "streaming" });
+  c.open("a");
+  for (const [progress, label] of [["Connecting…", "연결 중"], ["Thinking…", "생각 중"], ["Reading current document…", "문서를 살펴보는 중"], ["Other phase", "생성 중"]]) {
+    a.progress = progress; c.render();
+    assert.equal(n.messages.querySelector(".reader-chat-message-state").textContent, label);
+    assert.equal(n.messages.querySelector(".reader-chat-skeleton").children.length, 2);
+    assert.equal(n.send.hidden, true); assert.equal(n.cancel.hidden, false);
+    assert.equal(n.status.dataset.state, "streaming"); assert.equal(n.status.getAttribute("aria-live"), "polite");
+  }
+  assert.equal(n.cancel.getAttribute("aria-label"), "생성 중단");
+  assert.ok(n.cancel.querySelector(".reader-chat-interrupt-orb"));
+  let action; c.action = (...args) => { action = args; }; fire(n.cancel, "click"); assert.deepEqual(action, ["a", "cancel"]);
+  a.thread[0].text = "Partial answer"; c.render();
+  assert.equal(n.messages.querySelector(".reader-chat-skeleton"), null);
+  assert.equal(n.messages.querySelector(".reader-chat-content").dataset.streaming, "true");
+  for (const state of ["failed", "interrupted", "completed"]) {
+    a.status = state; a.thread[0].status = state; c.render();
+    assert.equal(n.status.dataset.state, state); assert.equal(n.send.hidden, false); assert.equal(n.cancel.hidden, true);
+    assert.equal(n.messages.querySelector(".reader-chat-content").dataset.streaming, "false");
+  }
+});
+
+test("live math hydrates closed expressions, caches safe output, flushes completion and discards obsolete work", async (t) => {
+  const { doc } = mountedFixture(t);
+  let calls = 0, delayed;
+  const mathjax = {
+    getMetricsFor: () => ({}),
+    tex2chtmlPromise: async (tex) => {
+      calls++;
+      if (tex === "late" && !delayed) await new Promise((resolve) => { delayed = resolve; });
+      const result = doc.createElement("mjx-container"); result.textContent = tex;
+      if (tex === "bad") result.append(doc.createElement("mjx-merror"));
+      if (tex === "unsafe") result.append(doc.createElement("script"));
+      return result;
+    },
+    startup: { promise: Promise.resolve(), document: { reset() {}, updateDocument() {} } },
+  };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "MathJax");
+  t.after(() => { if (previous) Object.defineProperty(globalThis, "MathJax", previous); else delete globalThis.MathJax; });
+  doc.head = { append(script) { globalThis.MathJax = mathjax; script.onload(); } };
+  const container = doc.createElement("div"); doc.body.append(container);
+  const text = "Closed $E = mc^2$\n\n$$\\int_0^1 x^2\\,dx = \\frac{1}{3}$$\n\n and then $\\sum_{k=1}^n";
+  await renderChatContent(container, text, { complete: false, streaming: true });
+  assert.equal(container.querySelectorAll("mjx-container").length, 2);
+  assert.ok(container.textContent.includes("$\\sum_{k=1}^n")); assert.equal(calls, 2);
+  const subsequent = renderChatContent(container, text + " extra", { complete: false, streaming: true });
+  assert.equal(container.querySelectorAll("mjx-container").length, 2, "cache is synchronous before throttle");
+  await subsequent; assert.equal(calls, 2);
+  await renderChatContent(container, "$\\href{https://bad}{bad}$ $bad$ $unsafe$", { complete: false, streaming: true });
+  assert.equal(container.querySelectorAll("mjx-container").length, 0);
+  assert.ok(container.textContent.includes("\\href")); assert.equal(calls, 4);
+  const throttled = renderChatContent(container, "$pending$", { complete: false, streaming: true });
+  await renderChatContent(container, "$final$", { complete: true }); await throttled;
+  assert.equal(container.textContent, "final");
+  const obsolete = renderChatContent(container, "$late$", { complete: true });
+  await new Promise((resolve) => setImmediate(resolve)); assert.ok(delayed);
+  await renderChatContent(container, "new content", { complete: false }); delayed(); await obsolete;
+  assert.equal(container.textContent, "new content");
+  const beforeStaleRetry = calls;
+  await renderChatContent(container, "$late$");
+  assert.equal(calls, beforeStaleRetry + 1, "obsolete results are not cached");
+  const beforeLiteral = calls;
+  await renderChatContent(container, "x".repeat(120001));
+  assert.equal(container.textContent.length, 120001); assert.equal(calls, beforeLiteral);
+  await renderChatContent(container, "$hidden$", { complete: false, streaming: false });
+  assert.equal(container.querySelectorAll("mjx-container").length, 0);
+  const beforeBurst = calls;
+  await Promise.all(Array.from({ length: 20 }, (_, index) => renderChatContent(container, `$burst_${index}$`, { complete: false, streaming: true })));
+  assert.equal(calls - beforeBurst, 1, "rapid deltas coalesce into the latest conversion");
+  await renderChatContent(container, "$cache_oldest$");
+  await renderChatContent(container, Array.from({ length: 200 }, (_, index) => `$cache_${index}$`).join(" "));
+  const beforeEvicted = calls;
+  await renderChatContent(container, "$cache_oldest$");
+  assert.equal(calls, beforeEvicted + 1, "the 201st safe template evicts the oldest entry");
 });

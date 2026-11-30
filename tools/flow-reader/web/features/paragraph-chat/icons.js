@@ -4,6 +4,8 @@ const drawings = {
   source: [["path", { d: "M13 5h6v6M19 5l-9 9M17 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h4" }]],
   settings: [["path", { d: "M5 12h.01M12 12h.01M19 12h.01", "stroke-width": "2.5" }]],
   close: [["path", { d: "M6 6l12 12M18 6L6 18" }]],
+  scrollBottom: [["path", { d: "M12 4v16M6 14l6 6 6-6" }]],
+  stop: [["rect", { x: "7.5", y: "7.5", width: "9", height: "9", rx: "2", fill: "currentColor", stroke: "none" }]],
   send: [["path", { d: "M12 20V4M6 10l6-6 6 6" }]],
 };
 

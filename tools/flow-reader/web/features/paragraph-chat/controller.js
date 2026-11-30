@@ -9,6 +9,8 @@ import { chatIcon } from "./icons.js";
 import { readerLink } from "../../ui/reader-links.js";
 import { DraftRecovery } from "./draft-recovery.js";
 
+const chatIconURL = new URL("./chatgpt.ico", import.meta.url).href;
+
 const element = (tag, text, className) => {
   const node = document.createElement(tag);
   if (text) node.textContent = text;
@@ -222,7 +224,7 @@ export class ParagraphChatController {
       this.render();
       // Release only the selection that initiated this composer.
       this.view.collapse();
-      this.open(id, true);
+      this.open(id);
       this.loadAccount();
     } catch {
       if (this.ticket === ticket) this.view.retain(selected);
@@ -254,10 +256,15 @@ export class ParagraphChatController {
     marker.dataset.flowSelectionIgnore = "paragraph-chat";
     const orb = element("span", "", "reader-chat-marker-orb");
     orb.setAttribute("aria-hidden", "true");
+    const icon = element("img", "", "reader-chat-marker-icon");
+    Object.assign(icon, { src: chatIconURL, alt: "", width: 16, height: 16, decoding: "async" });
+    icon.setAttribute("aria-hidden", "true");
+    orb.append(icon);
     marker.append(orb);
     anchor.append(marker);
     const panel = element("div", "", "reader-chat-panel");
     panel.id = `reader-chat-${id}`;
+    panel.tabIndex = -1;
     panel.hidden = true;
     summary.setAttribute("aria-controls", panel.id);
     marker.setAttribute("aria-controls", panel.id);
@@ -288,10 +295,37 @@ export class ParagraphChatController {
     messages.setAttribute("role", "log");
     messages.setAttribute("aria-live", "off");
     messages.setAttribute("aria-label", "Paragraph questions and answers");
+    const body = element("div", "", "reader-chat-body");
+    const scrollBottom = element("button", "", "reader-chat-scroll-bottom");
+    scrollBottom.type = "button";
+    scrollBottom.setAttribute("aria-label", "맨 아래로 이동");
+    scrollBottom.hidden = true;
+    scrollBottom.dataset.unread = "false";
+    const scrollOrb = element("span", "", "reader-chat-scroll-bottom-orb");
+    const dot = element("span", "", "reader-chat-scroll-bottom-dot");
+    dot.setAttribute("aria-hidden", "true");
+    scrollOrb.append(chatIcon("scrollBottom"), dot);
+    scrollBottom.append(scrollOrb);
+    body.append(messages, scrollBottom);
+    scrollBottom.addEventListener("click", () => {
+      node.pinned = true;
+      node.following = true;
+      this.scrollToBottom(node);
+      this.hideScrollBottom(node);
+    });
+    messages.addEventListener("scroll", () => {
+      this.updateScroll(node);
+    }, { passive: true });
+    for (const type of ["wheel", "touchstart", "pointerdown"]) messages.addEventListener(type, () => {
+      messages.scrollTo?.({ top: messages.scrollTop, behavior: "instant" });
+      node.following = false;
+      node.pinned = messages.scrollHeight - messages.scrollTop - messages.clientHeight <= 24;
+    }, { passive: true });
     const transcript = new ChatTranscript(messages);
     const status = element("p", "", "reader-chat-status");
     status.id = `reader-chat-status-${id}`;
     status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
     const account = element("button", "", "reader-chat-settings-open");
     account.append(chatIcon("settings"));
     account.type = "button";
@@ -340,8 +374,12 @@ export class ParagraphChatController {
     send.setAttribute("aria-label", "보내기");
     send.append(chatIcon("send"));
     send.type = "submit";
-    const cancel = element("button", "생성 중단", "reader-chat-interrupt");
-    cancel.setAttribute("aria-label", "Interrupt");
+    const cancel = element("button", "", "reader-chat-interrupt");
+    cancel.setAttribute("aria-label", "생성 중단");
+    cancel.dataset.tooltip = "생성 중단";
+    const cancelOrb = element("span", "", "reader-chat-interrupt-orb");
+    cancelOrb.append(chatIcon("stop"));
+    cancel.append(cancelOrb);
     cancel.hidden = true;
     cancel.type = "button";
     cancel.addEventListener("click", () => this.action(id, "cancel"));
@@ -369,20 +407,20 @@ export class ParagraphChatController {
         this.updateSend(node);
         if (button.disabled) return;
         input.value = prompt;
-        input.focus({ preventScroll: true });
+        panel.focus({ preventScroll: true });
         this.send(id);
       });
       return button;
     });
     const divider = element("span", "", "reader-chat-actions-divider");
-    actions.append(model, ...quick, divider, send);
+    actions.append(model, ...quick, divider, send, cancel);
     form.append(inputLabel, recovery, storageNotice, input, actions);
     const headingActions = element("div", "", "reader-chat-heading-actions");
     headingActions.append(source, account, close);
     heading.append(quote, headingActions);
     const responseStatus = element("div", "", "reader-chat-response-status");
-    responseStatus.append(status, cancel);
-    panel.append(handle, heading, contextLabel, messages, responseStatus, form);
+    responseStatus.append(status);
+    panel.append(handle, heading, contextLabel, body, responseStatus, form);
     root.append(summary, panel);
     summary.addEventListener("click", () => (panel.hidden ? this.open(id) : this.close(id)));
     marker.addEventListener("click", () => (panel.hidden ? this.open(id) : this.close(id)));
@@ -424,6 +462,9 @@ export class ParagraphChatController {
       quote,
       messages,
       transcript,
+      scrollBottom,
+      pinned: true,
+      lastHeight: 0,
       inputLabel,
       status,
       account,
@@ -460,6 +501,8 @@ export class ParagraphChatController {
       handle.addEventListener("pointercancel", end);
     });
     handle.addEventListener("dblclick", () => { node.dragged = null; this.schedule(); });
+    node.contentResize = new ResizeObserver(() => this.updateScroll(node, true));
+    node.contentResize.observe(messages);
     this.resize.observe(panel);
     this.nodes.set(id, node);
     return node;
@@ -478,8 +521,10 @@ export class ParagraphChatController {
     node.marker.setAttribute("aria-expanded", "true");
     node.root.classList.remove("reader-chat-folded");
     if (focus) node.input.focus({ preventScroll: true });
-    else node.panel.querySelector("textarea")?.focus({ preventScroll: true });
-    node.transcript.update(this.state.records.get(id).thread, { visible: true });
+    else node.panel.focus({ preventScroll: true });
+    const record = this.state.records.get(id);
+    node.transcript.update(record.thread, { visible: true, progress: record.progress });
+    this.updateScroll(node, true);
     this.loadAccount();
     this.reload();
     this.schedule();
@@ -489,6 +534,8 @@ export class ParagraphChatController {
     const node = this.nodes.get(id);
     if (!node) return;
     node.panel.hidden = true;
+    node.transcript.hide();
+    this.hideScrollBottom(node);
     node.summary.setAttribute("aria-expanded", "false");
     node.marker.setAttribute("aria-expanded", "false");
     node.root.classList.remove("reader-chat-side");
@@ -546,7 +593,14 @@ export class ParagraphChatController {
         node.marker.dataset.state = record.status;
         node.marker.setAttribute("aria-busy", String(record.status === "streaming"));
       }
-      node.transcript.update(record.thread, { visible: !node.panel.hidden });
+      const streamText = record.thread.findLast((message) => message.role === "assistant")?.text || "";
+      const contentChanged = node.streamText !== undefined && node.streamText !== streamText;
+      node.streamText = streamText;
+      node.transcript.update(record.thread, { visible: !node.panel.hidden, progress: record.progress });
+      node.contentResize?.disconnect();
+      node.contentResize?.observe(node.messages);
+      for (const item of node.transcript.nodes?.values() || []) node.contentResize?.observe(item.root);
+      this.updateScroll(node, true, contentChanged);
       const reselect =
         attachment.state === "attached" && needsReselection(record, this.state.snapshot);
       const status = reselect
@@ -584,7 +638,12 @@ export class ParagraphChatController {
         node.input.value = record.draft;
         resizeComposer(node.input);
       }
-      node.cancel.hidden = record.status !== "streaming";
+      const streaming = record.status === "streaming";
+      const previousControl = streaming ? node.send : node.cancel;
+      const transferFocus = document.activeElement === previousControl;
+      node.cancel.hidden = !streaming;
+      node.send.hidden = streaming;
+      if (transferFocus) node.panel.focus({ preventScroll: true });
       this.renderModels(node);
       this.updateSend(node);
     }
@@ -592,6 +651,47 @@ export class ParagraphChatController {
     this.updateExitGuard?.();
     this.unresolved.hidden = !unresolved;
     this.schedule();
+  }
+
+  hideScrollBottom(node) {
+    if (document.activeElement === node.scrollBottom && !node.panel.hidden)
+      node.panel.focus({ preventScroll: true });
+    node.scrollBottom.hidden = true;
+    node.scrollBottom.dataset.unread = "false";
+  }
+
+  scrollToBottom(node) {
+    const behavior = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "auto" : "smooth";
+    if (node.messages.scrollTo) node.messages.scrollTo({ top: node.messages.scrollHeight, behavior });
+    else node.messages.scrollTop = node.messages.scrollHeight;
+  }
+
+  updateScroll(node, layoutChanged = false, contentChanged = false) {
+    const messages = node.messages;
+    const height = messages.scrollHeight;
+    const grew = height > node.lastHeight;
+    if (layoutChanged) node.lastHeight = height;
+    if (node.panel.hidden || node.panel.dataset.stage !== "expanded") {
+      this.hideScrollBottom(node);
+      return;
+    }
+    let gap = height - messages.scrollTop - messages.clientHeight;
+    if (layoutChanged && (grew || contentChanged) && node.pinned) {
+      node.following = true;
+      this.scrollToBottom(node);
+      gap = height - messages.scrollTop - messages.clientHeight;
+    }
+    if (gap <= 24) {
+      node.pinned = true;
+      node.following = false;
+      this.hideScrollBottom(node);
+    } else {
+      if (!node.following) node.pinned = false;
+      node.scrollBottom.hidden = false;
+      if (layoutChanged && (grew || contentChanged) && !node.pinned &&
+          this.state.records.get(node.root.dataset.conversationId)?.status === "streaming")
+        node.scrollBottom.dataset.unread = "true";
+    }
   }
 
   renderAccount(node) {
@@ -957,6 +1057,8 @@ export class ParagraphChatController {
   clearNodes() {
     for (const node of this.nodes.values()) {
       clearTimeout(node.draftTimer);
+      node.contentResize?.disconnect();
+      node.transcript.dispose();
       this.resize.unobserve(node.panel);
       node.anchor.remove();
       node.root.remove();

@@ -157,11 +157,26 @@ function appendTokens(parent, tokens) {
 }
 
 const generations = new WeakMap();
+const mathCache = new Map();
+const mathTimers = new WeakMap();
+const mathBatches = new WeakMap();
+const mathKey = (node) => `${node.dataset.display === "true" ? "1" : "0"}:${node.dataset.tex}`;
+
+function cancelMath(container) {
+  generations.set(container, {});
+  const pending = mathTimers.get(container);
+  if (pending) {
+    clearTimeout(pending.timer);
+    pending.resolve();
+    mathTimers.delete(container);
+  }
+}
 // Only base + AMS TeX are loaded. No autoload, require, HTML, URL, image or
 // user-defined extension packages can run from model-provided mathematics.
 const forbiddenTex =
   /\\(?:href|url|style|class|cssId|html\w*|includegraphics|require|def|gdef|newcommand|renewcommand|label|tag)\b/u;
-export async function renderChatContent(container, text, { complete = true } = {}) {
+export async function renderChatContent(container, text, { complete = true, streaming = false } = {}) {
+  cancelMath(container);
   const ticket = {};
   generations.set(container, ticket);
   container.replaceChildren();
@@ -170,15 +185,41 @@ export async function renderChatContent(container, text, { complete = true } = {
     return;
   }
   appendTokens(container, chatTokens(text));
-  if (!complete) return;
   const maths = [...container.querySelectorAll(".reader-chat-math")];
-  if (!maths.length) return;
+  for (const node of maths) {
+    const cached = mathCache.get(mathKey(node));
+    if (cached && generations.get(container) === ticket && container.isConnected) {
+      node.replaceChildren(cached.cloneNode(true));
+      node.dataset.typeset = "true";
+    }
+  }
+  if (!complete && !streaming) return;
+  if (!maths.some((node) => node.dataset.typeset !== "true")) return;
+  if (streaming && !complete) {
+    const delay = Math.max(0, 100 - (Date.now() - (mathBatches.get(container) || 0)));
+    await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        mathTimers.delete(container);
+        resolve();
+      }, delay);
+      mathTimers.set(container, { timer, resolve });
+    });
+  }
+  if (generations.get(container) !== ticket || !container.isConnected) return;
+  mathBatches.set(container, Date.now());
   try {
     const mathjax = await loadMathJax();
     for (const node of maths) {
       if (generations.get(container) !== ticket || !container.isConnected) return;
+      if (node.dataset.typeset === "true") continue;
       const tex = node.dataset.tex;
       if (tex.length > mathLimit || forbiddenTex.test(tex)) continue;
+      const cached = mathCache.get(mathKey(node));
+      if (cached) {
+        node.replaceChildren(cached.cloneNode(true));
+        node.dataset.typeset = "true";
+        continue;
+      }
       try {
         const result = await mathjax.tex2chtmlPromise(tex, {
           ...mathjax.getMetricsFor(node, node.dataset.display === "true"),
@@ -189,6 +230,8 @@ export async function renderChatContent(container, text, { complete = true } = {
         // Defense in depth: the supported mathematical vocabulary has no links
         // or embedded content. Preserve the source when conversion fails.
         if (result.querySelector("a[href],img,image,foreignObject,script,iframe")) continue;
+        mathCache.set(mathKey(node), result.cloneNode(true));
+        if (mathCache.size > 200) mathCache.delete(mathCache.keys().next().value);
         node.replaceChildren(result);
         node.dataset.typeset = "true";
         mathjax.startup.document.reset();
@@ -236,7 +279,18 @@ export class ChatTranscript {
     this.root = root;
     this.nodes = new Map();
   }
-  update(thread, { visible = true } = {}) {
+  hide() {
+    for (const item of this.nodes.values()) {
+      cancelMath(item.content);
+      item.contentSignature = null;
+      item.signature = null;
+    }
+  }
+  dispose() {
+    this.hide();
+    this.nodes.clear();
+  }
+  update(thread, { visible = true, progress = "" } = {}) {
     const document = this.root.ownerDocument;
     const alive = new Set();
     for (const [index, message] of thread.entries()) {
@@ -275,29 +329,51 @@ export class ChatTranscript {
       const signature = JSON.stringify([
         message.text,
         message.status,
+        message.status === "streaming" ? progress : "",
         visible ? this.root.clientWidth : 0,
       ]);
       if (item.signature !== signature) {
         item.signature = signature;
         item.root.dataset.status = message.status;
-        item.state.textContent =
-          message.role === "assistant" && message.status !== "completed"
-            ? {
-                streaming: " · 생성 중",
-                failed: " · 부분 답변 · 오류",
-                interrupted: " · 부분 답변 · 중단됨",
-              }[message.status] || " · 상태 미확인"
-            : "";
-        // Questions remain literal; Markdown/math belong only to answers.
-        if (message.role === "user") item.content.textContent = message.text;
-        else
-          void renderChatContent(item.content, message.text, {
+        const streaming = message.role === "assistant" && message.status === "streaming";
+        item.state.dataset.streaming = String(streaming);
+        item.state.replaceChildren();
+        if (streaming) {
+          const dot = document.createElement("span");
+          dot.className = "reader-chat-state-dot";
+          dot.setAttribute("aria-hidden", "true");
+          item.state.append(dot, document.createTextNode({
+            "Connecting…": "연결 중",
+            "Thinking…": "생각 중",
+            "Reading current document…": "문서를 살펴보는 중",
+          }[progress] || "생성 중"));
+        } else item.state.textContent = message.role === "assistant" && message.status !== "completed"
+          ? { failed: " · 부분 답변 · 오류", interrupted: " · 부분 답변 · 중단됨" }[message.status] || " · 상태 미확인"
+          : "";
+        const contentSignature = JSON.stringify([message.text, message.status, visible, visible ? this.root.clientWidth : 0]);
+        // Progress-only changes update the pill without replacing live content.
+        if (item.contentSignature !== contentSignature) {
+          item.contentSignature = contentSignature;
+          item.content.dataset.streaming = String(streaming && Boolean(message.text.trim()));
+          // Questions remain literal; Markdown/math belong only to answers.
+          if (message.role === "user") item.content.textContent = message.text;
+          else if (streaming && !message.text.trim()) {
+            cancelMath(item.content);
+            const skeleton = document.createElement("div");
+            skeleton.className = "reader-chat-skeleton";
+            skeleton.setAttribute("aria-hidden", "true");
+            skeleton.append(document.createElement("span"), document.createElement("span"));
+            item.content.replaceChildren(skeleton);
+          } else void renderChatContent(item.content, message.text, {
             complete: visible && message.status === "completed",
+            streaming: visible && message.status === "streaming",
           });
+        }
       }
     }
     for (const [key, item] of this.nodes) {
       if (!alive.has(key)) {
+        cancelMath(item.content);
         item.root.remove();
         this.nodes.delete(key);
       }
