@@ -957,3 +957,21 @@ The footnote margin-only layout owner correction registers the following 9 paths
 `tools/flow-reader/web/reader.css`,
 `tools/flow-reader/web/rendering/annotations.js`.
 Hashes are Git-derived.
+
+The inline Ask streaming UX polish owner correction registers the following 13 paths from
+`5b00400080bfccb5edbc12d9ed45426f2bb89484` →
+`ff5719c4d6571aeb1fdba0f6ca0d7cbbfb6457eb`:
+`openspec/changes/polish-inline-ask-streaming-ux/.openspec.yaml`,
+`openspec/changes/polish-inline-ask-streaming-ux/design.md`,
+`openspec/changes/polish-inline-ask-streaming-ux/proposal.md`,
+`openspec/changes/polish-inline-ask-streaming-ux/specs/reader-paragraph-chat/spec.md`,
+`openspec/changes/polish-inline-ask-streaming-ux/tasks.md`,
+`tools/flow-reader/tests/chat_fixture.py`,
+`tools/flow-reader/tests/paragraph-chat-browser.mjs`,
+`tools/flow-reader/tests/test_chat_panel_contrast.mjs`,
+`tools/flow-reader/tests/test_paragraph_chat.mjs`,
+`tools/flow-reader/web/features/paragraph-chat/content.js`,
+`tools/flow-reader/web/features/paragraph-chat/controller.js`,
+`tools/flow-reader/web/features/paragraph-chat/icons.js`,
+`tools/flow-reader/web/reader.css`.
+Hashes are Git-derived. The 5 new OpenSpec files have null base digests.
