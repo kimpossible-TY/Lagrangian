@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { ResponsiveMath } from "../web/rendering/math/renderer.js";
 import {
   shortAnnotation,
   sideAnnotations,
@@ -8,6 +10,86 @@ import {
   TextAnnotations,
 } from "../web/rendering/annotations.js";
 import { pathHits, routeConnection } from "../web/rendering/graphics/connector-routing.js";
+
+test("adaptive layouts hide transported endnotes without removing the no-JS fallback", () => {
+  const css = readFileSync(new URL("../web/reader.css", import.meta.url), "utf8");
+  const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+  const hidden = rules.filter(([, , body]) => /display:\s*none\s*;/.test(body));
+  const endnotes = hidden.filter(([, selector]) => selector.includes('[role="doc-endnotes"]'));
+  assert.equal(endnotes.length, 1);
+  assert.equal(
+    endnotes[0][1].trim(),
+    '#reader-document[data-annotation-layout] [role="doc-endnotes"]',
+  );
+});
+
+test("math preparation retains transported endnotes and prepares projected footnote math", (t) => {
+  const previous = { document: globalThis.document, NodeFilter: globalThis.NodeFilter };
+  t.after(() => Object.assign(globalThis, previous));
+  const element = (parentElement = null) => ({
+    parentElement,
+    dataset: {},
+    className: "",
+    closest(selector) {
+      for (let node = this; node; node = node.parentElement) {
+        if (
+          selector
+            .split(",")
+            .some(
+              (part) =>
+                (part === '[role="doc-endnotes"]' && node.role === "doc-endnotes") ||
+                (part.startsWith(".") && node.className.split(" ").includes(part.slice(1))),
+            )
+        )
+          return node;
+      }
+      return null;
+    },
+    getAttribute: () => null,
+    getAttributeNS: () => null,
+    hasAttribute: () => false,
+    removeAttribute() {},
+    removeAttributeNS() {},
+    setAttributeNS() {},
+    querySelectorAll: () => [],
+    cloneNode: () => ({}),
+    replaceWith(view) {
+      this.replacement = view;
+    },
+    append(node) {
+      node.parentElement = this;
+    },
+  });
+  globalThis.NodeFilter = { SHOW_TEXT: 4 };
+  globalThis.document = {
+    createElement: () => element(),
+    createTreeWalker: () => ({ nextNode: () => null }),
+  };
+  const endnotes = element();
+  endnotes.role = "doc-endnotes";
+  const transported = element(endnotes);
+  const projection = element();
+  projection.className = "flow-note";
+  const projected = element(projection);
+  const renderer = Object.assign(Object.create(ResponsiveMath.prototype), { records: new Set() });
+  renderer.prepare({ querySelectorAll: () => [transported, projected] });
+  assert.equal(
+    transported.replacement,
+    undefined,
+    "endnote math stays untouched in the transport DOM",
+  );
+  assert.equal(renderer.records.size, 1);
+  const [record] = renderer.records;
+  assert.equal(record.model.source, projected);
+  assert.equal(projected.replacement.className, "flow-math-view");
+  assert.equal(
+    record.view.dataset.mathState,
+    "native",
+    "projected math enters the normal composition pipeline",
+  );
+  renderer.prepare({ querySelectorAll: () => [transported, projected] });
+  assert.equal(renderer.records.size, 1, "repeat preparation leaves both note bodies intact");
+});
 
 test("footnote registration groups direct callout references and preserves nested hosts", () => {
   const previousDocument = globalThis.document;
@@ -447,5 +529,96 @@ test("side connector omits colliding path when no obstacle-free route exists", (
     assert.match(lines.innerHTML, /class="flow-side-dot"/);
   } finally {
     globalThis.getComputedStyle = previous;
+  }
+});
+
+test("table-cell and unclassed-container footnotes project onto valid hosts", () => {
+  const previousDocument = globalThis.document;
+  const makeNode = (tag, classes = []) => ({
+    tag,
+    classes,
+    dataset: {},
+    children: [],
+    parentElement: null,
+    append(node) {
+      node.parentElement = this;
+      this.children.push(node);
+    },
+    after(node) {
+      this.inserted = node;
+    },
+    closest(selector) {
+      for (let node = this; node; node = node.parentElement) {
+        if (
+          selector
+            .split(",")
+            .some((part) =>
+              part.startsWith(".") ? node.classes.includes(part.slice(1)) : node.tag === part,
+            )
+        )
+          return node;
+      }
+      return null;
+    },
+  });
+  try {
+    globalThis.document = { createElement: (tag) => makeNode(tag) };
+    const body = makeNode("body");
+    const table = makeNode("table");
+    const tbody = makeNode("tbody");
+    const tr = makeNode("tr");
+    const td = makeNode("td");
+    const custom = makeNode("div", ["custom-wrapper"]);
+    body.append(table);
+    table.append(tbody);
+    tbody.append(tr);
+    tr.append(td);
+    body.append(custom);
+
+    const tableRef = makeNode("sup");
+    tableRef.querySelector = () => ({ hash: "#loc-table", textContent: "1" });
+    td.append(tableRef);
+
+    const customRef = makeNode("sup");
+    customRef.querySelector = () => ({ hash: "#loc-custom", textContent: "2" });
+    custom.append(customRef);
+
+    const directRef = makeNode("sup");
+    directRef.querySelector = () => ({ hash: "#loc-direct", textContent: "3" });
+    body.append(directRef);
+
+    const records = [];
+    const adapter = {
+      register(nodes, note, options) {
+        const record = { nodes, note, ...options };
+        records.push(record);
+        return record;
+      },
+      loadFootnote() {},
+    };
+    TextAnnotations.prototype.prepareFootnotes.call(
+      adapter,
+      Object.assign(body, { querySelectorAll: () => [tableRef, customRef, directRef] }),
+      "table-test",
+    );
+    assert.equal(records.length, 3);
+    assert.equal(td.inserted, undefined, "Notes must not be inserted as siblings inside <tr>");
+    assert.deepEqual(
+      table.inserted?.children.map((node) => node.dataset.footnoteTarget),
+      ["loc-table"],
+    );
+    assert.deepEqual(
+      custom.inserted?.children.map((node) => node.dataset.footnoteTarget),
+      ["loc-custom"],
+    );
+    assert.ok(
+      body.children.some(
+        (child) =>
+          child.className === "flow-notes" &&
+          child.children.some((node) => node.dataset.footnoteTarget === "loc-direct"),
+      ),
+    );
+  } finally {
+    globalThis.document = previousDocument;
   }
 });

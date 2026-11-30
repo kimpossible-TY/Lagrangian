@@ -37,7 +37,10 @@ export function popoverPosition(target, size, viewport) {
 }
 
 const painted = (node) => !node.closest("mjx-assistive-mml,.flow-math-stage");
-const noteHost = (node) => node?.closest(".flow-equation,p,h1,h2,h3,h4,h5,h6,li,.flow-callout");
+const noteHost = (node) =>
+  node?.closest(
+    ".flow-equation,p,h1,h2,h3,h4,h5,h6,li,.flow-callout,.flow-table,table,figcaption,blockquote",
+  );
 
 function inkRectangles(host) {
   const ink = [
@@ -236,7 +239,7 @@ export class TextAnnotations {
     for (const reference of root.querySelectorAll('[role="doc-noteref"]')) {
       if (reference.closest('a,nav,[role="doc-endnotes"],.flow-notes')) continue;
       const link = reference.querySelector('a[href^="#"]');
-      const host = noteHost(reference);
+      const host = noteHost(reference) ?? reference.parentElement;
       if (!link || !host) continue;
       let target;
       try {
@@ -247,7 +250,8 @@ export class TextAnnotations {
       if (!hosts.has(host)) {
         const group = document.createElement("aside");
         group.className = "flow-notes";
-        host.after(group);
+        if (host === root) root.append(group);
+        else host.after(group);
         hosts.set(host, { notes: new Map(), group });
       }
       const { notes, group } = hosts.get(host);
@@ -461,7 +465,9 @@ export class TextAnnotations {
         // Short mannot names keep their nearby labels even on a wide screen.
         // Footnotes and longer explanations use the available side column.
         if (record.kind === "text" && record.short) continue;
-        const host = noteHost(this.fragments(record)[0]);
+        const fragment = this.fragments(record)[0];
+        const host =
+          noteHost(fragment) ?? (record.kind === "footnote" ? fragment?.parentElement : null);
         if (!host) continue;
         if (record.load) {
           this.load(record);

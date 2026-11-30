@@ -7,19 +7,25 @@ export function createReadingPosition(article, { readBlocks, readSection }) {
   let anchorWidth = document.documentElement.clientWidth;
   let holding = false;
   const textOf = (node) => logicalTextIndex(node).text;
+  const fractionAt = (rect, viewportY) =>
+    Math.max(0, Math.min(1, (viewportY - rect.top) / rect.height));
+  function sectionFraction(block, viewportY) {
+    const rect = block.closest("[data-reader-section]")?.getBoundingClientRect();
+    return rect?.height > 0 ? { sectionFraction: fractionAt(rect, viewportY) } : {};
+  }
   function capture(viewportY = 90) {
     const referenceY = Number.isFinite(viewportY) ? viewportY : 90;
     // Explicit returns keep their intended anchor through asynchronous composition.
     if (holding) return stableAnchor;
     const parked = [...article.querySelectorAll('[data-section-state="parked"]')].find((node) => {
       const rect = node.getBoundingClientRect();
-      return rect.top <= referenceY && rect.bottom > referenceY;
+      return rect.height > 0 && rect.top <= referenceY && rect.bottom > referenceY;
     });
     if (parked) {
       const rect = parked.getBoundingClientRect();
       return {
         section: parked.dataset.readerSection,
-        fraction: (referenceY - rect.top) / rect.height,
+        fraction: fractionAt(rect, referenceY),
         viewportY: referenceY,
         url: location.href,
       };
@@ -45,6 +51,7 @@ export function createReadingPosition(article, { readBlocks, readSection }) {
           id: node.id,
           url: location.href,
           section: node.closest("[data-reader-section]")?.dataset.readerSection ?? readSection(),
+          ...sectionFraction(node, referenceY),
         };
       }
       const geometry = canvas.querySelector(
@@ -66,7 +73,26 @@ export function createReadingPosition(article, { readBlocks, readSection }) {
       }
     }
     const block = readBlocks().find((node) => node.getBoundingClientRect().bottom > referenceY);
-    if (!block) return null;
+    if (!block) {
+      const sections = [...article.querySelectorAll("[data-reader-section]")]
+        .map((node) => ({ node, rect: node.getBoundingClientRect() }))
+        .filter(({ rect }) => rect.height > 0);
+      const distance = ({ rect }) => Math.max(rect.top - referenceY, referenceY - rect.bottom, 0);
+      const nearest =
+        sections.find(({ rect }) => rect.top <= referenceY && rect.bottom > referenceY) ??
+        sections.reduce(
+          (best, item) => (!best || distance(item) < distance(best) ? item : best),
+          null,
+        );
+      return nearest
+        ? {
+            section: nearest.node.dataset.readerSection,
+            fraction: fractionAt(nearest.rect, referenceY),
+            viewportY: referenceY,
+            url: location.href,
+          }
+        : null;
+    }
     return {
       key: block.dataset.readerKey,
       text: textOf(block).slice(0, 180),
@@ -75,6 +101,7 @@ export function createReadingPosition(article, { readBlocks, readSection }) {
       offset: Math.round(block.getBoundingClientRect().top) - referenceY,
       viewportY: referenceY,
       section: block.closest("[data-reader-section]")?.dataset.readerSection ?? readSection(),
+      ...sectionFraction(block, referenceY),
       id: block.id,
       url: location.href,
     };
