@@ -3537,6 +3537,57 @@
             "sha256": "de7b9c203f0d5c7b7ea8e8cc8542a5df60eb162ac7ea8b3f7b2e9efac01f4e14"
           }
         ]
+      },
+      {
+        "revision": "a6c0d2d68036c5642dc03cebcc8cadda25a72778",
+        "baseRevision": "f09ca1ad7da813b595623de949349c73da22c3f9",
+        "files": [
+          {
+            "path": "openspec/changes/add-responsive-reader/design.md",
+            "baseSHA256": "673da4e43ed384969a032778db36e5e4ab7e15d3f70fa87f1e69fbf355bb74c3",
+            "sha256": "3678d39557652c81d852593cbfc85321c0e6bf445caa88e0c0ce15b622b415e5"
+          },
+          {
+            "path": "openspec/changes/add-responsive-reader/proposal.md",
+            "baseSHA256": "c2f858f10f95baeac2f84ef2c616b4d842fe9b2c5d9a756ae796083c250820c2",
+            "sha256": "c0f4c7975b1a7dd8721ef5ba64c09e31cf47e99858c8b8fe478c89432a5d9f91"
+          },
+          {
+            "path": "openspec/changes/add-responsive-reader/specs/responsive-reader/spec.md",
+            "baseSHA256": "9bb91a3fa981c1fa7636b7dd15583f7ef59e5930152ce36a4eba15b4929a85aa",
+            "sha256": "3d98e442779db06379090d4a1ad366edde3cc2953073cfb0e01cdb468c60709b"
+          },
+          {
+            "path": "openspec/changes/add-responsive-reader/tasks.md",
+            "baseSHA256": "c42f732211dbf899e13ebb8632afdbcf139d86d54c946fcfebefdbf7d134825d",
+            "sha256": "f44ab7dfca507e5a08ebb86a4db0863dfe3225d9f74f600f1c7efdee0732b2b7"
+          },
+          {
+            "path": "tools/flow-reader/tests/annotations-browser.mjs",
+            "baseSHA256": "4f44370ce4a54269be4b1156eca0511f4f4ab8668750eeca33fa6362c9b2d183",
+            "sha256": "d5e53ab1c214539fa0179e5bf880ab959118725f8bfd10defe6733130a1b07fc"
+          },
+          {
+            "path": "tools/flow-reader/tests/footnotes-browser.mjs",
+            "baseSHA256": "cac0d7ce0ec4920e33f3d804e8e3b900866b8b652f7173d5ed31b0930d6a61ac",
+            "sha256": "50c2d82371897dce83a0411764bfede120384c715beb9b5e7e440314fcda2509"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_annotations.mjs",
+            "baseSHA256": "91ffa8e369c2ee7d893b4e8b2736cb02551378b0841a572ea5652669a4f9166c",
+            "sha256": "9937163c0cbfbbe06b04d20c2c2c1dde60e76f33eca11f74b9ca2c85129c7cb0"
+          },
+          {
+            "path": "tools/flow-reader/web/reader.css",
+            "baseSHA256": "374e64ea3fc8cb7cadbe46d6b6cb4542deac3d8b110db160c407b511c37a414c",
+            "sha256": "748705c71ae6cb60baae1ca13927373b03757d615654cc4837bc7de948980cc2"
+          },
+          {
+            "path": "tools/flow-reader/web/rendering/annotations.js",
+            "baseSHA256": "847b92474d06d01ac295db92f21861463fd9cb3c4b17836a759ba5191848ea1b",
+            "sha256": "af332843247c7f09c7d46ee8c537dab872a60fdda19b9341cf0c5e16dde68d50"
+          }
+        ]
       }
     ]
   }
