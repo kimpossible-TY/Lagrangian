@@ -3486,6 +3486,57 @@
             "sha256": "ed96e370f1819035bc8ea21daa8cff8be74dd245632d25e10a33b3063bfaf5b8"
           }
         ]
+      },
+      {
+        "revision": "b5df1094d9cb0a47d4796c55a54b265d0c76533b",
+        "baseRevision": "7091c19b0f970b9ffda510aef1021f5ce8658270",
+        "files": [
+          {
+            "path": "tools/flow-reader/tests/test_annotations.mjs",
+            "baseSHA256": "dcb96fcf48214a1254b80e5fe5b593c3f353c0300a2bf7cba45ef32538d407ea",
+            "sha256": "91ffa8e369c2ee7d893b4e8b2736cb02551378b0841a572ea5652669a4f9166c"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_reading_position.mjs",
+            "baseSHA256": "12c2afdd06fecd059c95f14293e475c84cc738c6ff28ad33334efe365b0882e7",
+            "sha256": "74915dda6c84698b439e4b8fe1b67a45b50a7f77d5be5b0680cd675513e2bf54"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_web_reader_perf.mjs",
+            "baseSHA256": "055cf9a3dd1ea9ae2e66aa3a957989c82d55f041a03402faa00d87b07d4cfe67",
+            "sha256": "5e96f365a9cfa636ab3865e3124931925f8dde88c47d0466f0defd364089b3f6"
+          },
+          {
+            "path": "tools/flow-reader/web/features/navigation/outline.js",
+            "baseSHA256": "04ada7518687120d3e0429ee1a1c68fc301a73e524d6ca35debef34c3f6a02a0",
+            "sha256": "6d193497d596b995715ed2b67681e05bab19b4897013aca2b6e37eaabe6cf119"
+          },
+          {
+            "path": "tools/flow-reader/web/features/navigation/reading-position.js",
+            "baseSHA256": "ab473dc4038d47eca4a2f553830bd9327253c7f03f5090291b84b50cfee131ec",
+            "sha256": "caf386378d9eb530586c7faf9a51adffd62b9f1127bfb6b88fc1d68d0d853f47"
+          },
+          {
+            "path": "tools/flow-reader/web/reader.css",
+            "baseSHA256": "ed96e370f1819035bc8ea21daa8cff8be74dd245632d25e10a33b3063bfaf5b8",
+            "sha256": "374e64ea3fc8cb7cadbe46d6b6cb4542deac3d8b110db160c407b511c37a414c"
+          },
+          {
+            "path": "tools/flow-reader/web/reader.js",
+            "baseSHA256": "3b26d02cc523c5d1eb4603f5931a225f71dea6a5cb2cb9dcd1f5f9b780013e00",
+            "sha256": "9b914c4563dc3e37ae8d023cd6cac405dd9a505cd601bc1663711f4b8f4e0faa"
+          },
+          {
+            "path": "tools/flow-reader/web/rendering/annotations.js",
+            "baseSHA256": "b37c02134435caf88c5733437304eaa425ac42f440d875e9c58c80d37304af7e",
+            "sha256": "847b92474d06d01ac295db92f21861463fd9cb3c4b17836a759ba5191848ea1b"
+          },
+          {
+            "path": "tools/flow-reader/web/rendering/math/renderer.js",
+            "baseSHA256": "9ffbdd75c27f0d2edcddc4d10ac8f06f4e2285a1e5147204b7d083433c8c0beb",
+            "sha256": "de7b9c203f0d5c7b7ea8e8cc8542a5df60eb162ac7ea8b3f7b2e9efac01f4e14"
+          }
+        ]
       }
     ]
   }

@@ -929,3 +929,17 @@ The inline Ask floating capsule owner correction registers the following 14 path
 `tools/flow-reader/web/features/paragraph-chat/icons.js`,
 `tools/flow-reader/web/reader.css`.
 Hashes are Git-derived. The 6 new files have null base digests.
+
+The web reader endnotes hiding and update-resilient outline navigation fix owner correction registers the following 9 paths from
+`7091c19b0f970b9ffda510aef1021f5ce8658270` →
+`b5df1094d9cb0a47d4796c55a54b265d0c76533b`:
+`tools/flow-reader/tests/test_annotations.mjs`,
+`tools/flow-reader/tests/test_reading_position.mjs`,
+`tools/flow-reader/tests/test_web_reader_perf.mjs`,
+`tools/flow-reader/web/features/navigation/outline.js`,
+`tools/flow-reader/web/features/navigation/reading-position.js`,
+`tools/flow-reader/web/reader.css`,
+`tools/flow-reader/web/reader.js`,
+`tools/flow-reader/web/rendering/annotations.js`,
+`tools/flow-reader/web/rendering/math/renderer.js`.
+Hashes are Git-derived.
