@@ -50,10 +50,11 @@ and graphical relationships.
 
 Use the tablet's wider reading canvas instead of limiting the entire document
 to a narrow book column. Present longer notes and footnotes in a shared outer side
-rail spending outside viewport margin before `--flow-article-side-inset`, stacking
-notes with `--flow-side-bottom-clearance` and keeping sections unparked while their
-side notes are visible; desktop browsers add Ctrl+wheel, Safari gesture and
-keyboard text scaling with selection/overlay rollback.
+rail strictly within the outside viewport margin without narrowing or indenting
+the reading body (falling back to popovers whenever outside margin is insufficient),
+stacking notes with `--flow-side-bottom-clearance` and keeping sections unparked
+while their side notes are visible; desktop browsers add Ctrl+wheel, Safari gesture
+and keyboard text scaling with selection/overlay rollback.
 Match concept 12 with a dot and collision-free connector from the annotated term to a local
 column divider, with an equation reference and retained authored formatting.
 Set concept 12 note text and mathematics to 80% of the body reading size.

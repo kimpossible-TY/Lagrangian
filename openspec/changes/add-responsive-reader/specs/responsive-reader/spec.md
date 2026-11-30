@@ -345,24 +345,24 @@ The Reader SHALL shade annotated terms without cloning their equations. Short ma
 - **AND** repeated touch activation and explicit dismissal remain usable
 
 #### Scenario: Viewport and text-size changes
-- **WHEN** a viewport is at least 960px wide with aspect ratio at least 1.15 and an annotated host can fit a readable body and side note separated by 20px
-- **THEN** longer mannot explanations and ordinary footnotes share an outer side rail using available outside viewport margin before shrinking the article body, stacking in document order with 16px vertical gaps and article bottom clearance
+- **WHEN** a viewport is at least 960px wide with aspect ratio at least 1.15 and the outside viewport margin (beyond 12px outer viewport clearance) is wide enough for the side rail plus a 20px gap
+- **THEN** longer mannot explanations and ordinary footnotes share an outer side rail in that outside viewport margin without narrowing or indenting the reading body, stacking in document order with 16px vertical gaps and article bottom clearance
 - **AND** off-screen sections whose stacked side notes remain near the viewport stay unparked
 - **AND** fitting short names remain labels above their targets, without entering the outer rail
-- **AND** a portrait viewport, narrower width or larger reading font restores labels and popovers automatically
+- **AND** a portrait viewport, insufficient outside viewport margin, or larger reading font restores labels and popovers automatically with zero body-width shrinkage
 - **AND** the source equation and its copied/selected text remain unchanged by the presentation switch
 
 #### Scenario: Tablet passages without annotations
 - **WHEN** a tablet reader uses a viewport of at least 768px
 - **THEN** the reading canvas expands up to 1200px instead of retaining a document-wide 76ch limit
-- **AND** when no eligible side notes or footnotes exist, `--flow-article-side-inset` and `--flow-side-bottom-clearance` clear to zero and passages keep the full reading width
-- **AND** a short indexed delta remains a nearby label without triggering an outer side rail inset
+- **AND** side notes never narrow `#reader-document`, and when no eligible side notes or footnotes exist, `--flow-side-bottom-clearance` clears to zero while passages keep the full reading width
+- **AND** a short indexed delta remains a nearby label without triggering an outer side rail
 - **AND** rotation, text-size changes and section replacement clear obsolete side-rail geometry and connectors
 
-#### Scenario: Side-column width changes update drawings
-- **WHEN** an outer side-rail inset changes the available width of mathematics or drawings
+#### Scenario: Side-column geometry updates
+- **WHEN** viewport or font changes alter available reading width or side-rail placement
 - **THEN** resize observer callbacks defer paint invalidation and geometry preparation to the next frame
-- **AND** the layout settles without observer feedback warnings or growing inset reservations
+- **AND** the layout settles without observer feedback warnings or growing clearance reservations
 
 #### Scenario: Mixed labels and side notes in the same host
 - **WHEN** short mannot names share an equation or paragraph with longer explanations or footnotes on a wide screen

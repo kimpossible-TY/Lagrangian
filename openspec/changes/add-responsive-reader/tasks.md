@@ -462,5 +462,6 @@ remote publication and physical-device/VoiceOver checks were not performed.
 
 ## Shared outer side-note rail and desktop zoom review remediation
 
-- [x] Sync OpenSpec requirements and design with the shared outer rail (`--flow-article-side-inset`, `--flow-side-bottom-clearance`), outside-margin-first placement, and desktop Ctrl+wheel / Safari gesture / keyboard zoom.
+- [x] Sync OpenSpec requirements and design with the shared outer rail (`--flow-side-bottom-clearance`), strict margin-only placement without body narrowing, and desktop Ctrl+wheel / Safari gesture / keyboard zoom.
 - [x] Keep off-screen sections with visible stacked side notes unparked, ensure dense/intervening side-note connectors never fall back across ink, and cancel pending wheel commits when selection or overlay state activates before timeout.
+- [x] Remove `--flow-article-side-inset` body shrinkage and restrict side-rail activation to viewports whose outside viewport margin alone fits `railWidth + 20` (with 12px outer viewport clearance), falling back cleanly to popovers when outside margin is insufficient.

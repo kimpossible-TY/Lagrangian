@@ -321,6 +321,18 @@ try {
   );
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.waitForFunction(
+    () => document.querySelector("#reader-document").dataset.annotationLayout === "compact",
+  );
+  check(
+    "A 1280px viewport without enough outside margin keeps compact popovers instead of narrowing the body",
+    await page.evaluate(() =>
+      [...document.querySelectorAll('.flow-note[data-note-short="false"]')].every(
+        (n) => n.dataset.noteMode === "popover",
+      ),
+    ),
+  );
+  await page.setViewportSize({ width: 1800, height: 800 });
+  await page.waitForFunction(
     () => document.querySelector("#reader-document").dataset.annotationLayout === "side",
   );
   await page.waitForFunction(() =>
@@ -768,7 +780,7 @@ try {
       await long.waitFor({ state: "hidden" });
     }
   }
-  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.setViewportSize({ width: 1800, height: 800 });
   await page.waitForFunction(
     () => document.querySelector("#reader-document").dataset.annotationLayout === "compact",
   );
