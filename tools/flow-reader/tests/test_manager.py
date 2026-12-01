@@ -68,6 +68,46 @@ class ReaderManagerTests(unittest.TestCase):
         self.assertEqual(plan[plan.index("--focus-file") + 1], profile["focusFile"])
         self.assertEqual(plan[plan.index("--original-url") + 1], self.parent["publicURL"])
 
+    def test_shared_mode_auto_provisions_all_parent_profiles_and_keeps_explicit_overrides(self):
+        second_project = self.root / "second"
+        second_project.mkdir()
+        (second_project / "main.typ").write_text("Second")
+        second_parent = {
+            "id": "fourier", "name": "Fourier Analysis", "root": str(second_project),
+            "entry": "main.typ", "fonts": [], "packages": self.parent["packages"],
+            "port": 24010, "publicURL": "", "label": "com.example.fourier",
+        }
+        self.config["services"][0]["semanticCanvases"] = True
+        self.config["services"][0]["defaultViewer"] = "pdf"
+        self.config["shared"] = {"port": 8769, "publicURL": "https://reader.example", "proxyPort": 8770}
+        self.save()
+        with patch("flow_reader.services.manager.run",
+                   return_value=json.dumps({"profiles": [self.parent, second_parent]})):
+            profiles = self.manager.profiles()
+        by_parent = {p["parentID"]: p for p in profiles}
+        self.assertEqual(set(by_parent), {"parent", "fourier"})
+        self.assertEqual(by_parent["parent"]["id"], "parent-reader")
+        self.assertTrue(by_parent["parent"]["semanticCanvases"])
+        self.assertEqual(by_parent["parent"]["defaultViewer"], "pdf")
+        self.assertEqual(by_parent["parent"]["legacyPort"], 24002)
+
+        auto = by_parent["fourier"]
+        self.assertEqual(auto["id"], "fourier-reader")
+        self.assertTrue(auto["shared"])
+        self.assertTrue(auto["autoProvisioned"])
+        self.assertIsNone(auto["legacyPort"])
+        self.assertEqual(auto["port"], 8769)
+        self.assertEqual(self.manager.document_url(auto), "http://127.0.0.1:8769/d/fourier-reader/")
+        self.assertEqual(self.manager.document_url(auto, public=True), "https://reader.example/d/fourier-reader/")
+
+        # Non-shared mode must NOT auto-provision unconfigured parents.
+        del self.config["shared"]
+        self.save()
+        with patch("flow_reader.services.manager.run",
+                   return_value=json.dumps({"profiles": [self.parent, second_parent]})):
+            legacy_profiles = self.manager.profiles()
+        self.assertEqual([p["parentID"] for p in legacy_profiles], ["parent"])
+
     def test_shared_attachment_checks_common_pid_at_exact_document_url(self):
         self.config["shared"] = {"port": 8769}
         self.save()

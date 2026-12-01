@@ -39,4 +39,15 @@ test("Homepage component imports resolve through the explicit local manifest", (
   const css = "vendor/basecoat-1.1.0/basecoat.cdn.min.css";
   assert.equal(routes[css], css);
   assert.doesNotMatch(readFileSync(path.join(web, css), "utf8"), /@import\s|url\(["']?https?:/i);
+
+  for (const homeFile of [
+    "home/home.css",
+    "home/home.js",
+    "home/icons.js",
+    "home/pull-refresh.js",
+    "home/search.js",
+    "home/graph.js",
+  ]) {
+    assert.equal(routes[homeFile], homeFile, `Missing home asset manifest entry: ${homeFile}`);
+  }
 });

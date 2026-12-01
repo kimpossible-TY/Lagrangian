@@ -126,6 +126,9 @@ class ProjectServices(unittest.TestCase):
     def test_legacy_data_migration_is_safe_idempotent_and_compatible(self):
         self.scenario('data-migration')
 
+    def test_legacy_name_sanitization_default_viewer_and_metadata_update_without_restart(self):
+        self.scenario('metadata-and-sanitization')
+
 
 if __name__ == '__main__':
     unittest.main()

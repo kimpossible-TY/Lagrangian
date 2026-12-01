@@ -795,6 +795,63 @@ enum ProjectServiceTests {
           && FileManager.default.fileExists(atPath: collisionOldLogs.appendingPathComponent("old.log").path)
           && FileManager.default.fileExists(atPath: collisionNewLogs.appendingPathComponent("new.log").path),
         "A collision must leave both directories unchanged")
+    case "metadata-and-sanitization":
+      // Legacy name sanitization without mutating id, port, or label
+      try require(
+        Profile.sanitizedDisplayName("Typst always preview · Partial Differential Equations")
+          == "Partial Differential Equations",
+        "Legacy dot prefix must strip")
+      try require(
+        Profile.sanitizedDisplayName("typst-always-preview: Ewald Summation") == "Ewald Summation",
+        "Legacy hyphen-colon prefix must strip case-insensitively")
+      try require(
+        Profile.sanitizedDisplayName("TYPST ALWAYS PREVIEW – Complex Analysis") == "Complex Analysis",
+        "Legacy en-dash prefix must strip")
+      try require(
+        Profile.sanitizedDisplayName("Fourier Analysis") == "Fourier Analysis",
+        "Clean project name must remain intact")
+
+      // Backward-compatible schema v1 decoding without defaultViewer
+      let encoded = try JSONEncoder().encode(profile)
+      var legacyDict = try JSONSerialization.jsonObject(with: encoded) as! [String: Any]
+      legacyDict.removeValue(forKey: "defaultViewer")
+      let decoded = try JSONDecoder().decode(Profile.self, from: JSONSerialization.data(withJSONObject: legacyDict))
+      try require(decoded.defaultViewer == nil && decoded.normalizedDefaultViewer == "html",
+                  "Legacy profile without defaultViewer must default to html")
+
+      // SettingsStore.load() normalizes legacy name in memory without touching id/port/label
+      let storeDir = root.appendingPathComponent("sanitize-store")
+      let realStore = SettingsStore(directory: storeDir)
+      var legacyProfile = profile
+      legacyProfile.name = "Typst always preview · Classical Mechanics"
+      let rawSettings = Settings(schemaVersion: 1, selectedID: legacyProfile.id, profiles: [legacyProfile])
+      try realStore.save(rawSettings)
+      let reloaded = try realStore.load()
+      try require(reloaded.profiles[0].name == "Classical Mechanics"
+                    && reloaded.profiles[0].id == profile.id
+                    && reloaded.profiles[0].port == profile.port
+                    && reloaded.profiles[0].label == profile.label,
+                  "Store load must sanitize legacy prefix while preserving id/port/label")
+
+      // ProjectService.updateMetadata persists name and defaultViewer WITHOUT stopping/restarting LaunchAgents
+      events.values.removeAll()
+      agents.running = true
+      let updatedName = try service.updateMetadata(
+        id: profile.id, name: "Typst always preview · PDE Notes", defaultViewer: "pdf", in: settings)
+      try require(updatedName.profiles[0].name == "PDE Notes" && updatedName.profiles[0].defaultViewer == "pdf",
+                  "updateMetadata must sanitize name and persist defaultViewer")
+      try require(events.values == ["save:PDE Notes"],
+                  "updateMetadata must NOT query, stop, or restart running LaunchAgents (got \(events.values))")
+
+      // Invalid defaultViewer or blank name must fail without saving or touching agents
+      events.values.removeAll()
+      try expectFlowError {
+        _ = try service.updateMetadata(id: profile.id, defaultViewer: "paged", in: updatedName)
+      }
+      try expectFlowError {
+        _ = try service.updateMetadata(id: profile.id, name: "   ", in: updatedName)
+      }
+      try require(events.values.isEmpty, "Invalid metadata update must not save or touch agents")
     default:
       throw FlowError(message: "Unknown test scenario")
     }

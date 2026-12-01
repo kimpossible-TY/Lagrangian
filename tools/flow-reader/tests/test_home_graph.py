@@ -1,0 +1,205 @@
+"""Tests for Math-Block & Mention HomeGraphIndex and GET /api/home/graph."""
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from flow_reader.document.sections import split_document
+from flow_reader.server.home import handler_for_home
+from flow_reader.services.home_account import HomeAccount
+from flow_reader.services.home_graph import HomeGraphIndex, is_exportable_label, scan_typst_graph
+from flow_reader.services.homepage import HomeInventory
+from test_homepage import FakeAuth, FakeProvider
+
+
+class _GraphManager:
+    def __init__(self, parents, profiles):
+        self._parents = parents
+        self._profiles = profiles
+
+    def parent_profiles(self):
+        return [dict(p) for p in self._parents]
+
+    def profiles(self):
+        return [dict(p) for p in self._profiles]
+
+
+class HomeGraphTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="home-graph-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+        self.packages = self.root / "packages"
+        catalog_dir = self.packages / "local/project-references/0.1.0"
+        catalog_dir.mkdir(parents=True)
+        (catalog_dir / "projects.json").write_text(json.dumps({
+            "schema": 1,
+            "projects": {
+                "pde": {
+                    "title": "Partial Differential Equations",
+                    "pdf_url": "https://paged.example/pde.pdf",
+                    "ambiguous_labels": [],
+                    "references": {
+                        "eq:heat": {"page": 12, "text": "Equation (2.1)"},
+                        "thm:energy": {"page": 14, "text": "Theorem 2.3"},
+                    },
+                },
+                "fourier": {
+                    "title": "Fourier Analysis",
+                    "pdf_url": "https://paged.example/fourier.pdf",
+                    "ambiguous_labels": [],
+                    "references": {
+                        "thm:plancherel": {"page": 5, "text": "Theorem 1.2"},
+                    },
+                },
+            },
+        }), encoding="utf-8")
+
+        self.pde_dir = self.root / "pde"
+        self.pde_dir.mkdir()
+        (self.pde_dir / "main.typ").write_text(
+            "= Heat Equation <sec:heat>\n"
+            "$ partial_t u = Delta u $ <eq:heat>\n"
+            "#theorem[Using @eq:heat and #project-ref(\"fourier\", <thm:plancherel>), energy decays.] <thm:energy>\n"
+            "#mark($x$, tag: #<mannot-scope-1>)\n"
+            "#mark($y$, tag: #<flow-native-annotation-4>)\n"
+            "<local-scope-2>\n"
+            "<_mannot-7>\n",
+            encoding="utf-8",
+        )
+
+        self.fourier_dir = self.root / "fourier"
+        self.fourier_dir.mkdir()
+        (self.fourier_dir / "main.typ").write_text(
+            "= Fourier Transform <sec:fourier>\n"
+            "#theorem[The Fourier transform preserves the L2 norm.] <thm:plancherel>\n",
+            encoding="utf-8",
+        )
+
+        pde_html = (
+            "<!doctype html><html><body>"
+            "<div data-flow-label='thm:energy' id='thm:energy'><p>Energy decays.</p></div>"
+            "<div data-flow-label='flow-native-annotation-1'><p>Internal</p></div>"
+            "</body></html>"
+        )
+        pde_bundle = split_document(pde_html, "rev-pde")
+        self.pde_state = SimpleNamespace(
+            lock=threading.RLock(),
+            bundle=pde_bundle,
+            revision="rev-pde",
+            compiling=False,
+            project=SimpleNamespace(root=self.pde_dir, packages=self.packages),
+            public=lambda: {"revision": "rev-pde", "compiling": False},
+        )
+        self.fourier_state = SimpleNamespace(
+            lock=threading.RLock(),
+            bundle=None,
+            revision=None,
+            compiling=True,
+            project=SimpleNamespace(root=self.fourier_dir, packages=self.packages),
+            public=lambda: {"revision": None, "compiling": True},
+        )
+        parents = [
+            {"id": "pde", "name": "Partial Differential Equations", "projectRefKey": "pde",
+             "root": str(self.pde_dir), "port": 25201, "publicURL": "https://paged.example"},
+            {"id": "fourier", "name": "Fourier Analysis", "projectRefKey": "fourier",
+             "root": str(self.fourier_dir), "port": 25202, "publicURL": ""},
+        ]
+        profiles = [
+            {"id": "pde-reader", "parentID": "pde", "port": 8769, "publicURL": "https://reader.example"},
+            {"id": "fourier-reader", "parentID": "fourier", "port": 8769, "publicURL": "https://reader.example"},
+        ]
+        documents = {"pde-reader": self.pde_state, "fourier-reader": self.fourier_state}
+        self.inventory = HomeInventory(
+            _GraphManager(parents, profiles),
+            loaded=(parents, profiles, documents),
+            preview_origins=("https://reader.example", "http://127.0.0.1:8769/"),
+        )
+        self.inventory.observe()
+        self.inventory.started = time.time()
+        self.addCleanup(self.inventory.close)
+        self.index = HomeGraphIndex(self.inventory, documents)
+
+    def test_internal_mannot_tags_are_excluded(self):
+        for internal in ("flow-native-annotation-1", "mannot-scope-2", "local-scope-3", "_mannot-4", "loc-12"):
+            self.assertFalse(is_exportable_label(internal))
+        self.assertTrue(is_exportable_label("thm:energy"))
+        self.assertTrue(is_exportable_label("eq:heat"))
+
+        labels, _, _ = scan_typst_graph((self.pde_dir / "main.typ").read_text(encoding="utf-8"))
+        self.assertIn("eq:heat", labels)
+        self.assertIn("thm:energy", labels)
+        for forbidden in ("mannot-scope-1", "flow-native-annotation-4", "local-scope-2", "_mannot-7"):
+            self.assertNotIn(forbidden, labels)
+
+    def test_graph_areas_nodes_edges_and_degrees(self):
+        data = self.index.graph(local=True)
+        raw = json.dumps(data)
+        self.assertNotIn(str(self.root), raw)
+
+        areas = {a["id"]: a for a in data["areas"]}
+        self.assertEqual(set(areas), {"pde", "fourier"})
+        self.assertGreaterEqual(areas["pde"]["nodeCount"], 2)
+        self.assertGreaterEqual(areas["fourier"]["nodeCount"], 1)
+
+        nodes = {n["id"]: n for n in data["nodes"]}
+        self.assertIn("pde::eq:heat", nodes)
+        self.assertIn("pde::thm:energy", nodes)
+        self.assertIn("fourier::thm:plancherel", nodes)
+
+        heat = nodes["pde::eq:heat"]
+        self.assertEqual(heat["title"], "Equation (2.1)")
+        self.assertEqual(heat["kind"], "equation")
+        self.assertEqual(heat["internalMentions"], 1)
+        self.assertEqual(heat["crossMentions"], 0)
+        self.assertEqual(heat["inDegree"], 1)
+        self.assertTrue(heat["pdfUrl"].endswith("#page=12"))
+
+        plancherel = nodes["fourier::thm:plancherel"]
+        self.assertEqual(plancherel["title"], "Theorem 1.2")
+        self.assertEqual(plancherel["kind"], "theorem")
+        self.assertEqual(plancherel["crossMentions"], 1)
+        self.assertEqual(plancherel["inDegree"], 1)
+
+        edges = {(e["source"], e["target"], e["kind"]) for e in data["edges"]}
+        self.assertIn(("pde::thm:energy", "pde::eq:heat", "internal"), edges)
+        self.assertIn(("pde::thm:energy", "fourier::thm:plancherel", "cross"), edges)
+        self.assertEqual(data["stats"]["crossEdgeCount"], 1)
+        self.assertEqual(data["stats"]["internalEdgeCount"], 1)
+
+    def test_http_graph_endpoint_and_graph_route(self):
+        account = HomeAccount(FakeAuth(self.root), FakeProvider())
+        server = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            handler_for_home(self.inventory, account, capability="proof", graph_index=self.index),
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join()))
+
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+        conn.request("GET", "/api/home/graph", headers={"Host": f"127.0.0.1:{server.server_port}"})
+        resp = conn.getresponse()
+        payload = json.loads(resp.read())
+        conn.close()
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(payload["stats"]["areaCount"], 2)
+
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+        conn.request("GET", "/graph", headers={"Host": f"127.0.0.1:{server.server_port}"})
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        self.assertEqual(resp.status, 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

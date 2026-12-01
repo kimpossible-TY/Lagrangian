@@ -1,5 +1,6 @@
 """Shared Reader service entrypoint: Homepage and independent document states."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from http.server import ThreadingHTTPServer as _ThreadingHTTPServer
 import json
@@ -18,6 +19,8 @@ from flow_reader.services.source_history import SourceHistoryClient
 from flow_reader.services.manager import ReaderManager
 from flow_reader.services.homepage import HomeInventory, LOOPBACK_HOST, document_prefix
 from flow_reader.services.home_account import HomeAccount
+from flow_reader.services.home_search import HomeSearchIndex
+from flow_reader.services.home_graph import HomeGraphIndex
 from flow_reader.services.chat_auth import ChatAuth
 from flow_reader.services.chat_provider import ResponsesProvider
 from flow_reader.services.chat_storage import DEFAULT_CHAT_DATA, inside_source, private_directory, write_json
@@ -81,13 +84,19 @@ def create_state(args, provider, directory):
     return state
 
 
+PREWARM_WORKERS = 3
+
+
 class ReaderRuntime:
     """Own listeners, workers and one auth lease; construction never compiles."""
-    def __init__(self, options, manager, *, state_factory=create_state):
+    def __init__(self, options, manager, *, state_factory=create_state, prewarm_workers=PREWARM_WORKERS):
         self.options, self.manager = options, manager
+        self.prewarm_workers = max(1, int(prewarm_workers))
         self.stack = ExitStack()
         self.servers, self.threads, self.documents = [], [], {}
         self.workers = []
+        self._workers_lock = threading.Lock()
+        self.prewarm_pool = None
         self.stopped = threading.Event()
         try:
             self.configure(state_factory)
@@ -106,8 +115,9 @@ class ReaderRuntime:
         port = args.port or shared.get("port", 8769)
         public = args.public_origin or shared.get("publicURL") or None
         proxy_port = args.proxy_port if args.proxy_port is not None else shared.get("proxyPort")
-        self.previews = PreviewProxy(parents, reserved_ports={port, proxy_port,
-            *(p.get("legacyPort", p["port"]) for p in profiles)})
+        reserved_legacy = {p["legacyPort"] if "legacyPort" in p else p["port"] for p in profiles}
+        reserved_legacy.discard(None)
+        self.previews = PreviewProxy(parents, reserved_ports={port, proxy_port, *reserved_legacy})
         self.stack.callback(self.previews.close)
         plans = {p["id"]: argument_parser().parse_args(manager.document_arguments(p)[2:]) for p in profiles}
         if bool(public) != (proxy_port is not None):
@@ -136,10 +146,13 @@ class ReaderRuntime:
         # partially running compiler, host or credential owner.
         inventory = self.inventory = HomeInventory(manager, loaded=(parents, profiles, self.documents))
         self.stack.callback(inventory.close)
+        self.search_index = HomeSearchIndex(inventory, self.documents)
+        self.graph_index = HomeGraphIndex(inventory, self.documents)
         self.admin = self.bind(port, handler_for_reader(self.documents, inventory, account,
                                capability=capability, previews=self.previews,
                                peer_lookup=self.peer_lookup,
-                               preview_parents={p["id"]: p["parentID"] for p in profiles}))
+                               preview_parents={p["id"]: p["parentID"] for p in profiles},
+                               search_index=self.search_index, graph_index=self.graph_index))
         self.origin = f"http://{LOOPBACK_HOST}:{self.admin.server_port}/"
         inventory.preview_origins = (public, self.origin)
         for profile in profiles:
@@ -148,9 +161,12 @@ class ReaderRuntime:
             self.bind(proxy_port, handler_for_reader(self.documents, inventory, account,
                       capability=capability, ingress="proxy", public_origin=public, previews=self.previews,
                       peer_lookup=self.peer_lookup,
-                      preview_parents={p["id"]: p["parentID"] for p in profiles}))
+                      preview_parents={p["id"]: p["parentID"] for p in profiles},
+                      search_index=self.search_index, graph_index=self.graph_index))
         for profile in profiles:
-            legacy_port = profile.get("legacyPort", plans[profile["id"]].port)
+            legacy_port = profile["legacyPort"] if "legacyPort" in profile else plans[profile["id"]].port
+            if legacy_port is None:
+                continue
             if legacy_port in {self.admin.server_port, proxy_port}:
                 raise ValueError("Shared ports must differ from old document ports")
             self.bind(legacy_port, handler_for_legacy(profile["id"], public or self.origin,
@@ -168,20 +184,34 @@ class ReaderRuntime:
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             self.threads.append((server, thread))
-        for key, state in self.documents.items():
-            state.compiling = True
-            def compile_and_watch(state=state, plan=self.plans[key]):
-                state.compile()
-                if plan.watch and not self.stopped.is_set():
-                    watch(state, self.stopped)
-            thread = threading.Thread(target=compile_and_watch, daemon=True)
-            thread.start()
-            self.workers.append(thread)
+        if self.documents:
+            pool_size = min(self.prewarm_workers, len(self.documents))
+            self.prewarm_pool = ThreadPoolExecutor(max_workers=pool_size, thread_name_prefix="reader-prewarm")
+            for key, state in self.documents.items():
+                state.compiling = True
+                plan = self.plans[key]
+                def prewarm_and_watch(key=key, state=state, plan=plan):
+                    if self.stopped.is_set():
+                        state.compiling = False
+                        return
+                    state.compile()
+                    if plan.watch and not self.stopped.is_set():
+                        watcher = threading.Thread(target=watch, args=(state, self.stopped),
+                                                   daemon=True, name=f"reader-watch-{key}")
+                        with self._workers_lock:
+                            if self.stopped.is_set():
+                                return
+                            self.workers.append(watcher)
+                        watcher.start()
+                self.prewarm_pool.submit(prewarm_and_watch)
         return {"url": self.origin, "documents": {key: self.origin + document_prefix(key).lstrip("/")
                 for key in self.documents}, "capabilityFile": str(self.capability_path)}
 
     def close(self):
         self.stopped.set()
+        if getattr(self, "prewarm_pool", None) is not None:
+            self.prewarm_pool.shutdown(wait=False, cancel_futures=True)
+            self.prewarm_pool = None
         if getattr(self, "previews", None) is not None:
             self.previews.close()
         for server, thread in self.threads:
@@ -189,9 +219,11 @@ class ReaderRuntime:
             thread.join(timeout=2)
         self.threads.clear()
         self.stack.close()
-        for worker in self.workers:
+        with self._workers_lock:
+            workers = list(self.workers)
+            self.workers.clear()
+        for worker in workers:
             worker.join(timeout=2)
-        self.workers.clear()
 
 
 def main(argv=None, *, manager_factory=None):

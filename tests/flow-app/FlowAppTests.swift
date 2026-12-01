@@ -180,21 +180,19 @@ private func verifyMinimalHome(_ app: FlowApp, profile: Profile) {
   check(home.header.frame.height == 56 && home.header.frame.minY >= root.bounds.height - app.window.contentLayoutRect.height, "traffic-light-safe header")
   check(app.brandMark.frame.size == NSSize(width: 32, height: 30), "brand size")
   let headerButtons = allDescendants(of: home.header).compactMap { $0 as? NativeDesignButton }
-  check(headerButtons.map(\.title) == ["프로젝트 추가", ""], "header actions only")
-  check(headerButtons.allSatisfy { $0.designRole == .standard }, "standard header roles")
+  check(headerButtons.map { $0.identifier?.rawValue ?? "" } == ["home.addProject", "home.search", "home.graph", "home.settings"], "header icon actions only")
+  check(headerButtons.allSatisfy { $0.designRole == .ghost && $0.title.isEmpty && $0.imagePosition == .imageOnly }, "ghost icon header roles")
   check(!allDescendants(of: home.header).contains { $0.identifier?.rawValue.contains("appearance") == true }, "header theme toggle")
-  check(home.heading.stringValue == "내 문서" && home.heading.font?.pointSize == 22, "section typography")
-  check(home.documentCount.stringValue == String(app.settings.profiles.count), "document count")
-  check(home.searchField.placeholderString == "문서 제목으로 검색하기…" && home.searchField.frame.width <= 320, "search presentation")
-  check(app.window.firstResponder !== home.searchField && app.window.firstResponder !== home.searchField.currentEditor(), "search must not autofocus")
+  check(!views.contains { $0.identifier?.rawValue == "home.sectionHeading" || $0.identifier?.rawValue == "home.searchField" || $0.identifier?.rawValue == "home.refreshStatus" }, "legacy heading, inline search, and bottom refresh removed")
+  check(!home.searchOverlay.isOpen && home.searchOverlay.isHidden, "search overlay starts closed")
   check(home.cards.count == app.settings.profiles.count && home.visibleIDs == app.settings.profiles.map(\.id), "one card per profile")
   check(home.scrollView.frame.width == root.bounds.width, "scrollbar at trailing edge")
   let card = home.cards[profile.id]!
   check(card.openButton.superview === card && card.overflowButton.superview === card, "sibling card controls")
-  check(card.overflowButton.frame.size == NSSize(width: 40, height: 40) && card.overflowButton.radius == 8, "overflow target and concentric radius")
-  check(card.titleLabel.maximumNumberOfLines == 3 && card.openButton.toolTip == "\(profile.name)\n\(profile.path(profile.entry))", "wrapping card and tooltip")
-  check(card.openButton.accessibilityLabel() == "\(profile.name), 미리보기 중지됨, 열기", "unique open AX")
-  check(card.overflowButton.accessibilityLabel() == "\(profile.name) 작업 메뉴", "unique overflow AX")
+  check(card.overflowButton.frame.size == NSSize(width: 40, height: 40) && card.overflowButton.radius == 8 && card.overflowButton.image != nil, "vernier overflow target and concentric radius")
+  check(card.titleLabel.maximumNumberOfLines == 3 && card.openButton.toolTip == "\(profile.displayName)\n\(profile.path(profile.entry))", "wrapping card and tooltip")
+  check(card.openButton.accessibilityLabel() == "\(profile.displayName), 미리보기 중지됨, 열기", "unique open AX")
+  check(card.overflowButton.accessibilityLabel() == "\(profile.displayName) 작업 메뉴", "unique overflow AX")
   let labels = views.compactMap { $0 as? NSTextField }.filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
   check(!labels.contains { $0.contains(profile.root) || $0.contains(profile.url) || $0.contains("127.0.0.1") || $0.contains("https://") }, "raw Home path/address")
   check(!views.contains { $0 is NSTabView || $0 is NSPopUpButton }, "legacy tabs or picker in Home")
@@ -1229,12 +1227,11 @@ struct FlowAppTests {
       let settings = allDescendants(of: home.header).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "home.settings" }!
       check(settings.frame.size == NSSize(width: 36, height: 36) && settings.title.isEmpty && settings.imagePosition == .imageOnly, "settings icon geometry")
       check(settings.accessibilityLabel() == "설정" && settings.toolTip == "설정" && settings.image?.size == NSSize(width: 20, height: 20), "settings icon accessibility")
-      check(abs(home.documentCount.frame.minX - home.heading.frame.maxX - 8) < 0.1, "heading count gap")
       let card = home.cards[profile.id]!
       let shortHeight = card.preferredHeight(width: 300)
       var longProfile = profile; longProfile.name = String(repeating: "긴 문서 이름 ", count: 12)
       card.update(profile: longProfile, state: .stopped, active: false, disambiguate: false, enabled: true)
-      check(shortHeight < 94 && card.preferredHeight(width: 300) > shortHeight, "card measured height")
+      check(shortHeight < 68 && card.preferredHeight(width: 300) > shortHeight, "slim card measured height")
       card.update(profile: profile, state: .stopped, active: false, disambiguate: true, enabled: true)
       check(card.preferredHeight(width: 300) > shortHeight, "duplicate subtitle height")
       var duplicate = profile; duplicate.id = "duplicate"; duplicate.root = root.appendingPathComponent("duplicate").path
@@ -1242,14 +1239,10 @@ struct FlowAppTests {
       home.reconcile([profile, duplicate, other, fourth], activeID: profile.id, states: [:], busy: false)
       home.layoutSubtreeIfNeeded()
       let viewport = home.scrollView.contentView.bounds
-      check(home.visibleIDs.count == 4 && home.refreshButton.frame.maxY <= viewport.maxY &&
-        home.refreshButton.frame.minX == home.documentList.frame.minX, "four cards and refresh fit initial viewport")
+      check(home.visibleIDs.count == 4 && home.documentList.frame.maxY <= viewport.maxY, "four slim cards fit initial viewport")
       home.reconcile([profile, other], activeID: profile.id, states: [:], busy: false)
       home.frame.size.width = 520; home.layout()
-      check(abs(home.searchField.frame.width - home.documentList.frame.width) < 0.1, "compact search width")
-      check(home.refreshButton.frame.minX == home.documentList.frame.minX && home.refreshButton.designRole == .accentGhost, "refresh alignment")
-      home.searchField.stringValue = "no matching document"
-      home.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+      delegate.render(.init(profileID: other.id, phase: .failed, message: "err", detail: "detail", pid: nil, isBusy: false))
       home.layout(); home.banner.layoutSubtreeIfNeeded()
       let banner = home.banner
       check(!banner.isHidden && banner.frame.height == banner.preferredHeight(width: banner.frame.width), "banner measured height")
@@ -1269,8 +1262,14 @@ struct FlowAppTests {
       let light = NativeAppDesign.Preferences(theme: .light), dark = NativeAppDesign.Preferences(theme: .dark)
       home.preferencesOverride = light
       let lightImage = settings.image!.tiffRepresentation!
+      let lightSearch = home.searchButton.image!.tiffRepresentation!
+      let lightGraph = home.graphButton.image!.tiffRepresentation!
+      let lightVernier = card.overflowButton.image!.tiffRepresentation!
       home.preferencesOverride = dark
       check(settings.image!.tiffRepresentation! != lightImage, "orbital image retints")
+      check(home.searchButton.image!.tiffRepresentation! != lightSearch, "search loupe retints")
+      check(home.graphButton.image!.tiffRepresentation! != lightGraph, "constellation graph retints")
+      check(card.overflowButton.image!.tiffRepresentation! != lightVernier, "vernier slider retints")
       home.preferencesOverride = NativeAppDesign.Preferences(theme: .dark, increasedContrast: true)
       check(settings.image!.tiffRepresentation! != NativeBrandMark.orbitalDialImage(preferences: dark).tiffRepresentation!, "orbital high contrast retints")
       check(!delegate.window.isVisible, "offscreen visual review")
@@ -1278,37 +1277,34 @@ struct FlowAppTests {
       let home = delegate.homeView!
       waitUntil("initial inventory") { !delegate.refreshingStatus }
       verifyMinimalHome(delegate, profile: profile)
-      var announcements: [String] = []
-      home.announce = { _, text in announcements.append(text) }
       let card = home.cards[profile.id]!
-      home.searchField.stringValue = "OTHER"
-      home.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
-      check(home.visibleIDs == [other.id] && home.documentCount.stringValue == "1 / 2", "live case-insensitive search")
-      check(home.cards[profile.id] === card && card.isHidden, "search must retain cards")
-      home.searchField.stringValue = "일치하지 않는 검색어"
-      home.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
-      check(delegate.status.stringValue == "검색 결과가 없습니다." && home.documentCount.stringValue == "0 / 2", "search empty state")
-      let emptyAdd = home.banner.subviews.first { $0.identifier?.rawValue == "home.emptyAdd" }!
-      let clear = home.banner.subviews.first { $0.identifier?.rawValue == "home.clearSearch" } as! NSButton
-      check(emptyAdd.isHidden && !clear.isHidden, "search empty actions")
-      clear.performClick(nil)
-      check(home.query.isEmpty && home.visibleIDs.count == 2 && home.banner.isHidden, "clear search restores library")
-      check(announcements.count == 3 && announcements[0].contains("1 / 2"), "search announcement payload")
+      home.focusSearchField()
+      check(home.searchOverlay.isOpen && !home.searchOverlay.isHidden, "search overlay opens")
+      home.searchOverlay.searchField.stringValue = "OTHER"
+      home.searchOverlay.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+      check(home.searchOverlay.results.contains { $0.profile.id == other.id && $0.kind == .title }, "overlay live case-insensitive title search")
+      home.searchOverlay.searchField.stringValue = "일치하지 않는 검색어"
+      home.searchOverlay.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+      check(home.searchOverlay.results.isEmpty, "overlay search empty state")
       let editor = NSTextView()
-      home.searchField.stringValue = "Other"
-      check(home.control(home.searchField, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))), "Escape handles search")
-      check(home.query.isEmpty && delegate.window.firstResponder === card.openButton, "Escape clears and focuses list")
+      check(home.searchOverlay.control(home.searchOverlay.searchField, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))), "first Escape clears query")
+      check(home.query.isEmpty && home.searchOverlay.isOpen, "first Escape keeps overlay open")
+      check(home.searchOverlay.control(home.searchOverlay.searchField, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))), "second Escape closes overlay")
+      check(!home.searchOverlay.isOpen && delegate.window.firstResponder === card.openButton, "second Escape focuses list")
       delegate.buildMenu()
-      let find = NSApp.mainMenu?.items[1].submenu?.items.first { $0.title == "Find" }?.submenu?.items.first
-      check(find?.keyEquivalent == "f" && find?.keyEquivalentModifierMask == .command, "Command-F menu binding")
-      check(find?.action == #selector(FlowApp.focusHomeSearch) && find?.target === delegate, "Command-F target")
+      let findMenu = NSApp.mainMenu?.items[1].submenu?.items.first { $0.title == "Find" }?.submenu
+      let find = findMenu?.items.first { $0.keyEquivalent == "f" }
+      let quick = findMenu?.items.first { $0.keyEquivalent == "k" }
+      check(find?.keyEquivalentModifierMask == .command && find?.action == #selector(FlowApp.focusHomeSearch) && find?.target === delegate, "Command-F menu binding")
+      check(quick?.keyEquivalentModifierMask == .command && quick?.action == #selector(FlowApp.focusHomeSearch) && quick?.target === delegate, "Command-K menu binding")
       check(NSApp.sendAction(#selector(FlowApp.focusHomeSearch), to: find?.target, from: find), "Command-F dispatch")
-      check(delegate.window.firstResponder === home.searchField || (home.searchField.currentEditor() != nil && delegate.window.firstResponder === home.searchField.currentEditor()), "Command-F search focus")
-      check(home.control(home.searchField, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))), "empty Escape")
-      check(delegate.window.firstResponder === card.openButton, "empty Escape focuses list")
+      check(home.searchOverlay.isOpen, "Command-F opens search overlay")
+      home.clearSearch()
+      check(!home.searchOverlay.isOpen && delegate.window.firstResponder === card.openButton, "clearSearch closes overlay and focuses list")
       delegate.settings = Settings(); delegate.populate()
-      check(home.documentCount.stringValue == "0" && delegate.status.stringValue.contains("아직 등록된 문서"), "library empty differs from search empty")
-      check(!emptyAdd.isHidden && clear.isHidden && (emptyAdd as! NativeDesignButton).designRole == .primary, "library empty primary CTA")
+      let emptyAdd = home.banner.subviews.first { $0.identifier?.rawValue == "home.emptyAdd" }!
+      check(home.cards.isEmpty && delegate.status.stringValue.contains("아직 등록된 문서"), "library empty state")
+      check(!emptyAdd.isHidden && (emptyAdd as! NativeDesignButton).designRole == .primary, "library empty primary CTA")
       check(!delegate.window.isVisible, "offscreen search")
     case "library-cards":
       let home = delegate.homeView!
@@ -1372,8 +1368,9 @@ struct FlowAppTests {
       home.scrollView.contentView.scroll(to: NSPoint(x: 0, y: 150))
       let offset = home.scrollView.contentView.bounds.origin
       delegate.refreshHomeStatus()
-      check(!home.refreshButton.isEnabled && home.refreshButton.attributedTitle.string == "상태 확인 중…", "refresh pending feedback")
+      check(home.isRefreshing && home.pullIndicator.isRefreshing && !home.pullIndicator.isHidden, "pull-to-refresh orbital pending feedback")
       waitUntil("refresh complete") { !delegate.refreshingStatus }
+      check(!home.isRefreshing && !home.pullIndicator.isRefreshing, "pull-to-refresh orbital clears on completion")
       check(home.cards[other.id] === card && delegate.window.firstResponder === card.overflowButton, "refresh preserves keyed focus")
       check(home.scrollView.contentView.bounds.origin == offset && delegate.lastStatusCheck != nil, "refresh preserves scroll")
       for width: CGFloat in [520, 1200] {
@@ -1952,6 +1949,95 @@ struct FlowAppTests {
       check(appCard.needsDisplay, "app settings card did not refresh appearance")
       check(delegate.fields.values.allSatisfy { !$0.isEnabled }, "empty project fields disabled")
       delegate.closeSettings()
+    case "home-ux-improvements":
+      let home = delegate.homeView!
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      // 1. Bespoke CGContext icons render and retint
+      let lightPref = NativeAppDesign.Preferences(theme: .light)
+      let darkPref = NativeAppDesign.Preferences(theme: .dark)
+      check(NativeBrandMark.searchLoupeImage(preferences: lightPref).tiffRepresentation!
+        != NativeBrandMark.searchLoupeImage(preferences: darkPref).tiffRepresentation!, "search loupe retints")
+      check(NativeBrandMark.constellationGraphImage(preferences: lightPref).tiffRepresentation!
+        != NativeBrandMark.constellationGraphImage(preferences: darkPref).tiffRepresentation!, "constellation graph retints")
+      check(NativeBrandMark.vernierSliderImage(preferences: lightPref).tiffRepresentation!
+        != NativeBrandMark.vernierSliderImage(preferences: darkPref).tiffRepresentation!, "vernier slider retints")
+      check(NativeBrandMark.pdfFolioImage(preferences: lightPref).tiffRepresentation!
+        != NativeBrandMark.pdfFolioImage(preferences: darkPref).tiffRepresentation!, "pdf folio retints")
+
+      // 2. Prose-only Typst scanner skips directives, comments, and code blocks
+      let typstSample = """
+      #let hidden_macro = 42
+      #set page(margin: 2cm)
+      #show heading: it => it
+      // hidden_line_comment
+      /* hidden_block_comment */
+      ```typ
+      let hidden_code_block = true
+      ```
+      = Sobolev Spaces <sec:sobolev>
+      Weak derivatives define Sobolev regularity in L2 theory.
+      """
+      let passages = NativeTypstProseScanner.extractProse(from: typstSample)
+      let combinedProse = passages.map(\.text).joined(separator: " ")
+      check(combinedProse.contains("Sobolev Spaces") && combinedProse.contains("Weak derivatives"), "prose scanner keeps headings and body")
+      check(!combinedProse.contains("hidden_macro") && !combinedProse.contains("hidden_line_comment")
+        && !combinedProse.contains("hidden_block_comment") && !combinedProse.contains("hidden_code_block"),
+        "prose scanner excludes directives, comments, and code blocks")
+
+      // 3. Math-Block Area Graph builder extracts areas, exportable nodes, internal + cross-project edges
+      let p1Typ = root.appendingPathComponent("graph1")
+      let p2Typ = root.appendingPathComponent("graph2")
+      try FileManager.default.createDirectory(at: p1Typ, withIntermediateDirectories: true)
+      try FileManager.default.createDirectory(at: p2Typ, withIntermediateDirectories: true)
+      try """
+      = PDE
+      $ Delta u = 0 $ <eq:laplace>
+      By @eq:laplace and #project-ref("other-key", <thm:fourier>). <thm:harmonic>
+      <flow-native-annotation-1>
+      <mannot-scope-9>
+      """.write(to: p1Typ.appendingPathComponent("main.typ"), atomically: true, encoding: .utf8)
+      try """
+      = Fourier
+      Fourier inversion holds. <thm:fourier>
+      """.write(to: p2Typ.appendingPathComponent("main.typ"), atomically: true, encoding: .utf8)
+      var g1 = profile; g1.root = p1Typ.path; g1.entry = "main.typ"; g1.projectRefKey = "pde-key"
+      var g2 = other; g2.root = p2Typ.path; g2.entry = "main.typ"; g2.projectRefKey = "other-key"
+      let graph = NativeHomeGraphIndex.build(profiles: [g1, g2], catalog: nil)
+      check(graph.areas.count == 2, "two project areas")
+      check(graph.nodes.contains { $0.label == "eq:laplace" && $0.kind == .equation }, "equation node extracted")
+      check(graph.nodes.contains { $0.label == "thm:fourier" && $0.kind == .theorem && $0.inDegree == 1 }, "cross-project target inDegree")
+      check(!graph.nodes.contains { $0.label.hasPrefix("flow-native-annotation-") || $0.label.hasPrefix("mannot-scope-") }, "mannot tags excluded")
+      check(graph.edges.contains { $0.crossProject && $0.targetID == "\(g2.id)::thm:fourier" }, "cross-project edge extracted")
+      check(graph.edges.contains { !$0.crossProject && $0.targetID == "\(g1.id)::eq:laplace" }, "internal @label edge extracted")
+
+      // 4. Graph view toggle via header button and back button
+      home.toggleGraphMode()
+      check(home.isGraphMode && !home.graphView.isHidden && home.scrollView.isHidden, "graph mode opens")
+      home.graphView.backButton.performClick(nil)
+      check(!home.isGraphMode && home.graphView.isHidden && !home.scrollView.isHidden, "back button returns to library")
+
+      // 5. 3-zone project popover: PDF row text, inline rename, and defaultViewer persist without service restart
+      let beforeActions = services.actions.count
+      services.setRunningExternally(profile, running: true)
+      let popover = NativeProjectSettingsPopover(profile: profile, preferences: lightPref)
+      let popoverTexts = allDescendants(of: popover.popover.contentViewController!.view).compactMap { ($0 as? NSTextField)?.stringValue }
+      check(popoverTexts.contains("PDF") && !popoverTexts.contains { $0.contains("Paged") }, "PDF label never says Paged")
+      var savedName: String?
+      var savedViewer: String?
+      popover.onSaveName = { _, name in savedName = name }
+      popover.onChangeDefaultViewer = { _, viewer in savedViewer = viewer }
+      popover.nameField.stringValue = "Typst always preview · Renamed PDE"
+      check(popover.control(popover.nameField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:))), "Enter commits inline rename")
+      check(savedName == "Renamed PDE", "inline rename sanitizes legacy prefix")
+      popover.defaultViewerControl.selectedSegment = 1
+      _ = popover.defaultViewerControl.sendAction(popover.defaultViewerControl.action, to: popover.defaultViewerControl.target)
+      check(savedViewer == "pdf", "defaultViewer segmented control emits pdf")
+
+      // Persist metadata via FlowApp without restarting running LaunchAgents
+      delegate.updateProjectMetadata(profile: profile, name: "Renamed PDE", defaultViewer: "pdf")
+      waitUntil("metadata saved") { !delegate.mutating && delegate.settings.profiles.first(where: { $0.id == profile.id })?.name == "Renamed PDE" }
+      check(delegate.settings.profiles.first(where: { $0.id == profile.id })?.defaultViewer == "pdf", "defaultViewer persisted in settings")
+      check(services.actions.count == beforeActions, "metadata update must not stop or restart LaunchAgents (got \(services.actions))")
     case "render":
       delegate.session.reportFailure(
         FlowError(

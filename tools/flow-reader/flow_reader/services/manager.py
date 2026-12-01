@@ -181,6 +181,9 @@ class ReaderManager:
             if (not isinstance(extra_fonts, list) or len(extra_fonts) > 32
                     or any(not isinstance(font, str) or not font.strip() for font in extra_fonts)):
                 raise ValueError("Reader extraFonts must contain at most 32 font paths")
+            default_viewer = service.get("defaultViewer")
+            if default_viewer is not None and default_viewer not in {"html", "pdf"}:
+                raise ValueError("Reader defaultViewer must be 'html' or 'pdf'")
             if parent_id not in change_files:
                 plan = json.loads(run([config["flowManager"], "--launch-plan", parent_id]))
                 if not isinstance(plan, dict) or ("environment" in plan and not isinstance(plan["environment"], dict)):
@@ -200,6 +203,8 @@ class ReaderManager:
                        "development": bool(service.get("development", False)),
                        "semanticCanvases": semantic_canvases,
                        "fonts": list(dict.fromkeys([*parent["fonts"], *extra_fonts]))}
+            if default_viewer is not None:
+                profile["defaultViewer"] = default_viewer
             if change_files[parent_id]:
                 profile["changeFile"] = change_files[parent_id]
             result.append(profile)
@@ -214,6 +219,51 @@ class ReaderManager:
                 profile.update(legacyPort=profile["port"], legacyPublicURL=profile["publicURL"],
                                port=shared["port"], publicURL=shared["publicURL"], shared=True,
                                label=LABEL_PREFIX + "shared")
+            covered_parents = {profile["parentID"] for profile in result}
+            for parent in parents:
+                parent_id = parent["id"]
+                if parent_id in covered_parents:
+                    continue
+                base = parent_id[:57] + "-reader"
+                identifier = base
+                suffix = 2
+                while identifier in ids:
+                    tag = f"-{suffix}"
+                    identifier = f"{parent_id[:64 - len('-reader') - len(tag)]}-reader{tag}"
+                    suffix += 1
+                focus_file = Path(self.data / "documents" / identifier / "focus.json")
+                if str(focus_file.resolve()) in focus_files:
+                    raise ValueError("Reader focusFile must be absolute and separate from other services")
+                focus_files.add(str(focus_file.resolve()))
+                if parent_id not in change_files:
+                    plan = json.loads(run([config["flowManager"], "--launch-plan", parent_id]))
+                    if not isinstance(plan, dict) or ("environment" in plan and not isinstance(plan["environment"], dict)):
+                        raise ValueError("Invalid Flow parent launch plan")
+                    environment = plan.get("environment", {})
+                    change_file = environment.get("TINYMIST_PREVIEW_CHANGE_FILE")
+                    if "TINYMIST_PREVIEW_CHANGE_FILE" in environment:
+                        if not isinstance(change_file, str) or not Path(change_file).is_absolute():
+                            raise ValueError("Flow parent changeFile must be absolute")
+                        change_file = str(Path(change_file).resolve())
+                    change_files[parent_id] = change_file
+                profile = {**parent, "id": identifier, "parentID": parent_id,
+                           "name": parent["name"] + " · Reader",
+                           "port": shared["port"],
+                           "legacyPort": None,
+                           "legacyPublicURL": "",
+                           "focusFile": str(focus_file.resolve()),
+                           "label": LABEL_PREFIX + "shared",
+                           "publicURL": shared["publicURL"],
+                           "shared": True,
+                           "autoProvisioned": True,
+                           "originalURL": parent.get("publicURL") or f"http://127.0.0.1:{parent['port']}/",
+                           "development": False,
+                           "semanticCanvases": False,
+                           "fonts": list(dict.fromkeys(parent.get("fonts", [])))}
+                if change_files.get(parent_id):
+                    profile["changeFile"] = change_files[parent_id]
+                result.append(profile)
+                ids.add(identifier)
         return result
 
     def reader_label(self, identifier):

@@ -131,4 +131,32 @@ struct ProjectService {
     }
     return next
   }
+
+  /// Validates and atomically persists lightweight metadata (`name` and/or `defaultViewer`)
+  /// without stopping or restarting running LaunchAgents.
+  func updateMetadata(
+    id: String,
+    name: String? = nil,
+    defaultViewer: String? = nil,
+    in settings: Settings
+  ) throws -> Settings {
+    let existing = try settings.profile(id)
+    let index = settings.profiles.firstIndex(where: { $0.id == id })!
+    var updated = existing
+    if let name {
+      let cleaned = Profile.sanitizedDisplayName(name)
+      try require(!cleaned.isEmpty, "프로젝트 이름을 입력하세요.")
+      updated.name = cleaned
+    }
+    if let defaultViewer {
+      let normalized = defaultViewer.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      try require(normalized == "html" || normalized == "pdf", "기본 뷰어 설정이 올바르지 않습니다.")
+      updated.defaultViewer = normalized
+    }
+    var next = settings
+    next.profiles[index] = updated
+    try next.validate()
+    try store.save(next)
+    return next
+  }
 }

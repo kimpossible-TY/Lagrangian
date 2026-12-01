@@ -26,7 +26,13 @@ struct SettingsStore: SettingsPersisting {
       guard fileManager.fileExists(atPath: file.path) else { return Settings() }
       data = try Data(contentsOf: file)
     }
-    let settings = try JSONDecoder().decode(Settings.self, from: data)
+    var settings = try JSONDecoder().decode(Settings.self, from: data)
+    for index in settings.profiles.indices {
+      let sanitized = Profile.sanitizedDisplayName(settings.profiles[index].name)
+      if !sanitized.isEmpty {
+        settings.profiles[index].name = sanitized
+      }
+    }
     try settings.validate()
     return settings
   }

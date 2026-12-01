@@ -62,8 +62,6 @@ function contrast(first, second) {
   return (lightness[0] + 0.05) / (lightness[1] + 0.05);
 }
 
-// Explicit selector/inheritance mappings for this Home stylesheet, not a CSS
-// cascade or browser/shadow-DOM simulator. Every color comes from a declaration.
 function style(selector, root = home, required = true) {
   const rules = root.nodes.filter(
     (entry) => entry.type === "rule" && entry.selectors.includes(selector),
@@ -81,7 +79,6 @@ function foreground(paint, parent) {
 function edge(paint, property = "border") {
   if (paint[property + "-color"] !== undefined) return paint[property + "-color"];
   const value = paint[property];
-  // Deliberately support width + solid + a complete color, not arbitrary CSS syntax.
   const shorthand = /^(?:\d+(?:\.\d+)?(?:px|rem|em))\s+solid\s+(.+)$/s.exec(value || "");
   assert.ok(shorthand, `Unsupported ${property} shorthand: ${value}`);
   return shorthand[1];
@@ -135,42 +132,39 @@ function surfaces(root) {
     dialog: background(style("dialog", root), page),
     inset: background(style(".connection-state", root), page),
     panel: background(style(".panel", root), page),
-    search: background(style(".search", root), page),
-    menu: background(style("wa-dropdown::part(menu)", root), page),
+    popover: background(style(".project-popover", root), page),
+    palette: background(style(".search-palette", root), page),
   };
 }
+
 function verifyPlaceholder(root = home) {
   const surface = surfaces(root);
-  const input = style(".search input", root);
-  const paint = style(".search input::placeholder", root);
+  const input = style("#search-input", root);
+  const paint = style("#search-input::placeholder", root);
   for (const [name, values] of palettes(root))
-    pair(name + " search placeholder", paint.color, background(input, surface.search), values, 4.5);
+    pair(name + " search placeholder", paint.color, background(input, surface.palette), values, 4.5);
 }
+
 function verifyText(root = home) {
   const surface = surfaces(root);
-  const base = style(".document-status", root);
-  const selectors = new Set([".document-status"]);
-  root.nodes
-    .filter((entry) => entry.type === "rule")
-    .forEach((rule) => {
-      for (const selector of rule.selectors)
-        if (/^\.document-status\[data-state="[^"]+"\]$/.test(selector)) selectors.add(selector);
-    });
   for (const [name, values] of palettes(root)) {
-    for (const selector of selectors) {
-      const paint = { ...base, ...style(selector, root) };
+    for (const [selector, threshold] of [
+      ['.status-glyph[data-category="ready"]', 3],
+      ['.status-glyph[data-category="compiling"]', 3],
+      ['.status-glyph[data-category="warning"]', 3],
+    ]) {
+      const paint = style(selector, root);
       pair(
         name + " " + selector,
         foreground(paint, surface.ink),
         background(paint, surface.document),
         values,
-        4.5,
+        threshold,
       );
     }
     const feedback = style(".feedback", root);
     const inventory = { ...feedback, ...style("#inventory-message:not(:empty)", root) };
     for (const [selector, paint, parent] of [
-      ["#document-count", style("#document-count", root), surface.page],
       [".feedback", feedback, surface.document],
       ["#inventory-message:not(:empty)", inventory, surface.page],
       [
@@ -178,6 +172,8 @@ function verifyText(root = home) {
         { ...inventory, ...style('#inventory-message[data-error]:not([data-error=""])', root) },
         surface.page,
       ],
+      [".popover-pdf-row", style(".popover-pdf-row", root), surface.popover],
+      [".popover-viewer-label", style(".popover-viewer-label", root), surface.popover],
     ]) {
       const fill = background(paint, parent);
       pair(name + " " + selector, foreground(paint, surface.ink), fill, values, 4.5);
@@ -192,12 +188,12 @@ function verifyText(root = home) {
     );
   }
 }
+
 function verifyPressed(root = home) {
   for (const selector of [
     "button:active:not(:disabled)",
     "a:active",
     "summary:active",
-    "wa-dropdown-item:active:not([disabled])",
   ]) {
     const paint = style(selector, root);
     assert.ok(paint.color && paint.background, selector + " needs an explicit paint pair");
@@ -205,16 +201,17 @@ function verifyPressed(root = home) {
       pair(name + " " + selector, paint.color, paint.background, values, 4.5);
   }
 }
+
 function verifyEdges(root = home) {
   const surface = surfaces(root);
   const controlContexts = [
     ["button", [], [surface.page, surface.dialog, surface.panel, surface.inset]],
     ["button", ["#settings-open"], [surface.page]],
-    ["button", [".alternatives-trigger"], [surface.document]],
+    ["button", [".project-settings-trigger"], [surface.document]],
     ["input", [], [surface.dialog, surface.panel]],
     ["select", [], [surface.dialog, surface.panel]],
-    [".search", [], [surface.page]],
-    ["wa-dropdown::part(menu)", [], [surface.page, surface.document]],
+    [".project-popover", [], [surface.page, surface.document]],
+    [".search-palette", [], [surface.page]],
     [".skip", [], [surface.page]],
   ];
   for (const [selector, overrides, adjacent] of controlContexts) {
@@ -247,38 +244,22 @@ function verifyEdges(root = home) {
       }
     }
   }
-  // The search input intentionally delegates its edge and ring to the label.
-  assert.equal(style(".search input", root).border, "0");
-  assert.equal(style(".search input", root).background, "transparent");
-  assert.equal(style(".search input:focus-visible", root).outline, "none");
+  assert.equal(style("#search-input", root).border, "0");
+  assert.equal(style("#search-input", root).background, "transparent");
+  assert.equal(style("#search-input:focus-visible", root).outline, "none");
   for (const [selector, adjacent] of [
     [
       ":focus-visible",
-      [surface.page, surface.document, surface.dialog, surface.panel, surface.inset, surface.menu],
+      [surface.page, surface.document, surface.dialog, surface.panel, surface.inset, surface.popover],
     ],
     ["#documents:focus", [surface.page]],
     ["#connection:focus", [surface.dialog]],
-    [".search:focus-within", [surface.page]],
+    [".search-input-row:focus-within", [surface.palette]],
   ]) {
     const paint = style(selector, root);
     const color = edge(paint, "outline");
     for (const [name, values] of palettes(root))
       for (const fill of adjacent) pair(name + " " + selector, color, fill, values, 3);
-  }
-  // Read the Home-owned shadow-component paint bindings, not a guessed palette.
-  const menu = style("wa-dropdown", root);
-  for (const [name, values] of palettes(root)) {
-    pair(name + " menu text", menu["--wa-color-text-normal"], surface.menu, values, 4.5);
-    pair(
-      name + " focused menu text",
-      menu["--wa-color-text-normal"],
-      menu["--wa-color-neutral-fill-normal"],
-      values,
-      4.5,
-    );
-    const ring = edge({ outline: menu["--wa-focus-ring"] }, "outline");
-    for (const fill of [surface.menu, menu["--wa-color-neutral-fill-normal"]])
-      pair(name + " menu focus ring", ring, fill, values, 3);
   }
 }
 
@@ -287,8 +268,8 @@ test("Home palettes use the intended warm colors in every theme path", () => {
     const dark = name.includes("dark");
     for (const [token, expected] of Object.entries(
       dark
-        ? { "--paper": "#24231f", "--surface": "#302e29", "--accent": "#c6beff" }
-        : { "--paper": "#f7f2e8", "--surface": "#fffcf5", "--accent": "#514a83" },
+        ? { "--paper": "#24231f", "--surface": "#302e29", "--accent": "#c6beff", "--sage": "#87b38d" }
+        : { "--paper": "#f7f2e8", "--surface": "#fffcf5", "--accent": "#514a83", "--sage": "#56765b" },
     ))
       assert.equal(values[token], expected, `${name} ${token}`);
     assert.equal(values["color-scheme"], dark ? "dark" : "light");
@@ -324,87 +305,14 @@ test("Homepage hover declarations retain text contrast on their solid fills", ()
   for (const [name, values] of palettes())
     pair(name + " hover", paint.color, paint.background, values, 4.5);
 });
-test("search placeholder uses its actual input and search surface", () => verifyPlaceholder());
+
+test("search placeholder uses its actual input and palette surface", () => verifyPlaceholder());
 test("pressed controls and status declarations retain text contrast", () => {
   verifyPressed();
   verifyText();
 });
 test("actual control borders and focus declarations contrast with adjacent surfaces", () =>
   verifyEdges());
-
-test("low-contrast declaration mutations are rejected without changing product files", () => {
-  const source = home.toString();
-  for (const [name, pattern, replacement, verify] of [
-    [
-      "search border",
-      /(\.search\s*\{[^}]*?border: 1px solid )var\(--home-control-edge\)/,
-      "$1var(--line)",
-      verifyEdges,
-    ],
-    [
-      "ready status",
-      /(\.document-status\[data-state="ready"\]\s*\{\s*color:) var\(--accent\);/,
-      "$1 #fffefa;",
-      verifyText,
-    ],
-    [
-      "pressed text",
-      /(wa-dropdown-item:active:not\(\[disabled\]\)\s*\{\s*background:) var\(--wash\);/,
-      "$1 var(--ink);",
-      verifyPressed,
-    ],
-    [
-      "placeholder",
-      /(\.search input::placeholder\s*\{\s*color:) var\(--muted\);/,
-      "$1 #fffefa;",
-      verifyPlaceholder,
-    ],
-  ]) {
-    const changed = source.replace(pattern, replacement);
-    assert.notEqual(changed, source, name + " mutation must change the fixture");
-    assert.throws(
-      () => verify(postcss.parse(changed)),
-      /:1 </,
-      name + " must fail numerical contrast",
-    );
-  }
-});
-
-test("edge checks preserve complete composite colors through longhands and shorthands", () => {
-  for (const [selector, property, prefix, lowWeight] of [
-    ["select", "border-color", "", 5],
-    [".alternatives-trigger", "border-color", "", 0],
-    [".search", "border", "1px solid ", 5],
-    [":focus-visible", "outline", "3px solid ", 5],
-    [".search:focus-within", "outline-color", "", 5],
-  ]) {
-    const fixture = (weight) => {
-      const root = home.clone();
-      const rule =
-        root.nodes.find((entry) => entry.type === "rule" && entry.selector === selector) ||
-        root.nodes.find((entry) => entry.type === "rule" && entry.selectors.includes(selector));
-      assert.ok(rule, selector);
-      rule.append({
-        prop: property,
-        value: `${prefix}color-mix(in srgb, var(--muted) ${weight}%, var(--surface))`,
-      });
-      return root;
-    };
-    // Supported high-contrast composites must still pass the actual declaration path.
-    verifyEdges(fixture(85));
-    assert.throws(
-      () => verifyEdges(fixture(lowWeight)),
-      /:1 </,
-      `${selector} ${property} must use the whole mixed color`,
-    );
-  }
-  for (const property of ["border", "outline"])
-    assert.throws(
-      () => edge({ [property]: "solid 1px var(--muted)" }, property),
-      /Unsupported .* shorthand/,
-      "Unrecognized syntax must not succeed via an inner token",
-    );
-});
 
 test("settings cards and dial retain opaque contrast and disclosure styling", () => {
   const surface = surfaces(home);

@@ -8,6 +8,8 @@ from urllib.parse import unquote, urlsplit
 from flow_reader.server.home import handler_for_home
 from flow_reader.server.http import handler_for, reject_get_body
 from flow_reader.services.homepage import document_prefix, preview_prefix, reader_url
+from flow_reader.services.home_search import HomeSearchIndex
+from flow_reader.services.home_graph import HomeGraphIndex
 
 
 def peer_registry(documents, profiles=(), parents=()):
@@ -60,10 +62,14 @@ def redirect(handler, destination):
 
 
 def handler_for_reader(documents, inventory, account, *, capability, ingress="admin", public_origin=None,
-                       previews=None, preview_parents=None, peer_lookup=None):
+                       previews=None, preview_parents=None, peer_lookup=None,
+                       search_index=None, graph_index=None):
     """Documents map stable manager IDs to ReaderStates, never filesystem paths."""
+    search = search_index if search_index is not None else HomeSearchIndex(inventory, documents)
+    graph = graph_index if graph_index is not None else HomeGraphIndex(inventory, documents)
     home = handler_for_home(inventory, account, capability=capability,
-                            ingress=ingress, public_origin=public_origin)
+                            ingress=ingress, public_origin=public_origin,
+                            search_index=search, graph_index=graph)
     if peer_lookup is None:
         loaded = getattr(inventory, "loaded", None)
         peer_lookup = peer_registry(documents, loaded[1] if loaded else (), loaded[0] if loaded else ())

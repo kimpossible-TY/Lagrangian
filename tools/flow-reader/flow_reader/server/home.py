@@ -6,7 +6,8 @@ from http.cookies import SimpleCookie, CookieError
 from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
-from urllib.parse import urlsplit
+import re
+from urllib.parse import parse_qs, urlsplit
 
 from flow_reader.resources import READER_ROOT
 from flow_reader.server.assets import CONTENT_TYPES
@@ -14,6 +15,8 @@ from flow_reader.server.http import reject_get_body, send_transport_headers, sta
 from flow_reader.services.homepage import LOOPBACK_HOST, reader_url
 from flow_reader.services.chat_auth import ChatProviderError
 from flow_reader.services.home_account import OAUTH_OPERATIONS
+from flow_reader.services.home_search import DEFAULT_LIMIT, HomeSearchIndex
+from flow_reader.services.home_graph import HomeGraphIndex
 from flow_reader.services.chat_storage import private_file
 
 
@@ -42,7 +45,11 @@ def home_assets():
     return result
 
 
-def handler_for_home(inventory, account, *, ingress="admin", public_origin=None, capability=""):
+PROJECT_ROUTE_PATTERN = re.compile(r"/api/home/projects/([a-z0-9][a-z0-9-]{0,63})")
+
+
+def handler_for_home(inventory, account, *, ingress="admin", public_origin=None, capability="",
+                     search_index=None, graph_index=None):
     if ingress not in {"admin", "proxy"}:
         raise ValueError("Unknown ingress")
     if ingress == "proxy" and (not public_origin or not reader_url(public_origin)
@@ -50,6 +57,8 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
         raise ValueError("Proxy requires an exact HTTPS origin")
     assets = home_assets()
     cookie_name = "ReaderHomeAdmin" if ingress == "admin" else "__Secure-ReaderHomeView"
+    search = search_index if search_index is not None else HomeSearchIndex(inventory)
+    graph = graph_index if graph_index is not None else HomeGraphIndex(inventory)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -126,15 +135,31 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
                 return
             if not self.trusted():
                 return self.respond({"error": "Unrecognized host"}, 421)
-            path = urlsplit(self.path).path
+            parsed = urlsplit(self.path)
+            path = parsed.path
             # No host callback, document shell, worker or offline fallback.
-            if path in assets and not urlsplit(self.path).query:
-                asset = assets[path]
+            if (path in assets or path == "/graph") and not parsed.query:
+                asset = assets["/index.html"] if path == "/graph" else assets[path]
                 payload, compressed = static_asset_payload(asset, self.headers)
                 return self.respond(payload, mime=CONTENT_TYPES[asset.suffix], compressed=compressed)
             try:
                 if path in {"/api/home/documents", "/api/home/status"}:
                     return self.respond(inventory.snapshot(local=self.eligible()))
+                if path == "/api/home/search":
+                    params = parse_qs(parsed.query, keep_blank_values=True, max_num_fields=8)
+                    query = params.get("q", [""])[0]
+                    scope = params.get("scope", ["all"])[0] or "all"
+                    raw_limit = params.get("limit", [str(DEFAULT_LIMIT)])[0]
+                    try:
+                        limit = int(raw_limit) if raw_limit else DEFAULT_LIMIT
+                    except ValueError:
+                        return self.respond({"error": "Invalid search limit"}, 400)
+                    try:
+                        return self.respond(search.search(query, scope=scope, limit=limit, local=self.eligible()))
+                    except ValueError:
+                        return self.respond({"error": "Invalid search request"}, 400)
+                if path == "/api/home/graph":
+                    return self.respond(graph.graph(local=self.eligible()))
                 if path == "/api/home/account":
                     return self.respond({**account.status(self.handle_cookie(), ingress, self.origin(),
                         eligible=self.capability_valid()), "eligible": self.eligible()})
@@ -148,7 +173,8 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
             if not self.trusted():
                 return self.respond({"error": "Unrecognized host"}, 421)
             path = self.path
-            if path not in {"/api/home/session", "/api/home/account"}:
+            project_match = PROJECT_ROUTE_PATTERN.fullmatch(path)
+            if path not in {"/api/home/session", "/api/home/account"} and not project_match:
                 return self.respond({"error": "Not found"}, 404)
             if len(self.headers.get_all("Origin", [])) != 1 or self.headers["Origin"] != self.origin():
                 return self.respond({"error": "Exact same origin required"}, 403)
@@ -168,24 +194,40 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
                 if not isinstance(request, dict):
                     raise ValueError("Invalid object")
                 handle = self.handle_cookie()
-                if path.endswith("/session"):
+                if path == "/api/home/session":
+                    purpose = request.get("purpose")
                     supplied = self.headers.get("X-Reader-Host-Capability", "")
                     management = self.capability_valid()
                     if supplied and not management:
                         return self.respond({"error": "이 Mac의 현재 확인값이 필요합니다."}, 403)
-                    oauth = request.get("purpose") == "oauth"
+                    if purpose == "project-settings":
+                        handle, result = account.create(handle, ingress, self.origin(), project_settings=True)
+                        return self.respond(result, cookie=handle)
+                    oauth = purpose == "oauth"
                     if oauth and not self.eligible():
                         return self.respond({"error": "이 Mac에서만 로그인하거나 로그아웃할 수 있습니다."}, 403)
                     handle, result = account.create(handle, ingress, self.origin(), manage=management, oauth=oauth)
-                else:
-                    operation = request.get("operation")
-                    oauth_only = operation in OAUTH_OPERATIONS and not (
-                        operation == "login" and request.get("registration"))
-                    if not (self.eligible() if oauth_only else self.capability_valid()):
-                        return self.respond({"error": "이 Mac에서만 계정을 관리할 수 있습니다."}, 403)
-                    handle, result = account.mutate(handle, self.headers.get("X-Reader-CSRF", ""), ingress,
-                        self.origin(), operation, request.get("registration"))
+                    return self.respond(result, cookie=handle)
+                if project_match:
+                    account.verify_project_settings(handle, self.headers.get("X-Reader-CSRF", ""), ingress, self.origin())
+                    if not request or set(request) - {"name", "defaultViewer"}:
+                        raise ValueError("Invalid project settings request")
+                    updated = inventory.update_project(
+                        project_match.group(1),
+                        name=request.get("name"),
+                        default_viewer=request.get("defaultViewer"),
+                    )
+                    return self.respond(updated)
+                operation = request.get("operation")
+                oauth_only = operation in OAUTH_OPERATIONS and not (
+                    operation == "login" and request.get("registration"))
+                if not (self.eligible() if oauth_only else self.capability_valid()):
+                    return self.respond({"error": "이 Mac에서만 계정을 관리할 수 있습니다."}, 403)
+                handle, result = account.mutate(handle, self.headers.get("X-Reader-CSRF", ""), ingress,
+                    self.origin(), operation, request.get("registration"))
                 return self.respond(result, cookie=handle)
+            except KeyError:
+                return self.respond({"error": "Project not found"}, 404)
             except PermissionError:
                 return self.respond({"error": "Mac 확인 세션이 만료되었습니다. 다시 확인하세요."}, 403, cookie="")
             except (ValueError, TypeError, UnicodeError):

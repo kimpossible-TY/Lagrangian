@@ -1,23 +1,28 @@
 import { readerLink } from "../ui/reader-links.js";
+import {
+  createArrowUpRightIcon,
+  createPdfFolioIcon,
+  createPencilIcon,
+  createVernierSliderIcon,
+  sanitizeProjectName,
+  updateStatusGlyph,
+} from "./icons.js";
+import { initPullToRefresh } from "./pull-refresh.js";
+import { initSearchOverlay } from "./search.js";
+import { initGraphView } from "./graph.js";
 
 const $ = (id) => document.getElementById(id);
-const labels = {
-  ready: "웹 뷰어 준비됨",
-  stopped: "서비스 중지됨",
-  compiling: "문서 준비 중",
-  unavailable: "읽을 문서가 아직 없습니다",
-  unknown: "상태 미확인",
-  stale: "이전 관찰 · 재확인 필요",
-};
 const node = (tag, text, className) => {
   const result = document.createElement(tag);
   if (text) result.textContent = text;
   if (className) result.className = className;
   return result;
 };
+
 let documents = [],
   inventoryKnown = false,
   csrf = "",
+  projectSettingsCsrf = "",
   capability = "",
   management = false,
   oauthEligible = false,
@@ -29,6 +34,7 @@ let documents = [],
   timer,
   busy = false,
   polling = false;
+
 const controllers = new Set();
 const channel =
   typeof BroadcastChannel === "function" ? new BroadcastChannel("lagrangian-home-account") : null;
@@ -57,8 +63,9 @@ async function request(path, body, headers = {}) {
     controllers.delete(controller);
   }
 }
+
 const documentCards = new Map();
-let restoringMenuFocus = false;
+let openPopoverRecord = null;
 
 function resetCrossProjectReturn() {
   try {
@@ -69,8 +76,6 @@ function resetCrossProjectReturn() {
   }
 }
 
-// Leave already ordered nodes in place: removing/reinserting a focused link
-// during a status poll would send keyboard focus back to the document body.
 function reconcileChildren(parent, children) {
   const retained = new Set(children);
   for (const child of [...parent.children]) {
@@ -83,411 +88,321 @@ function reconcileChildren(parent, children) {
   }
 }
 
-// Web Awesome 3.14 marks `active` internal: keep this compatibility bridge
-// isolated and let the component update its own roving tabindex.
-function syncMenuFocus(menu) {
-  if (!menu.open) return;
-  const items = [...menu.children].filter((child) => child.localName === "wa-dropdown-item");
-  const focused = document.activeElement;
-  if (!items.includes(focused)) return;
-  for (const item of items) {
-    const shouldBeActive = item === focused;
-    if (item.active !== shouldBeActive) item.active = shouldBeActive;
+function pickPrimaryAndPdf(doc) {
+  const variants = Array.isArray(doc.variants) ? doc.variants : [];
+  const safe = variants
+    .map((v) => ({ kind: v.kind, url: readerLink(v.url) }))
+    .filter((v) => Boolean(v.url));
+  const htmlVariant = safe.find((v) => v.kind === "html") || null;
+  const pdfVariant = safe.find((v) => v.kind === "paged" || v.kind === "pdf") || null;
+  const preferred = doc.defaultViewer === "pdf" ? "pdf" : "html";
+  const primary =
+    preferred === "pdf" ? pdfVariant || htmlVariant || safe[0] || null : htmlVariant || pdfVariant || safe[0] || null;
+  return { primary, htmlVariant, pdfVariant };
+}
+
+async function ensureProjectSettingsCsrf() {
+  if (projectSettingsCsrf) return projectSettingsCsrf;
+  const session = await request("session", { purpose: "project-settings" });
+  projectSettingsCsrf = session.csrf || "";
+  return projectSettingsCsrf;
+}
+
+async function updateProjectSettings(docId, patch) {
+  const token = await ensureProjectSettingsCsrf();
+  try {
+    const result = await request(
+      `projects/${encodeURIComponent(docId)}`,
+      patch,
+      token ? { "X-Reader-CSRF": token } : {},
+    );
+    if (result.csrf) projectSettingsCsrf = result.csrf;
+    return result;
+  } catch (err) {
+    // Retry once if CSRF expired
+    projectSettingsCsrf = "";
+    const fresh = await ensureProjectSettingsCsrf();
+    if (!fresh) throw err;
+    const retry = await request(
+      `projects/${encodeURIComponent(docId)}`,
+      patch,
+      { "X-Reader-CSRF": fresh },
+    );
+    if (retry.csrf) projectSettingsCsrf = retry.csrf;
+    return retry;
   }
 }
 
-function trackPendingFocus(record, target) {
-  const pending = { target, input: false, focusRevision: 0 };
-  pending.outsideFocus = () => {
-    const target = document.activeElement;
-    // Another opening can briefly focus its first item before restoring its
-    // own pending destination. Neither focus represents a new user move.
-    const otherOpening = [...documentCards.values()].find(
-      (other) =>
-        other !== record &&
-        other.lifecycle.showing &&
-        !other.alternatives.open &&
-        target?.parentElement === other.alternatives &&
-        target !== other.trigger &&
-        !other.pending?.input,
-    );
-    if (restoringMenuFocus || otherOpening) return;
-    if (
-      record.pending === pending &&
-      (!record.alternatives.contains(target) || target === record.trigger)
-    )
-      pending.target = target;
-  };
-  pending.outsidePointer = (event) => {
-    if (record.pending === pending && !record.alternatives.contains(event.target)) {
-      pending.target = null;
-      queueMicrotask(() => {
-        if (record.pending === pending && !record.alternatives.contains(document.activeElement))
-          pending.target = document.activeElement;
-      });
-    }
-  };
-  if (record.pending) {
-    document.removeEventListener("focusin", record.pending.outsideFocus, true);
-    document.removeEventListener("pointerdown", record.pending.outsidePointer, true);
+function closeOpenPopover(restoreFocus = false) {
+  if (!openPopoverRecord) return;
+  const record = openPopoverRecord;
+  openPopoverRecord = null;
+  record.popover.hidden = true;
+  record.trigger.setAttribute("aria-expanded", "false");
+  record.exitRename();
+  if (restoreFocus && record.trigger.isConnected) {
+    record.trigger.focus({ preventScroll: true });
   }
-  record.pending = pending;
-  document.addEventListener("focusin", pending.outsideFocus, true);
-  document.addEventListener("pointerdown", pending.outsidePointer, true);
+}
+
+function openPopoverFor(record) {
+  if (openPopoverRecord === record) {
+    closeOpenPopover(false);
+    return;
+  }
+  closeOpenPopover(false);
+  openPopoverRecord = record;
+  record.popoverFeedback.textContent = "";
+  record.popover.hidden = false;
+  record.trigger.setAttribute("aria-expanded", "true");
 }
 
 function documentCard(doc) {
   let record = documentCards.get(doc.id);
+  const cleanName = sanitizeProjectName(doc.name);
   if (!record) {
     const card = node("article", "", "document-card item");
     const info = node("div", "", "document-info");
+    const titleRow = node("div", "", "document-title-row");
+    const statusGlyph = node("span", "", "status-glyph");
     const title = node("h3");
+    const primaryLink = node("a", "", "reader-link");
+    primaryLink.addEventListener("click", resetCrossProjectReturn);
     const plainTitle = node("span");
-    const status = node("p", "", "document-status");
-    const alternatives = node("wa-dropdown", "", "alternatives");
-    alternatives.setAttribute("placement", "bottom-end");
-    alternatives.addEventListener("wa-select", resetCrossProjectReturn);
-    const trigger = node("button", "⋯", "alternatives-trigger");
-    trigger.type = "button";
-    trigger.setAttribute("slot", "trigger");
-    trigger.setAttribute("aria-label", "다른 읽기 방식");
-    alternatives.append(trigger);
-    // Focus caused by a user key/pointer is synchronous; the component's
-    // first-item focus occurs immediately before wa-after-show instead.
-    alternatives.addEventListener("focusin", () => {
-      syncMenuFocus(alternatives);
-      const pending = record.pending;
-      const target = document.activeElement;
-      if (!pending || target === trigger || target?.parentElement !== alternatives) return;
-      if (pending.input) pending.target = target;
-      else {
-        const revision = pending.focusRevision;
-        queueMicrotask(() => {
-          if (
-            record.pending === pending &&
-            pending.focusRevision === revision &&
-            document.activeElement === target
-          )
-            pending.target = target;
-        });
-      }
-    });
-    // The component handles keys on document in the bubble phase.
-    alternatives.addEventListener(
-      "keydown",
-      () => {
-        syncMenuFocus(alternatives);
-        const pending = record.pending;
-        if (!pending) return;
-        const input = {};
-        pending.input = input;
-        queueMicrotask(() => {
-          if (record.pending === pending && pending.input === input) pending.input = false;
-        });
-      },
-      true,
-    );
-    alternatives.addEventListener(
-      "pointerdown",
-      (event) => {
-        const pending = record.pending;
-        if (!pending) return;
-        const item = event.target?.closest?.("wa-dropdown-item");
-        if (item?.parentElement === alternatives) pending.target = item;
-        const input = {};
-        pending.input = input;
-        queueMicrotask(() => {
-          if (record.pending === pending && pending.input === input) pending.input = false;
-        });
-      },
-      true,
-    );
-    // A trigger click during a closing transition is deferred until the
-    // component has finished both outstanding animations and removed its keys.
-    trigger.addEventListener(
-      "click",
-      (event) => {
-        const life = record.lifecycle;
-        if (alternatives.open && life.reopen) {
-          event.preventDefault();
-          event.stopPropagation();
-          life.cancelQueue();
-          if (record.pending) record.pending.target = trigger;
-          return;
-        }
-        if (alternatives.open || (!life.showing && !life.hiding)) return;
-        event.preventDefault();
-        event.stopPropagation();
-        life.reopen = !life.reopen;
-        life.waitingHide = true;
-        if (life.reopen && record.pending?.target === trigger) record.pending.target = null;
-        if (life.reopen) life.watchQueue();
-        else {
-          life.stopQueue();
-          if (record.pending) record.pending.target = trigger;
-        }
-      },
-      true,
-    );
-    alternatives.addEventListener("wa-show", () => {
-      const life = record.lifecycle;
-      if (life.showing || life.hiding) {
-        // A programmatic reopen can reach the component before the trigger
-        // guard. Its active popup causes an early return without key listeners.
-        life.reopen = true;
-        life.waitingHide = true;
-        life.watchQueue();
-        return;
-      }
-      life.showing = true;
-      if (!record.pending) trackPendingFocus(record, null);
-      const pending = record.pending;
-      if (!pending.started) {
-        pending.started = true;
-        return;
-      }
-      // A later opening supersedes any unfinished restoration from an earlier one.
-      record.pending = null;
-      document.removeEventListener("focusin", pending.outsideFocus, true);
-      document.removeEventListener("pointerdown", pending.outsidePointer, true);
-    });
-    alternatives.addEventListener("wa-hide", () => {
-      const life = record.lifecycle;
-      if (life.showing && (!record.pending || record.pending.target === null)) {
-        const focused = document.activeElement;
-        const target = alternatives.contains(focused) && focused !== trigger ? trigger : focused;
-        if (record.pending) record.pending.target = target;
-        else trackPendingFocus(record, target);
-      }
-      life.hiding = true;
-    });
-    alternatives.addEventListener("wa-after-hide", () => {
-      const life = record.lifecycle;
-      life.hiding = false;
-      if (life.waitingHide && alternatives.open) {
-        // The component retained an active popup on its early return. Complete
-        // one more close before reopening through its normal listener setup.
-        life.waitingHide = true;
-        alternatives.open = false;
-        return;
-      }
-      life.waitingHide = false;
-      life.drain();
-    });
-    alternatives.addEventListener("wa-after-show", () => {
-      record.lifecycle.showing = false;
-      if (record.lifecycle.reopen) {
-        if (record.pending) record.pending.focusRevision++;
-        if (alternatives.open && !record.lifecycle.hiding) {
-          record.lifecycle.waitingHide = true;
-          alternatives.open = false;
-        }
-        record.lifecycle.drain();
-        return;
-      }
-      const pending = record.pending;
-      if (!pending) return;
-      record.pending = null;
-      document.removeEventListener("focusin", pending.outsideFocus, true);
-      document.removeEventListener("pointerdown", pending.outsidePointer, true);
-      const target = pending.target;
-      if (target?.isConnected && alternatives.contains(document.activeElement)) {
-        if (target === document.body) document.activeElement.blur();
-        else {
-          restoringMenuFocus = true;
-          try {
-            target.focus({ preventScroll: true });
-          } finally {
-            restoringMenuFocus = false;
-          }
-        }
-        syncMenuFocus(alternatives);
-      }
-    });
-    const observer = new MutationObserver(() => syncMenuFocus(alternatives));
-    observer.observe(alternatives, {
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["tabindex"],
-    });
     const noAddress = node("p", "공개 주소 없음", "feedback");
-    info.append(title, status, noAddress);
-    card.append(info, alternatives);
+
+    titleRow.append(statusGlyph, title);
+    info.append(titleRow, noAddress);
+
+    // Bespoke 2-track Vernier Slider trigger + 3-Zone Borderless Project Settings Popover
+    const anchor = node("div", "", "project-settings-anchor");
+    const trigger = node("button", "", "project-settings-trigger");
+    trigger.type = "button";
+    trigger.setAttribute("aria-haspopup", "dialog");
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.append(createVernierSliderIcon());
+
+    const popover = node("div", "", "project-popover");
+    popover.setAttribute("role", "dialog");
+    popover.hidden = true;
+
+    // Zone 1: Borderless Seamless Inline Title + Edit
+    const zoneTitle = node("div", "", "popover-zone-title");
+    const titleBtn = node("button", "", "popover-title-btn");
+    titleBtn.type = "button";
+    const titleBtnText = node("span", "", "popover-title-text");
+    titleBtn.append(titleBtnText, createPencilIcon());
+
+    const titleEdit = node("div", "", "popover-title-edit");
+    titleEdit.hidden = true;
+    const titleInput = node("input", "", "popover-title-input");
+    titleInput.type = "text";
+    titleInput.setAttribute("aria-label", "프로젝트 이름");
+    const saveBadge = node("button", "↵", "popover-save-badge");
+    saveBadge.type = "button";
+    saveBadge.setAttribute("aria-label", "이름 저장");
+    titleEdit.append(titleInput, saveBadge);
+    zoneTitle.append(titleBtn, titleEdit);
+
+    // Zone 2: Dedicated Full-Width [∫≡] PDF ↗ Launch Row
+    const pdfRow = node("a", "", "popover-pdf-row");
+    const pdfBadge = node("span", "", "popover-pdf-badge");
+    pdfBadge.append(createPdfFolioIcon());
+    const pdfLabel = node("span", "PDF", "popover-pdf-label");
+    pdfRow.append(pdfBadge, pdfLabel, createArrowUpRightIcon());
+    pdfRow.addEventListener("click", (event) => {
+      if (pdfRow.getAttribute("aria-disabled") === "true") {
+        event.preventDefault();
+        return;
+      }
+      resetCrossProjectReturn();
+      closeOpenPopover(false);
+    });
+
+    // Zone 3: Quiet Default Viewer Sliding Capsule [ Web | PDF ]
+    const viewerRow = node("div", "", "popover-viewer-row");
+    const viewerLabel = node("span", "기본 뷰어", "popover-viewer-label");
+    const capsule = node("div", "", "viewer-capsule");
+    capsule.setAttribute("role", "radiogroup");
+    capsule.setAttribute("aria-label", "기본 뷰어");
+    const webBtn = node("button", "Web", "viewer-capsule-btn");
+    webBtn.type = "button";
+    webBtn.setAttribute("role", "radio");
+    const pdfBtn = node("button", "PDF", "viewer-capsule-btn");
+    pdfBtn.type = "button";
+    pdfBtn.setAttribute("role", "radio");
+    capsule.append(webBtn, pdfBtn);
+    viewerRow.append(viewerLabel, capsule);
+
+    const popoverFeedback = node("p", "", "popover-feedback");
+    popoverFeedback.setAttribute("role", "status");
+
+    popover.append(zoneTitle, pdfRow, viewerRow, popoverFeedback);
+    anchor.append(trigger, popover);
+    card.append(info, anchor);
+
     record = {
+      id: doc.id,
+      doc,
       card,
       title,
+      primaryLink,
       plainTitle,
-      status,
-      alternatives,
-      trigger,
+      statusGlyph,
       noAddress,
-      variants: new Map(),
-      observer,
-      pending: null,
+      anchor,
+      trigger,
+      popover,
+      titleBtn,
+      titleBtnText,
+      titleEdit,
+      titleInput,
+      saveBadge,
+      pdfRow,
+      webBtn,
+      pdfBtn,
+      popoverFeedback,
+      editing: false,
+      saving: false,
+      enterRename() {
+        if (record.editing) return;
+        record.editing = true;
+        titleBtn.hidden = true;
+        titleEdit.hidden = false;
+        titleInput.value = sanitizeProjectName(record.doc.name);
+        titleInput.focus?.({ preventScroll: true });
+        titleInput.select?.();
+      },
+      exitRename() {
+        if (!record.editing) return;
+        record.editing = false;
+        titleEdit.hidden = true;
+        titleBtn.hidden = false;
+      },
     };
-    const life = { showing: false, hiding: false, waitingHide: false, reopen: false };
-    life.stopQueue = () => {
-      life.reopen = false;
-      document.removeEventListener("pointerdown", life.cancelOutside, true);
-      document.removeEventListener("keydown", life.cancelKey, true);
+
+    const commitRename = async () => {
+      if (!record.editing || record.saving) return;
+      const nextName = titleInput.value.trim();
+      const currentName = sanitizeProjectName(record.doc.name);
+      if (!nextName) {
+        popoverFeedback.textContent = "이름을 입력해 주세요.";
+        return;
+      }
+      if (nextName === currentName) {
+        record.exitRename();
+        return;
+      }
+      record.saving = true;
+      popoverFeedback.textContent = "";
+      try {
+        await updateProjectSettings(record.id, { name: nextName });
+        record.doc.name = nextName;
+        record.exitRename();
+        renderDocuments();
+      } catch (err) {
+        popoverFeedback.textContent = err.message || "이름을 변경하지 못했습니다.";
+      } finally {
+        record.saving = false;
+      }
     };
-    life.cancelQueue = () => {
-      life.stopQueue();
-      if (alternatives.open) alternatives.open = false;
+
+    const selectViewer = async (viewer) => {
+      if (record.saving) return;
+      const currentViewer = record.doc.defaultViewer === "pdf" ? "pdf" : "html";
+      if (currentViewer === viewer) return;
+      record.saving = true;
+      popoverFeedback.textContent = "";
+      try {
+        await updateProjectSettings(record.id, { defaultViewer: viewer });
+        record.doc.defaultViewer = viewer;
+        renderDocuments();
+      } catch (err) {
+        popoverFeedback.textContent = err.message || "기본 뷰어를 저장하지 못했습니다.";
+      } finally {
+        record.saving = false;
+      }
     };
-    life.watchQueue = () => {
-      document.addEventListener("pointerdown", life.cancelOutside, true);
-      document.addEventListener("keydown", life.cancelKey, true);
-    };
-    life.cancelOutside = (event) => {
-      if (!alternatives.contains(event.target)) life.cancelQueue();
-    };
-    life.cancelKey = (event) => {
-      if (event.key !== "Escape") return;
-      life.cancelQueue();
-      if (record.pending) record.pending.target = trigger;
-      event.preventDefault();
+
+    trigger.addEventListener("click", (event) => {
       event.stopPropagation();
-      trigger.focus({ preventScroll: true });
-    };
-    life.drain = () => {
-      if (!life.reopen || life.showing || life.hiding || life.waitingHide) return;
-      life.stopQueue();
-      if (!card.isConnected || alternatives.hidden) return;
-      if (record.pending) record.pending.started = false;
-      alternatives.open = true;
-    };
-    record.lifecycle = life;
+      openPopoverFor(record);
+    });
+    titleBtn.addEventListener("click", () => record.enterRename());
+    saveBadge.addEventListener("click", commitRename);
+    titleInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        commitRename();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        record.exitRename();
+        titleBtn.focus?.({ preventScroll: true });
+      }
+    });
+    webBtn.addEventListener("click", () => selectViewer("html"));
+    pdfBtn.addEventListener("click", () => selectViewer("pdf"));
+
     documentCards.set(doc.id, record);
   }
+
+  record.doc = doc;
   const active = document.activeElement;
-  const focusedEntry = [...record.variants.values()].find(
-    (entry) => active === entry.link || active === entry.item,
-  );
-  const label = labels[doc.state] || labels.unknown;
-  if (record.status.textContent !== label) record.status.textContent = label;
-  record.status.dataset.state = doc.state;
-  const priority = (kind) => (kind === "html" ? 0 : kind === "paged" ? 1 : 2);
-  const variants = [...doc.variants].sort((a, b) => priority(a.kind) - priority(b.kind));
-  const keys = new Set();
-  const occurrences = new Map();
-  const links = variants.flatMap((variant) => {
-    const url = readerLink(variant.url);
-    if (!url) return [];
-    const destination = `${variant.kind}:${url}`;
-    const index = occurrences.get(destination) || 0;
-    occurrences.set(destination, index + 1);
-    const key = `${destination}:${index}`;
-    keys.add(key);
-    let entry = record.variants.get(key);
-    if (!entry) {
-      const link = node("a", "", "reader-link");
-      const item = node("wa-dropdown-item");
-      item.append(link);
-      // Both the primary link and Web Awesome's alternative item open documents.
-      link.addEventListener("click", (event) => {
-        if (link.parentElement === item) event.preventDefault();
-        resetCrossProjectReturn();
-      });
-      item.addEventListener("click", resetCrossProjectReturn);
-      entry = { link, item };
-      record.variants.set(key, entry);
-    }
-    entry.link.href = url;
-    entry.item.href = url;
-    entry.link.dataset.kind = variant.kind;
-    return [entry];
-  });
-  const focusedIndex = focusedEntry ? links.indexOf(focusedEntry) : -1;
-  const movedToMenu = focusedIndex > 0 && active === focusedEntry.link;
-  if (movedToMenu && !record.alternatives.open) {
-    trackPendingFocus(record, focusedEntry.item);
-    const life = record.lifecycle;
-    if (life.showing || life.hiding) {
-      life.reopen = true;
-      life.waitingHide = true;
-      life.watchQueue();
-    } else record.alternatives.open = true;
+  const hadPrimaryFocus = active === record.primaryLink;
+
+  updateStatusGlyph(record.statusGlyph, doc.state);
+
+  const { primary, pdfVariant } = pickPrimaryAndPdf(doc);
+  if (primary) {
+    record.primaryLink.href = primary.url;
+    record.primaryLink.dataset.kind = primary.kind;
+    record.primaryLink.textContent = cleanName;
+    record.primaryLink.setAttribute("aria-label", `${cleanName} · 열기`);
+    reconcileChildren(record.title, [record.primaryLink]);
+    record.noAddress.hidden = true;
+  } else {
+    record.plainTitle.textContent = cleanName;
+    reconcileChildren(record.title, [record.plainTitle]);
+    record.noAddress.hidden = false;
   }
-  const alternativeCounts = new Map();
-  const alternativeNumbers = new Map();
-  for (const entry of links.slice(1)) {
-    const kind = entry.link.dataset.kind;
-    alternativeCounts.set(kind, (alternativeCounts.get(kind) || 0) + 1);
+
+  record.trigger.setAttribute("aria-label", `${cleanName} · 프로젝트 설정`);
+  record.popover.setAttribute("aria-label", `${cleanName} 설정`);
+  record.titleBtnText.textContent = cleanName;
+  record.titleBtn.setAttribute("aria-label", `${cleanName} 이름 수정`);
+
+  if (pdfVariant) {
+    record.pdfRow.href = pdfVariant.url;
+    record.pdfRow.removeAttribute("aria-disabled");
+    record.pdfRow.setAttribute("aria-label", `${cleanName} · PDF 열기`);
+  } else {
+    record.pdfRow.removeAttribute("href");
+    record.pdfRow.setAttribute("aria-disabled", "true");
+    record.pdfRow.setAttribute("aria-label", `${cleanName} · PDF 준비 중`);
   }
-  for (const [index, entry] of links.entries()) {
-    if (index === 0) entry.link.textContent = doc.name;
-    else {
-      const kind = entry.link.dataset.kind;
-      const name = kind === "html" ? "Lagrangian Web Viewer" : "Paged Reader";
-      const number = (alternativeNumbers.get(kind) || 0) + 1;
-      alternativeNumbers.set(kind, number);
-      entry.link.textContent = alternativeCounts.get(kind) > 1 ? `${name} ${number}` : name;
-    }
-    entry.link.setAttribute(
-      "aria-label",
-      index === 0 ? `${doc.name} · 열기` : `${doc.name} · ${entry.link.textContent}`,
-    );
-    if (index > 0) {
-      entry.link.setAttribute("tabindex", "-1");
-      entry.link.setAttribute("aria-hidden", "true");
-      entry.item.setAttribute("aria-label", `${doc.name} · ${entry.link.textContent}`);
-    } else {
-      entry.link.removeAttribute("tabindex");
-      entry.link.removeAttribute("aria-hidden");
-    }
-    if (index > 0 && entry.link.parentElement !== entry.item) entry.item.append(entry.link);
-  }
-  record.plainTitle.textContent = doc.name;
-  reconcileChildren(record.title, links.length ? [links[0].link] : [record.plainTitle]);
-  reconcileChildren(record.alternatives, [
-    record.trigger,
-    ...links.slice(1).map((entry) => entry.item),
-  ]);
-  if (record.pending) {
-    const target = record.pending.target;
-    const previous = [...record.variants.values()].find((entry) => entry.item === target);
-    if (previous) {
-      const position = links.indexOf(previous);
-      if (position === 0) record.pending.target = previous.link;
-      else if (position < 0) record.pending.target = $("documents");
-    }
-  }
-  record.alternatives.hidden = links.length < 2;
-  if (record.alternatives.hidden) record.alternatives.open = false;
-  record.noAddress.hidden = links.length > 0;
-  if (focusedEntry && focusedIndex >= 0) {
-    const target = focusedIndex === 0 ? focusedEntry.link : focusedEntry.item;
-    if (document.activeElement !== target) target.focus({ preventScroll: true });
-    if (focusedIndex > 0) syncMenuFocus(record.alternatives);
-  } else if (active === record.trigger && record.alternatives.hidden) {
+
+  const isPdfDefault = doc.defaultViewer === "pdf";
+  record.webBtn.setAttribute("aria-checked", isPdfDefault ? "false" : "true");
+  record.pdfBtn.setAttribute("aria-checked", isPdfDefault ? "true" : "false");
+
+  if (hadPrimaryFocus && !primary) {
     $("documents").focus({ preventScroll: true });
   }
-  for (const key of record.variants.keys()) {
-    if (!keys.has(key)) record.variants.delete(key);
-  }
+
   return record.card;
 }
 
 function renderDocuments() {
-  const query = $("document-search").value.trim().toLocaleLowerCase();
-  const selected = documents.filter((doc) => doc.name.toLocaleLowerCase().includes(query));
   const list = $("document-list");
   const focused = document.activeElement;
   const hadFocus = list.contains(focused);
-  $("document-count").textContent = inventoryKnown ? String(documents.length) : "";
-  reconcileChildren(list, selected.map(documentCard));
+  reconcileChildren(list, documents.map(documentCard));
   const ids = new Set(documents.map((doc) => doc.id));
   for (const id of documentCards.keys()) {
     if (!ids.has(id)) {
       const record = documentCards.get(id);
-      record.observer.disconnect();
-      record.lifecycle.stopQueue();
-      if (record.pending) {
-        document.removeEventListener("focusin", record.pending.outsideFocus, true);
-        document.removeEventListener("pointerdown", record.pending.outsidePointer, true);
-      }
-      record.pending = null;
+      if (openPopoverRecord === record) openPopoverRecord = null;
       documentCards.delete(id);
     }
   }
@@ -497,16 +412,16 @@ function renderDocuments() {
     !list.contains(document.activeElement) &&
     document.activeElement !== $("documents")
   ) {
-    // A removed document/destination must leave focus somewhere discoverable.
     const target = focused.isConnected && list.contains(focused) ? focused : $("documents");
     target.focus({ preventScroll: true });
   }
-  if (inventoryKnown && !selected.length && !$("inventory-message").dataset.error)
-    $("inventory-message").textContent = query
-      ? "검색 결과가 없습니다."
-      : "아직 등록된 문서가 없습니다. 이 Mac의 Reader 설정에서 문서를 등록하세요.";
-  else if (selected.length && !$("inventory-message").dataset.error)
+  if (inventoryKnown && !documents.length && !$("inventory-message").dataset.error) {
+    $("inventory-message").textContent =
+      "아직 등록된 문서가 없습니다. 이 Mac의 Reader 설정에서 문서를 등록하세요.";
+  } else if (documents.length && !$("inventory-message").dataset.error) {
     $("inventory-message").textContent = "";
+  }
+  searchController?.refresh?.();
 }
 
 function adopt(result) {
@@ -517,6 +432,7 @@ function adopt(result) {
   }
   if (instance && instance !== result.instance) {
     csrf = "";
+    projectSettingsCsrf = "";
     capability = "";
     management = false;
     actionNotice = "";
@@ -527,6 +443,7 @@ function adopt(result) {
   version = result.version;
   return true;
 }
+
 function renderAccount(result) {
   if (!adopt(result)) return;
   oauthEligible = Boolean(result.eligible);
@@ -579,6 +496,7 @@ function renderAccount(result) {
     $("model-notice").textContent = "";
   }
 }
+
 function unavailable() {
   capability = "";
   csrf = "";
@@ -594,10 +512,12 @@ function unavailable() {
   $("login-link").hidden = true;
   $("model-list").replaceChildren();
 }
+
 function schedule() {
   clearTimeout(timer);
   if (!disposed && !document.hidden) timer = setTimeout(refresh, 15000);
 }
+
 async function refresh() {
   if (disposed || document.hidden || polling || busy) return;
   polling = true;
@@ -629,7 +549,7 @@ async function refresh() {
         documents = documents.map((d) => ({ ...d, state: "stale" }));
         $("inventory-message").textContent = documents.length
           ? "문서 목록을 갱신하지 못했습니다. 이전 목록입니다."
-          : "문서 목록을 불러오지 못했습니다. 상태 새로고침으로 다시 확인해 주세요.";
+          : "문서 목록을 불러오지 못했습니다. 아래로 당겨 다시 확인해 주세요.";
         $("inventory-message").dataset.error = "stale";
         renderDocuments();
       }),
@@ -644,6 +564,7 @@ async function refresh() {
   polling = false;
   schedule();
 }
+
 async function change(operation) {
   if (busy || disposed || !oauthEligible || (operation === "cancel" && !management)) return;
   busy = true;
@@ -705,6 +626,7 @@ async function change(operation) {
     schedule();
   }
 }
+
 $("unlock").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (busy) return;
@@ -731,8 +653,11 @@ $("unlock").addEventListener("submit", async (event) => {
     schedule();
   }
 });
-for (const operation of ["login", "cancel", "logout"])
+
+for (const operation of ["login", "cancel", "logout"]) {
   $(operation).addEventListener("click", () => change(operation));
+}
+
 $("models").addEventListener("click", async () => {
   const current = generation;
   $("models").disabled = true;
@@ -748,9 +673,27 @@ $("models").addEventListener("click", async () => {
     $("models").disabled = false;
   }
 });
+
+// Close project popover on outside click or Escape
+document.addEventListener("pointerdown", (event) => {
+  if (openPopoverRecord && !openPopoverRecord.anchor.contains(event.target)) {
+    closeOpenPopover(false);
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && openPopoverRecord && !openPopoverRecord.editing) {
+    event.preventDefault();
+    closeOpenPopover(true);
+  }
+});
+
 const settings = $("settings");
-$("settings-open").addEventListener("click", () => settings.showModal());
+$("settings-open").addEventListener("click", () => {
+  closeOpenPopover(false);
+  settings.showModal();
+});
 $("settings-close").addEventListener("click", () => settings.close());
+
 function openConnection() {
   if (location.hash !== "#connection") return;
   if (!settings.open) settings.showModal();
@@ -759,8 +702,55 @@ function openConnection() {
 }
 window.addEventListener("hashchange", openConnection);
 openConnection();
-$("document-search").addEventListener("input", renderDocuments);
-$("refresh").addEventListener("click", refresh);
+
+// Search Overlay
+const searchController = initSearchOverlay({
+  overlay: $("search-overlay"),
+  openButton: $("search-open"),
+  closeButton: $("search-close"),
+  input: $("search-input"),
+  resultsContainer: $("search-results"),
+  statusEl: $("search-status"),
+  elapsedEl: $("search-elapsed"),
+  scopeButtons: [...($("search-overlay")?.querySelectorAll?.("button[data-scope]") || [])],
+  getDocuments: () => documents,
+  onNavigate: resetCrossProjectReturn,
+});
+
+// Constellation Graph View
+const graphController = initGraphView({
+  section: $("graph-view"),
+  canvas: $("graph-canvas"),
+  backButton: $("graph-back"),
+  openButton: $("graph-open"),
+  statsEl: $("graph-stats"),
+  statusEl: $("graph-status"),
+  inspectorEl: $("graph-inspector"),
+  filterButtons: [...($("graph-view")?.querySelectorAll?.("button[data-filter]") || [])],
+  zoomInBtn: $("graph-zoom-in"),
+  zoomOutBtn: $("graph-zoom-out"),
+  zoomResetBtn: $("graph-zoom-reset"),
+  onEnter: () => {
+    closeOpenPopover(false);
+    $("documents").hidden = true;
+    $("graph-open")?.setAttribute("aria-pressed", "true");
+    document.body?.classList?.add("is-graph-mode");
+  },
+  onExit: () => {
+    $("documents").hidden = false;
+    $("graph-open")?.setAttribute("aria-pressed", "false");
+    document.body?.classList?.remove("is-graph-mode");
+  },
+  onNavigate: resetCrossProjectReturn,
+});
+
+// Pull-to-Refresh + ⌘R
+const disposePullRefresh = initPullToRefresh({
+  indicator: $("pull-refresh"),
+  onRefresh: refresh,
+  isEnabled: () => !graphController.isOpen() && !searchController.isOpen() && !settings.open,
+});
+
 document.addEventListener("visibilitychange", () => {
   clearTimeout(timer);
   if (document.hidden) {
@@ -768,26 +758,35 @@ document.addEventListener("visibilitychange", () => {
     for (const c of controllers) c.abort();
   } else refresh();
 });
+
 window.addEventListener("pagehide", () => {
   capability = "";
   csrf = "";
+  projectSettingsCsrf = "";
   disposed = true;
   generation++;
   clearTimeout(timer);
   for (const c of controllers) c.abort();
+  disposePullRefresh();
+  searchController.dispose();
+  graphController.dispose();
   channel?.close();
 });
+
 window.addEventListener("pageshow", (event) => {
   if (event.persisted) location.reload();
 });
+
 window.addEventListener("offline", () => {
   generation++;
   for (const c of controllers) c.abort();
   unavailable();
   $("host-state").textContent = "오프라인";
 });
+
 window.addEventListener("online", refresh);
-if (channel)
+
+if (channel) {
   channel.onmessage = () => {
     generation++;
     csrf = "";
@@ -796,4 +795,6 @@ if (channel)
     unavailable();
     refresh();
   };
+}
+
 refresh();

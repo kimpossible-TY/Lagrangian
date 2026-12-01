@@ -246,6 +246,50 @@ class RuntimeTests(unittest.TestCase):
         chat.close()
         self.assertEqual(auth.calls, [])
 
+    def test_bounded_prewarm_pool_limits_concurrent_compiles(self):
+        import threading
+        import time
+        keys = [f"doc-{i}" for i in range(6)]
+        self.profiles = [{"id": k, "parentID": k, "name": k, "port": 0, "legacyPort": None} for k in keys]
+        self.manager.parent_profiles.return_value = [
+            {"id": k, "name": k, "port": 31100 + i} for i, k in enumerate(keys)
+        ]
+        for k in keys:
+            (self.work / k).mkdir(exist_ok=True)
+        lock = threading.Lock()
+        active = 0
+        peak = 0
+        done = threading.Event()
+        completed = 0
+
+        def make_state(plan, provider, directory):
+            key = plan.root.name
+            def compile_fn():
+                nonlocal active, peak, completed
+                with lock:
+                    active += 1
+                    peak = max(peak, active)
+                time.sleep(0.03)
+                with lock:
+                    active -= 1
+                    completed += 1
+                    if completed == len(keys):
+                        done.set()
+            state = SimpleNamespace(original_url=plan.original_url, compile=compile_fn, close=Mock(), compiling=False,
+                                    public=lambda: {"revision": key, "documentID": key, "pid": os.getpid()})
+            self.states[key] = state
+            return state
+
+        with patch("flow_reader.server.cli.ChatAuth", FakeAuth):
+            runtime = ReaderRuntime(self.args, self.manager, state_factory=make_state, prewarm_workers=2)
+        self.addCleanup(runtime.close)
+        # Auto-provisioned profiles (legacyPort=None) only bind the admin server.
+        self.assertEqual(len(runtime.servers), 1)
+        runtime.start()
+        self.assertTrue(done.wait(timeout=5))
+        self.assertLessEqual(peak, 2)
+        self.assertEqual(completed, 6)
+
 
 if __name__ == "__main__":
     unittest.main()
