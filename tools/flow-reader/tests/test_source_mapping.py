@@ -476,9 +476,6 @@ class RecoveryCancellationTests(unittest.TestCase):
 
         def execute(request):
             if request.purpose == "source-map":
-                if state.compiling:
-                    self.assertIsNone(getattr(request, "cancellation", None))
-                    raise subprocess.TimeoutExpired("inline-fixture", request.timeout)
                 requests.append(request)
                 entered.set()
                 if pause and not release.wait(10):
@@ -518,7 +515,7 @@ class RecoveryCancellationTests(unittest.TestCase):
         self.assertTrue(entered.wait(10), "Recovery never reached the executor")
         return state, timer, ready, release, requests
 
-    def assert_single_attempt(self, state, requests):
+    def assert_single_attempt(self, state, requests, expected_status="pending"):
         # Re-publication and explicit scheduling must not retry this same key.
         if not state.closed:
             state.load_result(state.source_stamp)
@@ -527,7 +524,7 @@ class RecoveryCancellationTests(unittest.TestCase):
         self.assertIsNone(state.source_map_timer)
         self.assertEqual(len(requests), 1, "Cancelled/timed-out recovery was retried")
         self.assertEqual(len(state.source_map_attempted), 1)
-        self.assertEqual(state.report["sourceMapStatus"], "unavailable")
+        self.assertEqual(state.report["sourceMapStatus"], expected_status)
         self.assertTrue(state.report["contentGatePassed"], state.report)
         self.assertIn(b"Hello", state.document)
         self.assertEqual(gzip.decompress(state.compressed), state.document)
@@ -635,7 +632,7 @@ class RecoveryCancellationTests(unittest.TestCase):
         timer.join(10)
         self.assertFalse(timer.is_alive(), "Timed-out recovery did not finish")
         self.assertEqual(self.spawn.call_count, 0)
-        self.assert_single_attempt(state, requests)
+        self.assert_single_attempt(state, requests, expected_status="unavailable")
 
     def test_cancel_aware_local_execution_preserves_successful_output(self):
         from flow_reader.compiler.execution import CompileCancellation, CompileRequest
@@ -668,7 +665,7 @@ class RecoveryCancellationTests(unittest.TestCase):
                   f"Timeout left recovery child/grandchild running: {pids}")
         event, = [event for event in state.compiler_pool.history if event["executor"] == "server"]
         self.assertEqual((event["status"], event["failure"]), ("failed", "timeout"))
-        self.assert_single_attempt(state, requests)
+        self.assert_single_attempt(state, requests, expected_status="unavailable")
 
     def test_cancel_during_start_terminates_before_cancel_returns(self):
         starting, publish = threading.Event(), threading.Event()
@@ -721,6 +718,7 @@ class CompiledSourceMappingTests(unittest.TestCase):
         state = ReaderState(self.project, self.work / "output", "", False)
         self.addCleanup(state.close)
         state.compile()
+        state.wait_for_source_map(30)
         self.assertTrue(state.report.get("contentGatePassed"), state.report)
         self.assertEqual(state.report.get("sourceMapStatus"), "verified", state.report.get("sourceMapStatus"))
         return state
@@ -746,7 +744,7 @@ class CompiledSourceMappingTests(unittest.TestCase):
                 }
         self.fail(f"No mathematical source range starts with {marker}")
 
-    def deferred_state(self, *, recovery_timeout=False, partial=False, delay=0.01):
+    def deferred_state(self, *, recovery_timeout=False, partial=False, delay=0.01, second_release=None):
         source = ('#set heading(numbering: "1.")\n'
                   '= Target <target>\n\n'
                   'Before $alpha + beta$ see @target after.\n\n'
@@ -756,7 +754,6 @@ class CompiledSourceMappingTests(unittest.TestCase):
         recovery_requests = []
         prepared_requests = []
         document_requests = []
-        initial = True
 
         def prepare_request(request):
             request = replace(request, timestamp=1700000000 + len(prepared_requests), system_fonts=False)
@@ -767,18 +764,21 @@ class CompiledSourceMappingTests(unittest.TestCase):
             if request.purpose == "document":
                 document_requests.append(request)
             if request.purpose == "source-map":
-                if state.compiling and initial:
-                    raise subprocess.TimeoutExpired("typst", request.timeout)
-                if not state.compiling:
-                    self.assertEqual(request.timestamp, document_requests[-1].timestamp)
-                    self.assertEqual(request.system_fonts, document_requests[-1].system_fonts)
-                    self.assertEqual(len(prepared_requests), len(document_requests))
-                    recovery_requests.append(request)
+                self.assertFalse(state.compiling)
+                self.assertEqual(request.timestamp, document_requests[-1].timestamp)
+                self.assertEqual(request.system_fonts, document_requests[-1].system_fonts)
+                self.assertEqual(len(prepared_requests), len(document_requests))
+                call_index = len(recovery_requests)
+                recovery_requests.append(request)
+                if call_index == 0:
                     entered.set()
-                    if not release.wait(10):
-                        raise AssertionError("Recovery test did not release the compiler")
-                    if recovery_timeout:
-                        raise subprocess.TimeoutExpired("typst", request.timeout)
+                    gate = release
+                else:
+                    gate = second_release if second_release is not None else release
+                if not gate.wait(10):
+                    raise AssertionError("Recovery test did not release the compiler")
+                if recovery_timeout:
+                    raise subprocess.TimeoutExpired("typst", request.timeout)
             result = local_compile(request)
             if partial and request.purpose == "source-map":
                 result = replace(result, artifact=result.artifact.replace(
@@ -792,14 +792,16 @@ class CompiledSourceMappingTests(unittest.TestCase):
             timer = state.source_map_timer
             state.close()
             release.set()
+            if second_release is not None:
+                second_release.set()
             if timer:
                 timer.join(10)
+            state.wait_for_source_map(10)
         self.addCleanup(cleanup)
         state.compile()
-        initial = False
         self.assertTrue(state.report.get("contentGatePassed"), state.report)
-        self.assertEqual(state.report.get("sourceMapStatus"), "unavailable")
-        self.assertEqual(state.public()["sourceMapStatus"], "unavailable")
+        self.assertEqual(state.report.get("sourceMapStatus"), "pending")
+        self.assertEqual(state.public()["sourceMapStatus"], "pending")
         self.assertEqual(state.report["compileInputs"], {
             "timestamp": document_requests[-1].timestamp, "systemFonts": False})
         self.assertEqual(len(prepared_requests), len(document_requests))
@@ -844,9 +846,11 @@ class CompiledSourceMappingTests(unittest.TestCase):
         self.assertEqual(disk_after["sourceNavigationMap"], state.report["sourceNavigationMap"])
         self.assertTrue(state.report["sourceNavigationMap"])
         self.assertEqual({key: value for key, value in disk_after.items()
-                          if key not in {"sourceMap", "sourceNavigationMap", "sourceMapStatus"}},
+                          if key not in {"sourceMap", "sourceNavigationMap", "sourceMapStatus", "timings"}},
                          {key: value for key, value in disk_before.items()
-                          if key not in {"sourceMap", "sourceNavigationMap", "sourceMapStatus"}})
+                          if key not in {"sourceMap", "sourceNavigationMap", "sourceMapStatus", "timings"}})
+        self.assertIn("sourceMap", disk_after.get("timings", {}))
+        self.assertIn("sourceMapAttachSeconds", disk_after.get("timings", {}))
         self.assertEqual(state.report["contentRevision"], disk_before["revision"])
         highlighted = state.highlight(revision, [whole])
         self.assertEqual(highlighted["status"], "highlighted", highlighted)
@@ -881,22 +885,32 @@ class CompiledSourceMappingTests(unittest.TestCase):
         self.assertEqual((state.output / "report.json").read_bytes(), disk_before)
 
     def test_deferred_source_map_cannot_overwrite_newer_publication(self):
-        state, entered, release, timer, requests = self.deferred_state()
+        second_release = threading.Event()
+        state, entered, release, timer, requests = self.deferred_state(second_release=second_release)
         self.assertTrue(entered.wait(5))
         old_revision = state.revision
         self.entry.write_text(self.entry.read_text() + "\n\nNew accepted paragraph.")
         state.compile()
         self.assertTrue(state.report.get("contentGatePassed"), state.report)
-        self.assertNotEqual(state.revision, old_revision)
+        new_revision = state.revision
+        self.assertNotEqual(new_revision, old_revision)
+        new_timer = state.source_map_timer
+        self.assertIsNotNone(new_timer)
         bundle, report = state.bundle, dict(state.report)
         disk_before = (state.output / "report.json").read_bytes()
         release.set()
         timer.join(10)
         self.assertFalse(timer.is_alive())
-        self.assertEqual(len(requests), 1)
         self.assertIs(state.bundle, bundle)
         self.assertEqual(state.report, report)
+        self.assertEqual(state.report["sourceMapStatus"], "pending")
         self.assertEqual((state.output / "report.json").read_bytes(), disk_before)
+        second_release.set()
+        new_timer.join(10)
+        self.assertFalse(new_timer.is_alive())
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(state.revision, new_revision)
+        self.assertIn(state.report["sourceMapStatus"], {"verified", "partial"})
 
     def test_recompile_start_invalidates_recovery_even_if_compilation_fails(self):
         state, entered, release, timer, requests = self.deferred_state()
@@ -931,6 +945,18 @@ class CompiledSourceMappingTests(unittest.TestCase):
         self.assertEqual(len(state.source_map_attempted), 1)
         self.assertEqual(len(requests), 1)
 
+    def test_source_map_attempted_stays_bounded_across_repeated_publications(self):
+        self.entry.write_text("= Section 0\n\nParagraph number 0 with $x + 0$.\n")
+        state = ReaderState(self.project, self.work / "output", "", False, source_map_retry_delay=0.0)
+        self.addCleanup(lambda: (state.close(), state.wait_for_source_map(10)))
+        for idx in range(4):
+            self.entry.write_text(f"= Section {idx}\n\nParagraph number {idx} with $x + {idx}$.\n")
+            state.compile()
+            self.assertTrue(state.report.get("contentGatePassed"), state.report)
+            self.assertTrue(state.wait_for_source_map(30))
+            self.assertEqual(state.report.get("sourceMapStatus"), "verified")
+            self.assertEqual(len(state.source_map_attempted), 1)
+
     def test_close_cancels_pending_source_map_recovery(self):
         state, entered, release, timer, requests = self.deferred_state(delay=60)
         disk_before = (state.output / "report.json").read_bytes()
@@ -958,6 +984,38 @@ class CompiledSourceMappingTests(unittest.TestCase):
         self.assertIs(state.bundle, bundle)
         self.assertEqual(state.report, report)
         self.assertEqual((state.output / "report.json").read_bytes(), disk_before)
+
+    def test_publication_succeeds_immediately_while_source_map_is_blocked(self):
+        state, entered, release, timer, requests = self.deferred_state()
+        self.assertTrue(entered.wait(5))
+        self.assertIsNotNone(state.revision)
+        self.assertEqual(state.report["sourceMapStatus"], "pending")
+        self.assertIn("documentCompileSeconds", state.report.get("timings", {}))
+        release.set()
+        self.assertTrue(state.wait_for_source_map(10))
+        self.assertEqual(state.report["sourceMapStatus"], "verified")
+
+    def test_rejected_and_unmapped_background_source_map_leave_pending_status(self):
+        for outcome in ("compiler-rejected", "unmapped"):
+            with self.subTest(outcome=outcome):
+                self.entry.write_text("Before $alpha + beta$ after.")
+                def execute(request):
+                    if request.purpose == "source-map":
+                        if outcome == "compiler-rejected":
+                            return CompileResult(1, "error: rejected\n", None, (str(self.entry),), 0.01)
+                        return CompileResult(0, "", b"<html><body><p>Completely different.</p></body></html>",
+                                             (str(self.entry),), 0.01)
+                    return local_compile(request)
+                state = ReaderState(replace(self.project, execute=execute),
+                                    self.work / f"output-{outcome}", "", False)
+                self.addCleanup(state.close)
+                state.compile()
+                self.assertEqual(state.report["sourceMapStatus"], "pending")
+                self.assertTrue(state.wait_for_source_map(10))
+                self.assertEqual(state.report["sourceMapStatus"], outcome)
+                self.assertEqual(state.public()["sourceMapStatus"], outcome)
+                disk = json.loads((state.output / "report.json").read_text())
+                self.assertEqual(disk["sourceMapStatus"], outcome)
 
     def test_complete_mathematics_exports_verified_typst_for_copying(self):
         source = ('Before $alpha^2 + beta$ after.\n\n'

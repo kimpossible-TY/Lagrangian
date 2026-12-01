@@ -58,6 +58,7 @@ def main():
         state = serve.ReaderState(project, work / "output", "https://example.test/paged/", False,
                                   source_history=history)
         state.compile()
+        state.wait_for_source_map(30)
         if state.revision is None:
             raise RuntimeError(state.report)
 
@@ -78,6 +79,7 @@ def main():
                 else:
                     return self.respond(b"Invalid fixture edit", "text/plain", 400)
                 state.compile()
+                state.wait_for_source_map(30)
                 return self.respond(json.dumps(state.public()).encode(), "application/json")
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

@@ -15,6 +15,7 @@ class SelectionActions:
         self.state = state
         self.edit_lock = threading.RLock()
         self.receipts = HighlightReceipts(state.output / "highlight-receipts.sqlite3")
+        self.last_highlight_timings = None
 
     def highlight_intent(self, request):
         """Receipts survive lost acknowledgments; existing validation owns writes."""
@@ -69,15 +70,30 @@ class SelectionActions:
                     if not editor_matches() or editor is None:
                         return "editor-mismatch"
                     return editor.write(path, original, updated)
+            staged = None
+            def capture_verified(artifact):
+                nonlocal staged
+                staged = artifact
+            timings = {}
             try:
                 fresh()
                 result = apply_highlight(self.state.project, self.state.output, snapshot.bundle, snapshot.dependencies,
                                          fragments, fresh,
-                                         writer=writer)
+                                         writer=writer,
+                                         on_verified=capture_verified,
+                                         timings=timings)
             except StaleSelection:
                 result = "stale"
             except OSError:
                 result = "error"
+            self.last_highlight_timings = dict(timings) if timings else None
+            if result == "highlighted":
+                if staged is not None:
+                    self.state.stage_verified_compile(staged)
+                self.state.wake_watch(fast=True)
+            if self.state.compiler_pool is not None and timings:
+                self.state.compiler_pool.record(
+                    executor="server", purpose="highlight", status=result, **timings)
             return {"status": result, "revision": revision}
 
     def inputs_current(self):

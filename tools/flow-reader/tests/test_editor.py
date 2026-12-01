@@ -231,7 +231,7 @@ class EditorNavigationTests(unittest.TestCase):
     def test_editor_identity_is_rechecked_at_final_verified_writer(self):
         state = self.state("Plain text.", "<p>Plain text.</p>", editor_server="editor-address")
         fragment = self.fragment(state, "text")
-        def verified(*arguments, writer):
+        def verified(*arguments, writer, **_kwargs):
             state.editor_server = "different-editor"
             return writer(self.entry, b"Plain text.", b"Plain #highlight[text].")
         with patch.object(state.editor, "write", return_value="highlighted") as write:
@@ -249,7 +249,7 @@ class EditorNavigationTests(unittest.TestCase):
         first, first_path = self.attachment(state, 'first-editor')
         second, second_path = self.attachment(state, 'second-editor')
         fragment = self.fragment(state, 'text')
-        def verified(*args, writer):
+        def verified(*args, writer, **_kwargs):
             return writer(self.entry, b'Plain text.', b'Plain #highlight[text].')
         def write(editor, *_args):
             return 'modified' if editor.address == 'first-editor' else 'highlighted'
@@ -268,7 +268,7 @@ class EditorNavigationTests(unittest.TestCase):
         state = self.state('Plain text.', '<p>Plain text.</p>')
         token, path = self.attachment(state)
         fragment = self.fragment(state, 'text')
-        def verified(*args, writer):
+        def verified(*args, writer, **_kwargs):
             path.unlink()
             return writer(self.entry, b'Plain text.', b'changed')
         with patch('flow_reader.services.selection.apply_highlight', side_effect=verified), \

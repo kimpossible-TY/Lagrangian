@@ -658,3 +658,46 @@ test("source highlight disables above 128 segments while staying enabled at 128 
   assert.equal(h.elements.get("#reader-source-highlight").disabled, true);
   assert.equal(h.elements.get("#reader-copy").disabled, false);
 });
+
+test("pending to verified sourceMapStatus transition retries unlocated excerpts and records highlight timings", async (t) => {
+  const h = selectionControllerHarness(t);
+  h.manifest.sourceMapStatus = "pending";
+  h.controller.onDocument(h.manifest, "section-0");
+
+  const math = makeMathFragments({ blocks: 1, perBlock: [1], prefix: "pending" });
+  h.controller.selection = math.fragments;
+  h.controller.copiedSelection = math.fragments;
+  h.controller.prefetch(math.fragments);
+  assert.equal(h.requests.length, 1);
+  h.requests[0].resolve({ status: "unmapped" });
+  await flushMicrotasks();
+
+  h.manifest.sourceMapStatus = "verified";
+  h.controller.syncSourceMapStatus("verified");
+  assert.equal(h.requests.length, 2);
+  h.requests[1].resolve({ status: "located", text: "$x^2$" });
+  await flushMicrotasks();
+
+  const previousTimings = globalThis.__readerHighlightTimings;
+  delete globalThis.__readerHighlightTimings;
+  t.after(() => {
+    if (previousTimings === undefined) delete globalThis.__readerHighlightTimings;
+    else globalThis.__readerHighlightTimings = previousTimings;
+  });
+
+  h.controller.recordHighlightTiming({
+    submittedAt: 100,
+    acknowledgedAt: 140,
+    clickToAckMs: 40,
+    revision: "r1",
+    status: "highlighted",
+  });
+  h.controller.completeHighlightRender("r1");
+  assert.equal(globalThis.__readerHighlightTimings, undefined);
+  h.controller.completeHighlightRender("r2");
+  assert.equal(globalThis.__readerHighlightTimings.length, 1);
+  assert.equal(globalThis.__readerHighlightTimings[0].fromRevision, "r1");
+  assert.equal(globalThis.__readerHighlightTimings[0].revision, "r2");
+  assert.equal(globalThis.__readerHighlightTimings[0].clickToAckMs, 40);
+  assert.ok(globalThis.__readerHighlightTimings[0].clickToRenderMs >= 0);
+});

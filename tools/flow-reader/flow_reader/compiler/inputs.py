@@ -8,11 +8,22 @@ import shutil
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 
 
-def input_fingerprint(project, dependencies):
+def input_fingerprint(project, dependencies, *, overrides=None):
     """Content changes count as edits; compiler binaries and mtimes do not."""
+    resolved_overrides = (
+        {Path(path).resolve(): content for path, content in overrides.items()}
+        if overrides
+        else None
+    )
     files = {project.root / project.entry} | {Path(path) for path in dependencies}
     result = hashlib.sha256()
     for path in sorted(files):
+        if resolved_overrides is not None:
+            resolved = path.resolve()
+            if resolved in resolved_overrides:
+                result.update(str(path).encode())
+                result.update(resolved_overrides[resolved])
+                continue
         if not path.is_file():
             continue
         result.update(str(path).encode())
@@ -82,3 +93,24 @@ def source_signature(project, dependencies=()):
         except FileNotFoundError:
             result.append((str(path), None, None))
     return tuple(sorted(result))
+
+
+def artifact_signature(project, dependencies=(), *, overrides=None):
+    """Bind a compiled HTML artifact to source bytes plus compiler, font and directory inputs."""
+    resolved_overrides = (
+        {Path(path).resolve() for path in overrides}
+        if overrides
+        else set()
+    )
+    signature = source_signature(project, dependencies)
+    if resolved_overrides:
+        filtered = tuple(
+            entry for entry in signature
+            if entry[1] == "directory" or Path(entry[0]).resolve() not in resolved_overrides
+        )
+    else:
+        filtered = signature
+    return (
+        input_fingerprint(project, dependencies, overrides=overrides),
+        filtered,
+    )

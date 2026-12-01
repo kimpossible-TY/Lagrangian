@@ -601,6 +601,7 @@ function renderDocument(html, nextManifest, section, options) {
     activity.state.rendered(sequence);
     activity.refresh();
     changes.afterRender();
+    selectionActions?.completeHighlightRender?.(manifest.revision);
   });
 }
 
@@ -731,6 +732,7 @@ async function loadSection(nextManifest, section, options = {}) {
       canvases.schedule();
       activity.state.rendered(sequence);
       changes.afterRender();
+      selectionActions?.completeHighlightRender?.(manifest.revision);
       sections.schedule();
     } else renderDocument(html, nextManifest, section, options);
   } catch (error) {
