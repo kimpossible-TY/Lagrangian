@@ -1,8 +1,8 @@
 """Prove an explicit source highlight against the complete compiled HTML body."""
 
-from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, replace
+from dataclasses import replace, dataclass
+from html.parser import HTMLParser
 import hashlib
 import os
 from pathlib import Path
@@ -16,8 +16,11 @@ import uuid
 from flow_reader.compiler.build import compile_project
 from flow_reader.compiler.execution import CompileCancellation, CompileCancelled, CompileRequest
 from flow_reader.compiler.inputs import artifact_signature, shadow_sources, source_paths
-from flow_reader.document.passages import PassageIndex, locate_passages, normalized, normalized_offsets, occurrences, validate_fragments
-from flow_reader.document.sections import assign_block_ids
+from flow_reader.document.passages import (
+    PassageIndex, locate_passages, map_raw_range, normalized, normalized_offsets, occurrences, validate_fragments,
+)
+from flow_reader.document.sections import heading_level
+from flow_reader.services.html_kernel import resolve_kernel
 from flow_reader.services.source_mapping import mapped_source_range
 
 
@@ -86,7 +89,7 @@ class MarkedPassages(PassageIndex):
         self.end_markers = 0
         self.valid = True
         self.marked = {}
-        self.raw = {}
+        self._resolved_intervals = {}
         super().__init__(source, block_sections)
 
     def handle_starttag(self, tag, attrs):
@@ -113,30 +116,170 @@ class MarkedPassages(PassageIndex):
         if self.active and self.stack and not self.stack[-1][1]:
             passage = self.active[-1]
             if self.marking and not self.in_equation_number:
-                start = sum(map(len, passage["text"]))
+                start = self._passage_raw_length(passage)
                 interval = self.marked.setdefault(id(passage), [start, start])
                 interval[1] = start + len(data)
         super().handle_data(data)
 
-    def handle_endtag(self, tag):
-        if self.stack and self.stack[-1][0] == tag:
-            passage = self.stack[-1][2]
-            if passage:
-                self.raw[id(passage)] = "".join(passage["text"])
-        super().handle_endtag(tag)
+    def _finalize_passage(self, passage, text, offsets):
+        interval = self.marked.pop(id(passage), None)
+        if interval is not None:
+            mapped = map_raw_range(text, offsets, interval[0], interval[1], strip_whitespace=True)
+            if mapped is not None:
+                self._resolved_intervals[id(passage)] = mapped
 
     def intervals(self):
         result = []
         for ordinal, passage in enumerate(self.passages):
-            interval = self.marked.get(id(passage))
-            if interval is None:
-                continue
-            text, offsets = normalized_offsets(self.raw[id(passage)])
-            selected = [i for i, offset in enumerate(offsets)
-                        if interval[0] <= offset < interval[1] and not text[i].isspace()]
-            if selected:
-                result.append((ordinal, selected[0], selected[-1] + 1))
+            mapped = self._resolved_intervals.get(id(passage))
+            if mapped is not None:
+                result.append((ordinal, mapped[0], mapped[1]))
         return result
+
+
+_DATA_IMG_SRC_RE = re.compile(
+    r'(<img\b[^>]*?\bsrc=["\'])data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+(["\'])'
+)
+_BLOCK_EXCLUDED_TAGS = frozenset({"math", "svg", "nav"})
+_PASSAGE_EXCLUDED_TAGS = frozenset({"svg", "script", "style", "nav"})
+_DIRECT_BLOCK_TAGS = frozenset({"p", "figcaption", "td", "th"})
+_DIRECT_DIV_CLASSES = frozenset({"flow-equation", "flow-canvas-label-body"})
+
+
+class _DirectHighlightPassages(HTMLParser):
+    """Single-pass block selection + passage/marker extraction without SHA-256 hashing."""
+
+    def __init__(self, source, token=None):
+        super().__init__(convert_charrefs=True)
+        self.token = token
+        self.marking = False
+        self.start_markers = 0
+        self.end_markers = 0
+        self.valid = True
+        self.texts = []
+        self._intervals = []
+        self._stack = []
+        self._block_active = []
+        self._passage_active = []
+        self._body_depth = 0
+        self._block_excluded_depth = 0
+        self._equation_number_depth = None
+        self.feed(_DATA_IMG_SRC_RE.sub(r"\1\2", source))
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        excluded = (
+            bool(self._stack and self._stack[-1][1])
+            or tag in _PASSAGE_EXCLUDED_TAGS
+            or "data-flow-targets" in attributes
+        )
+        classes = attributes.get("class", "").split() if "class" in attributes else ()
+        block_node = None
+        passage_node = None
+        if self._body_depth > 0 and self._block_excluded_depth == 0:
+            level = heading_level(tag, attributes)
+            callout = tag == "div" and "flow-callout" in classes
+            figure = tag == "figure" or "data-flow-canvas" in attributes
+            if (
+                level
+                or tag in _DIRECT_BLOCK_TAGS
+                or callout
+                or figure
+                or (tag == "div" and bool(_DIRECT_DIV_CLASSES.intersection(classes)))
+            ):
+                if not callout:
+                    for parent in self._block_active:
+                        if parent["suppressible"]:
+                            parent["child_block"] = True
+                block_node = {
+                    "depth": len(self._stack),
+                    "suppressible": ("flow-canvas-label-body" in classes) or (tag in {"td", "th"}),
+                    "child_block": False,
+                }
+                self._block_active.append(block_node)
+                if not callout and not figure and not excluded:
+                    passage_node = {
+                        "block": block_node,
+                        "chunks": [],
+                        "raw_len": 0,
+                        "marked": None,
+                    }
+                    self._passage_active.append(passage_node)
+        if tag not in PassageIndex.VOID:
+            self._stack.append((tag, excluded, block_node, passage_node))
+            if tag == "body":
+                self._body_depth += 1
+            elif tag in _BLOCK_EXCLUDED_TAGS:
+                self._block_excluded_depth += 1
+            if (
+                not excluded
+                and self._equation_number_depth is None
+                and "flow-equation-number" in classes
+            ):
+                self._equation_number_depth = len(self._stack)
+        if self.token is not None and attributes.get("data-flow-source-edit") == self.token:
+            edge = attributes.get("data-flow-source-edit-edge")
+            if edge == "start":
+                if self.marking:
+                    self.valid = False
+                else:
+                    self.marking = True
+                    self.start_markers += 1
+            elif edge == "end":
+                if not self.marking:
+                    self.valid = False
+                else:
+                    self.marking = False
+                    self.end_markers += 1
+            else:
+                self.valid = False
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in PassageIndex.VOID:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        if not self._stack or self._stack[-1][0] != tag:
+            return
+        if self._equation_number_depth == len(self._stack):
+            self._equation_number_depth = None
+        _, _, block_node, passage_node = self._stack.pop()
+        if tag == "body":
+            self._body_depth -= 1
+        elif tag in _BLOCK_EXCLUDED_TAGS:
+            self._block_excluded_depth -= 1
+        if block_node is not None:
+            self._block_active.pop()
+        if passage_node is not None:
+            self._passage_active.pop()
+            if block_node["suppressible"] and block_node["child_block"]:
+                return
+            text, offsets = normalized_offsets("".join(passage_node["chunks"]))
+            if not text:
+                return
+            ordinal = len(self.texts)
+            self.texts.append(text)
+            interval = passage_node["marked"]
+            if interval is not None:
+                mapped = map_raw_range(text, offsets, interval[0], interval[1], strip_whitespace=True)
+                if mapped is not None:
+                    self._intervals.append((ordinal, mapped[0], mapped[1]))
+
+    def handle_data(self, data):
+        if self._passage_active and self._stack and not self._stack[-1][1]:
+            passage = self._passage_active[-1]
+            if self.marking and self._equation_number_depth is None:
+                start = passage["raw_len"]
+                if passage["marked"] is None:
+                    passage["marked"] = [start, start + len(data)]
+                else:
+                    passage["marked"][1] = start + len(data)
+            passage["chunks"].append(data)
+            passage["raw_len"] += len(data)
+
+    def intervals(self):
+        return self._intervals
 
 
 def shadow_project(root, entry, relative, destination, updated):
@@ -285,7 +428,7 @@ def apply_highlight(project, output, bundle, dependencies, fragments, fresh, wri
     marked_compile_total = marked_check_total = 0.0
     final_compile_total = paged_compile_total = parallel_verify_total = final_check_total = 0.0
     attempts = 0
-    block_sections = defaultdict(lambda: "candidate")
+    kernel = resolve_kernel(getattr(project, "engine", None))
     for path, original, source, start, end in candidates:
         for function in (["highlighted"] if mathematical else ["highlighted", "highlight"]):
             attempts += 1
@@ -311,13 +454,27 @@ def apply_highlight(project, output, bundle, dependencies, fragments, fresh, wri
                 if not report["contentGatePassed"]:
                     continue
                 t0 = time.monotonic()
-                document = (work / "marked/document.html").read_text()
-                # Parse one complete document after globally assigning reading keys.
-                keyed = assign_block_ids(document)
-                index = MarkedPassages(keyed, block_sections, token)
-                marked_ok = (index.valid and index.start_markers == 1 and index.end_markers == 1
-                             and not index.marking and [item["text"] for item in index.passages] == baseline
-                             and index.intervals() == expected)
+                marked_path = work / "marked/document.html"
+                if kernel is not None:
+                    checked = kernel.marked_passages_kernel(marked_path, token)
+                    marked_ok = (
+                        checked["valid"]
+                        and checked["startMarkers"] == 1
+                        and checked["endMarkers"] == 1
+                        and not checked["marking"]
+                        and checked["texts"] == baseline
+                        and checked["intervals"] == expected
+                    )
+                else:
+                    index = _DirectHighlightPassages(marked_path.read_text(encoding="utf-8"), token)
+                    marked_ok = (
+                        index.valid
+                        and index.start_markers == 1
+                        and index.end_markers == 1
+                        and not index.marking
+                        and index.texts == baseline
+                        and index.intervals() == expected
+                    )
                 marked_check_total += time.monotonic() - t0
                 if not marked_ok:
                     continue
@@ -376,8 +533,10 @@ def apply_highlight(project, output, bundle, dependencies, fragments, fresh, wri
                 if not (html_ok and pdf_ok and final_bytes is not None and final_report is not None):
                     continue
                 t0 = time.monotonic()
-                final_passages = PassageIndex(assign_block_ids(final_bytes.decode("utf-8")), block_sections).passages
-                passages_match = [item["text"] for item in final_passages] == baseline
+                if kernel is not None:
+                    passages_match = kernel.passage_texts_kernel(work / "final/document.html") == baseline
+                else:
+                    passages_match = _DirectHighlightPassages(final_bytes.decode("utf-8"), None).texts == baseline
                 final_check_total += time.monotonic() - t0
                 if not passages_match:
                     continue
@@ -447,5 +606,6 @@ def apply_highlight(project, output, bundle, dependencies, fragments, fresh, wri
             "writeSeconds": write_seconds,
             "totalSeconds": round(time.monotonic() - total_started, 3),
             "attempts": attempts,
+            "htmlKernel": "rust" if kernel is not None else "python",
         })
     return outcome

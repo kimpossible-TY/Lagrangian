@@ -12,15 +12,52 @@ from flow_reader.document.content import MathHtmlEmbedding, SvgRanges
 from flow_reader.document.passages import PassageIndex
 
 
+_DATA_IMAGE_TYPES = (
+    ("image/png", "png"),
+    ("image/jpeg", "jpg"),
+    ("image/webp", "webp"),
+    ("image/gif", "gif"),
+)
+
+
+def _replace_data_image(attrs, assets):
+    attributes = dict(attrs)
+    source = attributes.get("src", "")
+    if not source or not source.startswith("data:image/"):
+        return None
+    for mime, extension in _DATA_IMAGE_TYPES:
+        prefix = f"data:{mime};base64,"
+        if source.startswith(prefix):
+            content = base64.b64decode(source[len(prefix):], validate=True)
+            identifier = hashlib.sha256(content).hexdigest() + "." + extension
+            assets[identifier] = content
+            attributes.update(src=f"api/assets/{identifier}", loading="lazy", decoding="async")
+            return "<img " + " ".join(
+                f'{key}="{escape(value, quote=True)}"' if value is not None else key
+                for key, value in attributes.items()) + ">"
+    return None
+
+
 class AssetSvgRanges(SvgRanges):
     """Native figure geometry must stay inspectable for label placement."""
 
-    def __init__(self, source):
+    def __init__(self, source, collect_data_images=False):
         super().__init__(source)
         self.stack = []
         self.inline = set()
+        self._collect_data_images = collect_data_images
+        self.image_candidates = []
+
+    def _record_data_image(self, attrs):
+        for key, value in attrs:
+            if key == "src" and value and value.startswith("data:image/"):
+                offset = self.source_offset()
+                self.image_candidates.append((offset, offset + len(self.get_starttag_text()), attrs))
+                break
 
     def handle_starttag(self, tag, attrs):
+        if tag == "img" and self._collect_data_images:
+            self._record_data_image(attrs)
         native = (self.stack and self.stack[-1][1]) or (
             "flow-canvas-stage" in dict(attrs).get("class", "").split())
         if tag == "svg" and self.depth == 0 and native:
@@ -35,18 +72,19 @@ class AssetSvgRanges(SvgRanges):
             self.stack.pop()
 
     def handle_startendtag(self, tag, attrs):
+        if tag == "img" and self._collect_data_images:
+            self._record_data_image(attrs)
         if tag == "svg" and self.depth == 0 and self.stack and self.stack[-1][1]:
             self.inline.add(self.source_offset())
         super().handle_startendtag(tag, attrs)
 
 
 def separate_assets(source):
-    """Keep large vector drawings out of the reader DOM without rasterizing them."""
-    parser = AssetSvgRanges(source)
-    parser.feed(source)
+    """Keep large vector drawings and data-URI images out of the reader DOM in one pass."""
     assets = {}
-    pieces = []
-    previous = 0
+    parser = AssetSvgRanges(source, collect_data_images=True)
+    parser.feed(source)
+    svg_replacements = []
     for start, end in parser.ranges:
         svg = source[start:end]
         if len(svg) < 30000 or start in parser.inline:
@@ -67,10 +105,29 @@ def separate_assets(source):
         attrs.update(src=f"api/assets/{identifier}", loading="lazy", decoding="async",
                      alt=root.get("aria-label", "벡터 그림"))
         image = "<img " + " ".join(f'{key}="{escape(value, quote=True)}"' for key, value in attrs.items()) + ">"
+        svg_replacements.append((start, end, image))
+    replacements = list(svg_replacements)
+    if parser.image_candidates:
+        svg_idx = 0
+        for start, end, attrs in parser.image_candidates:
+            while svg_idx < len(svg_replacements) and svg_replacements[svg_idx][1] <= start:
+                svg_idx += 1
+            if svg_idx < len(svg_replacements) and svg_replacements[svg_idx][0] <= start:
+                continue
+            image = _replace_data_image(attrs, assets)
+            if image is not None:
+                replacements.append((start, end, image))
+        if svg_replacements:
+            replacements.sort()
+    if not replacements:
+        return source, assets
+    pieces = []
+    previous = 0
+    for start, end, image in replacements:
         pieces.extend((source[previous:start], image))
         previous = end
     pieces.append(source[previous:])
-    return separate_data_images("".join(pieces), assets), assets
+    return "".join(pieces), assets
 
 
 class DataImages(SvgRanges):
@@ -82,22 +139,10 @@ class DataImages(SvgRanges):
     def handle_starttag(self, tag, attrs):
         if tag != "img":
             return
-        attributes = dict(attrs)
-        source = attributes.get("src", "")
-        for mime, extension in (("image/png", "png"), ("image/jpeg", "jpg"),
-                                ("image/webp", "webp"), ("image/gif", "gif")):
-            prefix = f"data:{mime};base64,"
-            if source.startswith(prefix):
-                content = base64.b64decode(source[len(prefix):], validate=True)
-                identifier = hashlib.sha256(content).hexdigest() + "." + extension
-                self.assets[identifier] = content
-                attributes.update(src=f"api/assets/{identifier}", loading="lazy", decoding="async")
-                image = "<img " + " ".join(
-                    f'{key}="{escape(value, quote=True)}"' if value is not None else key
-                    for key, value in attributes.items()) + ">"
-                offset = self.source_offset()
-                self.replacements.append((offset, offset + len(self.get_starttag_text()), image))
-                break
+        image = _replace_data_image(attrs, self.assets)
+        if image is not None:
+            offset = self.source_offset()
+            self.replacements.append((offset, offset + len(self.get_starttag_text()), image))
 
     handle_startendtag = handle_starttag
 
@@ -105,6 +150,8 @@ class DataImages(SvgRanges):
 def separate_data_images(source, assets):
     parser = DataImages(source, assets)
     parser.feed(source)
+    if not parser.replacements:
+        return source
     pieces, previous = [], 0
     for start, end, image in parser.replacements:
         pieces.extend((source[previous:start], image))
@@ -309,15 +356,27 @@ def split_document(source, revision, max_chars=180000, max_blocks=140, *, source
             cuts.append(block)
     cuts.append(len(index.starts))
     documents, block_sections, sections = {}, {}, []
+    all_headings = index.headings
+    heading_cursor = 0
+    last_prior_heading = None
     for number, (first, last) in enumerate(zip(cuts, cuts[1:])):
         identifier = f"section-{number}"
         body = source[starts[first]:starts[last]]
         documents[identifier] = (source[:index.body_start] + body + source[index.body_end:]).encode()
         for block in range(first, last):
             block_sections[block] = identifier
-        headings = [heading for heading in index.headings if first <= heading["block"] < last]
-        prior = [heading for heading in index.headings if heading["block"] <= first]
-        title = (headings[0] if headings else prior[-1] if prior else {}).get("text", "처음")
+        while heading_cursor < len(all_headings) and all_headings[heading_cursor]["block"] < first:
+            last_prior_heading = all_headings[heading_cursor]
+            heading_cursor += 1
+        first_in_section = (
+            all_headings[heading_cursor]
+            if heading_cursor < len(all_headings) and all_headings[heading_cursor]["block"] < last
+            else None
+        )
+        while heading_cursor < len(all_headings) and all_headings[heading_cursor]["block"] < last:
+            last_prior_heading = all_headings[heading_cursor]
+            heading_cursor += 1
+        title = (first_in_section or last_prior_heading or {}).get("text", "처음")
         if body.lstrip().startswith('<section role="doc-endnotes"'):
             title = "각주"
         sections.append({"id": identifier, "title": title, "bytes": len(documents[identifier]),

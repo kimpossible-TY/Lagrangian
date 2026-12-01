@@ -1,5 +1,6 @@
 """Index accepted document passages for explicit selections and source navigation."""
 
+from bisect import bisect_left
 from html.parser import HTMLParser
 
 
@@ -24,7 +25,23 @@ def normalized_offsets(text, smart_quotes=False):
         offsets.append(offset)
     return "".join(result), offsets
 
+
+def map_raw_range(text, offsets, start, end, *, strip_whitespace=True):
+    """Map a half-open raw char interval onto normalized text indices in O(log L)."""
+    lo = bisect_left(offsets, start)
+    hi = bisect_left(offsets, end)
+    if strip_whitespace:
+        while lo < hi and text[lo].isspace():
+            lo += 1
+        while hi > lo and text[hi - 1].isspace():
+            hi -= 1
+    return (lo, hi) if lo < hi else None
+
+
 class PassageIndex(HTMLParser):
+    VOID = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input",
+                      "link", "meta", "param", "source", "track", "wbr"})
+
     def __init__(self, source, block_sections):
         super().__init__(convert_charrefs=True)
         self.stack = []
@@ -33,11 +50,18 @@ class PassageIndex(HTMLParser):
         self.block_sections = block_sections
         self._equation_number_depth = None
         self._raw_equation_numbers = {}
+        self._raw_lengths = {}
         self.feed(source)
 
     @property
     def in_equation_number(self) -> bool:
         return self._equation_number_depth is not None
+
+    def _passage_raw_length(self, passage) -> int:
+        return self._raw_lengths.get(id(passage), 0)
+
+    def _finalize_passage(self, passage, text, offsets) -> None:
+        pass
 
     def handle_starttag(self, tag, attrs):
         attributes = dict(attrs)
@@ -49,8 +73,8 @@ class PassageIndex(HTMLParser):
             passage = {"key": key, "id": attributes.get("id"), "text": [],
                        "section": self.block_sections[key]}
             self.active.append(passage)
-        if tag not in {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
-                       "param", "source", "track", "wbr"}:
+            self._raw_lengths[id(passage)] = 0
+        if tag not in self.VOID:
             self.stack.append((tag, excluded, passage))
             if (not excluded and self._equation_number_depth is None
                     and "flow-equation-number" in attributes.get("class", "").split()):
@@ -68,30 +92,34 @@ class PassageIndex(HTMLParser):
         _, _, passage = self.stack.pop()
         if passage:
             self.active.pop()
+            pid = id(passage)
+            self._raw_lengths.pop(pid, None)
             text, offsets = normalized_offsets("".join(passage["text"]))
             passage["text"] = text
-            raw_ranges = self._raw_equation_numbers.pop(id(passage), [])
+            raw_ranges = self._raw_equation_numbers.pop(pid, [])
             equation_number_ranges = []
             for start, end in raw_ranges:
-                covered = [i for i, offset in enumerate(offsets)
-                           if start <= offset < end and not text[i].isspace()]
-                if covered:
-                    equation_number_ranges.append((covered[0], covered[-1] + 1))
+                mapped = map_raw_range(text, offsets, start, end, strip_whitespace=True)
+                if mapped is not None:
+                    equation_number_ranges.append(mapped)
             passage["equation_number_ranges"] = equation_number_ranges
+            self._finalize_passage(passage, text, offsets)
             if passage["text"]:
                 self.passages.append(passage)
 
     def handle_data(self, data):
         if self.active and self.stack and not self.stack[-1][1]:
             passage = self.active[-1]
+            pid = id(passage)
+            offset = self._raw_lengths.get(pid, 0)
             if self._equation_number_depth is not None:
-                offset = sum(map(len, passage["text"]))
-                ranges = self._raw_equation_numbers.setdefault(id(passage), [])
+                ranges = self._raw_equation_numbers.setdefault(pid, [])
                 if ranges and ranges[-1][1] == offset:
                     ranges[-1][1] += len(data)
                 else:
                     ranges.append([offset, offset + len(data)])
             passage["text"].append(data)
+            self._raw_lengths[pid] = offset + len(data)
 
 
 def _strip_boundary_surrogates(text, *, leading=False, trailing=False):

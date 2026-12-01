@@ -12,6 +12,7 @@ import uuid
 from flow_reader.compiler.packages import prepare_packages
 from flow_reader.compiler.audit import validate_content
 from flow_reader.compiler.execution import font_arguments
+from flow_reader.services.html_kernel import resolve_kernel
 
 
 class DynamicCompiler:
@@ -94,6 +95,14 @@ class DynamicCompiler:
                             and self.dependencies.stat().st_mtime_ns == completed
                             and f'data-flow-request="{token}"' in content
                             and content.rstrip().endswith("</html>")):
+                        if self.validate is DynamicCompiler.validate:
+                            kernel = resolve_kernel(self.project.engine)
+                            if kernel is not None:
+                                normalized_path = self.work / "document.normalized.html"
+                                kernel.normalize_and_audit(
+                                    self.document, normalized_path, diagnostic, validate_only=True,
+                                )
+                                return normalized_path.read_text(encoding="utf-8")
                         return self.validate(content, diagnostic)
                 except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
                     pass  # Typst is still writing the completion record.

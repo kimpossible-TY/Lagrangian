@@ -1,0 +1,765 @@
+"""Parity, edge-case, capability-probe, and fail-closed contract tests for the HTML kernel."""
+
+from collections import defaultdict
+from dataclasses import replace
+import base64
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+from xml.etree import ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from flow_reader.compiler.audit import audit_compiled_html, audit_content, normalize_content, validate_content
+from flow_reader.compiler.build import compile_project
+from flow_reader.compiler.execution import CompileCancellation, CompileCancelled, CompileResult
+from flow_reader.compiler.project import Project
+from flow_reader.compiler.source_map import (
+    CarrierMathHtml,
+    CarrierPassages,
+    NavigationContainers,
+    SourceCarriers,
+    navigation_mapping,
+)
+from flow_reader.document.content import namespace_svg_ids, normalize_math_html, unwrap_label_wrappers
+from flow_reader.document.figures import geometry_identity, stamp_canvas_identities
+from flow_reader.document.passages import PassageIndex, map_raw_range, normalized_offsets
+from flow_reader.document.sections import assign_block_ids, separate_assets, split_document
+from flow_reader.server.state import ReaderState
+from flow_reader.services.html_kernel import (
+    PROTOCOL_VERSION,
+    HtmlKernelError,
+    clear_probe_cache,
+    resolve_kernel,
+)
+from flow_reader.services.source_highlight import MarkedPassages, _DirectHighlightPassages
+
+
+def _sample_rich_raw_html() -> str:
+    """Rich synthetic HTML exercising every normalization, asset, section, and passage invariant."""
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    png_b64 = base64.b64encode(png_bytes).decode("ascii")
+    large_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="500" height="200" aria-label="Large plot">'
+        '<defs><clipPath id="clip"><rect width="10" height="10"/></clipPath></defs>'
+        + '<path clip-path="url(#clip)" d="M0 0L10 20"/>' * 900
+        + "</svg>"
+    )
+    assert len(large_svg) >= 30000
+    linked_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100">'
+        + '<path d="M0 0L5 5"/>' * 1600
+        + '<a href="#named-heading"><path d="M0 0L1 1"/></a></svg>'
+    )
+    assert len(linked_svg) >= 30000
+    canvas_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100">'
+        '<defs><linearGradient id="g1"><stop offset="0"/></linearGradient></defs>'
+        '<path id="p1" fill="url(\'#g1\')" d="M0 0L10 20"/>'
+        '<use xlink:href="#p1"/>'
+        f'<image href="data:image/png;base64,{png_b64}" width="10" height="10"/>'
+        "</svg>"
+    )
+    return (
+        '<!doctype html><html lang="en"><head><title>Parity &amp; Test</title>'
+        "<style>.x > svg { color: red; }</style></head><body lang=\"ko\">"
+        '<div id="outer-wrap" data-flow-label="outer-lbl">'
+        '<div data-flow-label="inner-lbl"><h2 id="named-heading">Intro &amp; Setup</h2></div></div>'
+        '<div data-flow-label="cascade-lbl"><div id="mid-id"><h3>Cascade Heading</h3></div></div>'
+        '<p id="loc-7">Alpha\u00a0\u00a0beta &amp; gamma '
+        '<math><mrow><mi>x</mi><sup><a href="#note-1">1</a></sup>'
+        '<mrow data-flow-cancel="updiagonalstrike" notation="updiagonalstrike"><mi>y</mi></mrow>'
+        '<mrow accent="true" data-flow-overline="true"><mi>a</mi><mo>+</mo><mi>b</mi></mrow>'
+        '<mrow data-flow-mark="term-1"><mi>z</mi></mrow>'
+        "</mrow></math></p>"
+        '<p>Intervening prose before note.</p>'
+        '<span data-flow-targets=\'["term-1"]\'>Explains z</span>'
+        '<div class="flow-equation" id="eq-1"><math><mi>u</mi><mo>=</mo><mn>0</mn></math>'
+        '<div class="flow-equation-number"> (<span class="flow-equation-number">1</span>.2) </div></div>'
+        '<figure><div class="flow-callout flow-note"><div class="flow-callout-title">Note</div>'
+        "<p>Callout body paragraph.</p></div></figure>"
+        '<div id="flow-canvas-1" data-flow-canvas="canvas-1" data-flow-canvas-model="{}">'
+        f'<div class="flow-canvas-stage">{canvas_svg}</div>'
+        '<div class="flow-canvas-label-body">Outer<div class="flow-canvas-label-body">Leaf label</div></div>'
+        "</div>"
+        f'<figure>{large_svg}</figure>'
+        f'<figure>{linked_svg}</figure>'
+        f'<p><img width="40" src="data:image/png;base64,{png_b64}" ismap></p>'
+        "<table><tr><td>Leaf cell</td><td><p>Paragraph in cell</p></td>"
+        '<td><div class="flow-callout">Callout in cell</div></td></tr></table>'
+        '<div role="heading" aria-level="7">Deep ARIA Heading</div>'
+        '<p>After deep heading.</p>'
+        '<section role="doc-endnotes"><p id="note-1">Footnote body.</p></section>'
+        "</body></html>"
+    )
+
+
+def _write_fake_engine(directory: Path, name: str, script_body: str) -> Path:
+    path = directory / name
+    path.write_text(
+        f"#!{sys.executable}\nimport sys as _sys\n_sys.dont_write_bytecode = True\n{script_body}",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
+
+
+class PythonPipelineEdgeCaseTests(unittest.TestCase):
+    def test_single_pass_unwrap_label_wrappers_matches_all_nesting_and_escape_cases(self):
+        cases = [
+            (
+                '<div id="outer" data-flow-label="a"><div data-flow-label="b"><h2>X</h2></div></div>',
+                '<h2 data-flow-label="b" id="outer">X</h2>',
+            ),
+            (
+                '<div id="outer" data-flow-label="a"><div id="mid"><h2>X</h2></div></div>',
+                '<h2 data-flow-label="a" id="mid">X</h2>',
+            ),
+            (
+                '<div data-flow-label="a"><div id="mid"><h2 data-flow-label="h">X</h2></div></div>',
+                '<h2 data-flow-label="h" id="mid">X</h2>',
+            ),
+            (
+                '<div data-flow-label="q&amp;\'&quot;"><img src="a.png"/></div>',
+                '<img src="a.png" data-flow-label="q&amp;&#x27;&quot;"/>',
+            ),
+            (
+                '<div data-flow-label="keep"><!-- comment --><p>X</p></div>',
+                '<div data-flow-label="keep"><!-- comment --><p>X</p></div>',
+            ),
+            (
+                '<div data-flow-label="keep" class="flow-equation"><p>X</p></div>',
+                '<div data-flow-label="keep" class="flow-equation"><p>X</p></div>',
+            ),
+            (
+                '<div data-flow-label="keep"><p>A</p><p>B</p></div>',
+                '<div data-flow-label="keep"><p>A</p><p>B</p></div>',
+            ),
+            (
+                '<div data-flow-label="outer"><div data-flow-label="inner"><p>A</p><p>B</p></div></div>',
+                '<div data-flow-label="inner"><p>A</p><p>B</p></div>',
+            ),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                actual = unwrap_label_wrappers(raw)
+                self.assertEqual(actual, expected)
+                self.assertEqual(unwrap_label_wrappers(actual), actual)
+
+        # Scaling check: 1,000 wrappers unwrap linearly in one pass.
+        many = "<html><body>" + "".join(
+            f'<div id="id-{i}" data-flow-label="lbl-{i}"><p>Para {i}</p></div>' for i in range(1000)
+        ) + "</body></html>"
+        result = unwrap_label_wrappers(many)
+        self.assertNotIn("<div", result)
+        self.assertEqual(result.count('data-flow-label="lbl-'), 1000)
+        self.assertEqual(result.count('id="id-'), 1000)
+
+    def test_fused_separate_assets_handles_svg_and_data_images_and_svg_embedded_img(self):
+        png = b"\x89PNG\r\n\x1a\n1234"
+        b64 = base64.b64encode(png).decode("ascii")
+        large_svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" aria-label="">'
+            + '<path d="M0 0L1 1"/>' * 2000
+            + "</svg>"
+        )
+        source = (
+            f'<html><body><figure>{large_svg}</figure>'
+            f'<img width="10" src="data:image/png;base64,{b64}" ismap>'
+            f'<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/png;base64,{b64}"/></svg>'
+            "</body></html>"
+        )
+        out, assets = separate_assets(source)
+        self.assertEqual(len(assets), 2)
+        svg_key = hashlib.sha256(large_svg.encode()).hexdigest() + ".svg"
+        png_key = hashlib.sha256(png).hexdigest() + ".png"
+        self.assertEqual(assets[svg_key], large_svg.encode())
+        self.assertEqual(assets[png_key], png)
+        self.assertIn(f'src="api/assets/{svg_key}"', out)
+        self.assertIn('alt=""', out)
+        self.assertIn(f'<img width="10" src="api/assets/{png_key}" ismap loading="lazy" decoding="async">', out)
+        # SVG <image href="data:..."> must stay untouched.
+        self.assertIn(f'<image href="data:image/png;base64,{b64}"/>', out)
+
+    def test_map_raw_range_and_nbsp_unicode_offsets(self):
+        raw = "  a\u00a0\u00a0b\t\nc  "
+        text, offsets = normalized_offsets(raw)
+        self.assertEqual(text, "a b c")
+        self.assertEqual(offsets, [2, 3, 5, 6, 8])
+        self.assertEqual(map_raw_range(text, offsets, 2, 6, strip_whitespace=True), (0, 3))
+        self.assertEqual(map_raw_range(text, offsets, 3, 5, strip_whitespace=True), None)
+        self.assertEqual(map_raw_range(text, offsets, 3, 5, strip_whitespace=False), (1, 2))
+
+    def test_direct_highlight_passages_matches_assign_block_ids_and_marked_passages(self):
+        token = "tok123"
+        start = f'<span data-flow-source-edit="{token}" data-flow-source-edit-edge="start"></span>'
+        end = f'<span data-flow-source-edit="{token}" data-flow-source-edit-edge="end"></span>'
+        png = base64.b64encode(b"fake-png-bytes").decode("ascii")
+        html = (
+            "<html><body>"
+            "<h2>Title</h2>"
+            f"<p>Before {start}selected text{end} after.</p>"
+            f'<div class="flow-equation">{start}<math><mi>x</mi><mo>=</mo><mn>1</mn></math>'
+            f'<div class="flow-equation-number">(1)</div>{end}</div>'
+            f'<p><img src="data:image/png;base64,{png}">After image</p>'
+            "<table><tr><td>Leaf cell</td><td>Outer<p>Inner para</p></td>"
+            '<td><div class="flow-callout">Callout in cell</div></td>'
+            '<td><span data-flow-targets=\'["m"]\'><p>Annotated hidden</p></span></td></tr></table>'
+            '<div class="flow-canvas-label-body">Outer<div class="flow-canvas-label-body">Leaf</div></div>'
+            "</body></html>"
+        )
+        # Single valid marker run
+        valid_html = html.replace(start, "", 1).replace(end, "", 1)
+        keyed = assign_block_ids(valid_html)
+        ref = MarkedPassages(keyed, defaultdict(lambda: "candidate"), token)
+        direct = _DirectHighlightPassages(valid_html, token)
+        self.assertEqual(direct.valid, ref.valid)
+        self.assertEqual(direct.start_markers, ref.start_markers)
+        self.assertEqual(direct.end_markers, ref.end_markers)
+        self.assertEqual(direct.marking, ref.marking)
+        self.assertEqual(direct.texts, [p["text"] for p in ref.passages])
+        self.assertEqual(direct.intervals(), ref.intervals())
+
+    def test_browser_accepted_artifact_is_audited_once_not_twice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "main.typ").write_text("Hello", encoding="utf-8")
+            packages = root / "packages"
+            packages.mkdir()
+
+            class BrowserExecutor:
+                def __call__(self, request):
+                    return CompileResult(
+                        0, "", b"<html><body><p>Hello</p></body></html>",
+                        (str(root / "main.typ"),), 0.01, executor="browser",
+                    )
+
+                def fallback_after_rejection(self, request):
+                    raise AssertionError("accepted browser output must not retry")
+
+            project = Project(root, Path("main.typ"), packages, execute=BrowserExecutor())
+            with patch("flow_reader.compiler.build.audit_compiled_html", wraps=audit_compiled_html) as spy:
+                report = compile_project(project, root / "out", map_sources=False)
+            self.assertTrue(report["contentGatePassed"])
+            self.assertEqual(spy.call_count, 1)
+            self.assertEqual(report["timings"]["htmlKernel"], "python")
+
+    def test_source_carriers_extract_with_preparsed_baseline_and_partial_navigation(self):
+        carriers = SourceCarriers()
+        carriers.ranges = {
+            "0": {"path": "/p/main.typ", "source_hash": "a" * 64, "start": 0, "end": 5, "kind": "text"},
+            "1": {"path": "/p/main.typ", "source_hash": "a" * 64, "start": 6, "end": 12, "kind": "math"},
+        }
+        carriers.navigation_sources = {
+            "0": {"path": "/p/main.typ", "source_hash": "a" * 64, "start": 20, "end": 40, "kind": "invocation"},
+        }
+        ts = lambda cid, edge: f'<span {carriers.attribute}="{cid}" data-flow-source-edge="{edge}"></span>'
+        ns = lambda cid, edge: f'<span {carriers.navigation_attribute}="{cid}" data-flow-source-edge="{edge}"></span>'
+        baseline = (
+            "<html><body>"
+            "<p>Hello <math><mi>x</mi></math></p>"
+            '<figure><div class="flow-callout">Unique note</div></figure>'
+            "</body></html>"
+        )
+        annotated_raw = (
+            "<html><body>"
+            f'<p>{ts("0", "start")}Hello{ts("0", "end")} '
+            f'<math>{ts("1", "start")}<mi>x</mi>{ts("1", "end")}</math></p>'
+            f'{ns("0", "start")}<figure><div class="flow-callout">Unique note</div></figure>{ns("0", "end")}'
+            "</body></html>"
+        )
+        normalized_ann = carriers.normalize(annotated_raw)
+        self.assertNotIn("<mtext><span", normalized_ann)
+        bundle = split_document(baseline, "rev")
+        mapping = carriers.extract(baseline, normalized_ann, baseline_passages=bundle.passages)
+        self.assertTrue(carriers.complete)
+        self.assertTrue(carriers.verified)
+        self.assertEqual(len(mapping), 1)
+        self.assertEqual(len(carriers.navigation), 1)
+        self.assertTrue(carriers.navigation[0]["target"].startswith("reader-callout-"))
+
+
+class HtmlKernelClientContractTests(unittest.TestCase):
+    def setUp(self):
+        clear_probe_cache()
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(clear_probe_cache)
+        self.root = Path(self.temp.name).resolve()
+
+    def test_capability_probe_caches_by_stat_and_rejects_incapable_engine(self):
+        probe_log = self.root / "probe.log"
+        engine = _write_fake_engine(
+            self.root,
+            "capable-engine",
+            f"""
+import sys
+from pathlib import Path
+if sys.argv[1:3] == ["reader-html", "--help"]:
+    with Path({str(probe_log)!r}).open("a", encoding="utf-8") as fh:
+        fh.write("probe\\n")
+    print("Flow Reader HTML kernel ({PROTOCOL_VERSION})")
+    sys.exit(0)
+sys.exit(1)
+""",
+        )
+        client1 = resolve_kernel(str(engine))
+        client2 = resolve_kernel(str(engine))
+        self.assertIsNotNone(client1)
+        self.assertIsNotNone(client2)
+        self.assertEqual(len(probe_log.read_text().splitlines()), 1)
+
+        # Updating size/mtime invalidates the cache entry.
+        engine.write_text(engine.read_text() + "\n# touch\n", encoding="utf-8")
+        client3 = resolve_kernel(str(engine))
+        self.assertIsNotNone(client3)
+        self.assertEqual(len(probe_log.read_text().splitlines()), 2)
+
+        old_engine = _write_fake_engine(
+            self.root,
+            "old-engine",
+            'import sys\nprint("no such subcommand", file=sys.stderr)\nsys.exit(2)\n',
+        )
+        self.assertIsNone(resolve_kernel(str(old_engine)))
+
+    def test_fail_closed_never_falls_back_to_python_on_error_or_malformed_json(self):
+        for mode in ("exit-nonzero", "malformed-json", "bad-schema"):
+            with self.subTest(mode=mode):
+                clear_probe_cache()
+                engine = _write_fake_engine(
+                    self.root,
+                    f"broken-{mode}",
+                    f"""
+import sys
+if sys.argv[1:3] == ["reader-html", "--help"]:
+    print("{PROTOCOL_VERSION}")
+    sys.exit(0)
+mode = {mode!r}
+if mode == "exit-nonzero":
+    print("simulated kernel crash", file=sys.stderr)
+    sys.exit(1)
+elif mode == "malformed-json":
+    print("{{not json")
+    sys.exit(0)
+else:
+    print("{{}}")
+    sys.exit(0)
+""",
+                )
+                project_root = self.root / f"proj-{mode}"
+                project_root.mkdir()
+                (project_root / "main.typ").write_text("Hello", encoding="utf-8")
+                packages = project_root / "packages"
+                packages.mkdir()
+
+                def fake_exec(request):
+                    return CompileResult(
+                        0, "", b"<html><body><p>Hello</p></body></html>",
+                        (str(project_root / "main.typ"),), 0.01,
+                    )
+
+                project = Project(
+                    project_root, Path("main.typ"), packages,
+                    execute=fake_exec, engine=str(engine),
+                )
+                # 1. compile_project MUST fail closed (never call Python audit_compiled_html).
+                with patch(
+                    "flow_reader.compiler.build.audit_compiled_html",
+                    side_effect=AssertionError("MUST NOT fall back to Python"),
+                ):
+                    with self.assertRaises(HtmlKernelError):
+                        compile_project(project, project_root / "out", map_sources=False)
+
+                # 2. ReaderState._build_publication_payload MUST fail closed (never call Python split_document).
+                state = ReaderState(project, project_root / "state-out", "", False)
+                self.addCleanup(state.close)
+                with patch(
+                    "flow_reader.server.state.split_document",
+                    side_effect=AssertionError("MUST NOT fall back to Python"),
+                ):
+                    with self.assertRaises(HtmlKernelError):
+                        state._build_publication_payload(
+                            b"<html><body><p>Hello</p></body></html>", "rev", None, None, set()
+                        )
+
+                # 3. Direct kernel calls for extract-source-map / marked-passages / passage-texts fail closed.
+                kernel = resolve_kernel(str(engine))
+                self.assertIsNotNone(kernel)
+                sample = project_root / "sample.html"
+                sample.write_text("<html><body><p>Hello</p></body></html>", encoding="utf-8")
+                carriers = SourceCarriers()
+                with self.assertRaises(HtmlKernelError):
+                    kernel.extract_source_map_kernel(sample, sample, carriers)
+                with self.assertRaises(HtmlKernelError):
+                    kernel.marked_passages_kernel(sample, "tok")
+                with self.assertRaises(HtmlKernelError):
+                    kernel.passage_texts_kernel(sample)
+
+    def test_cancellation_aborts_running_kernel_process(self):
+        engine = _write_fake_engine(
+            self.root,
+            "slow-engine",
+            f"""
+import sys, time
+if sys.argv[1:3] == ["reader-html", "--help"]:
+    print("{PROTOCOL_VERSION}")
+    sys.exit(0)
+time.sleep(30)
+""",
+        )
+        kernel = resolve_kernel(str(engine))
+        self.assertIsNotNone(kernel)
+        sample = self.root / "slow.html"
+        sample.write_text("<html><body><p>Hello</p></body></html>", encoding="utf-8")
+        cancellation = CompileCancellation()
+
+        def trigger_cancel():
+            time.sleep(0.15)
+            cancellation.cancel()
+
+        worker = threading.Thread(target=trigger_cancel, daemon=True)
+        worker.start()
+        started = time.monotonic()
+        with self.assertRaises(CompileCancelled):
+            kernel.passage_texts_kernel(sample, cancellation=cancellation)
+        worker.join(5)
+        self.assertLess(time.monotonic() - started, 5.0)
+
+    def test_capable_engine_end_to_end_wiring_through_build_state_and_sourcemap(self):
+        # A fake reader-html-v1 engine implemented by delegating to the Python reference
+        # proves the full file-backed IPC, --gzip publication, timing tags, and exit-0
+        # contentGatePassed=False semantics end-to-end without calling Python in-process.
+        engine = _write_fake_engine(
+            self.root,
+            "reference-shim-engine",
+            f"""
+import gzip, hashlib, json, sys
+from pathlib import Path
+
+sys.path.insert(0, {str(ROOT)!r})
+from flow_reader.compiler.audit import audit_compiled_html, validate_content
+from flow_reader.document.sections import split_document
+from flow_reader.compiler.source_map import SourceCarriers
+
+argv = sys.argv[1:]
+if argv[:2] == ["reader-html", "--help"]:
+    print("Flow Reader HTML kernel ({PROTOCOL_VERSION})")
+    sys.exit(0)
+assert argv[0] == "reader-html", argv
+sub = argv[1]
+args = argv[2:]
+def opt(flag, default=None):
+    return args[args.index(flag) + 1] if flag in args else default
+
+if sub == "normalize-audit":
+    raw = Path(opt("--input")).read_text("utf-8")
+    diag = Path(opt("--diagnostic-file")).read_text("utf-8") if "--diagnostic-file" in args else ""
+    if "--validate-only" in args:
+        norm = validate_content(raw, diag)
+        Path(opt("--output")).write_text(norm, "utf-8")
+        _, rep = audit_compiled_html(norm, diag)
+    else:
+        norm, rep = audit_compiled_html(raw, diag)
+        Path(opt("--output")).write_text(norm, "utf-8")
+    rev = hashlib.sha256(norm.encode("utf-8")).hexdigest()
+    print(json.dumps({{"revision": rev, "report": rep}}))
+elif sub == "split-document":
+    doc = Path(opt("--input")).read_text("utf-8")
+    rev = opt("--revision")
+    out_dir = Path(opt("--out-dir"))
+    max_chars = int(opt("--max-chars", "180000"))
+    max_blocks = int(opt("--max-blocks", "140"))
+    sm = snav = None
+    if "--source-map" in args:
+        sm_data = json.loads(Path(opt("--source-map")).read_text("utf-8"))
+        sm, snav = sm_data.get("sourceMap"), sm_data.get("sourceNavigationMap")
+    bundle = split_document(doc, rev, max_chars=max_chars, max_blocks=max_blocks,
+                            source_map=sm, source_navigation_map=snav)
+    (out_dir / "sections").mkdir(parents=True, exist_ok=True)
+    (out_dir / "assets").mkdir(parents=True, exist_ok=True)
+    use_gz = "--gzip" in args
+    for sid, data in bundle.documents.items():
+        (out_dir / "sections" / f"{{sid}}.html").write_bytes(data)
+        if use_gz:
+            (out_dir / "sections" / f"{{sid}}.html.gz").write_bytes(gzip.compress(data, mtime=0))
+    for aid, data in bundle.assets.items():
+        (out_dir / "assets" / aid).write_bytes(data)
+        if use_gz and aid.endswith(".svg"):
+            (out_dir / "assets" / f"{{aid}}.gz").write_bytes(gzip.compress(data, mtime=0))
+    if use_gz:
+        (out_dir / "document.html.gz").write_bytes(gzip.compress(doc.encode("utf-8"), mtime=0))
+    meta = {{
+        "manifest": bundle.manifest,
+        "passages": bundle.passages,
+        "navigationRanges": bundle.navigation_ranges,
+        "sectionIds": list(bundle.documents.keys()),
+        "assetIds": list(bundle.assets.keys()),
+    }}
+    meta_path = out_dir / "bundle-meta.json"
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False), "utf-8")
+    print(json.dumps({{"ok": True, "metaPath": str(meta_path)}}))
+elif sub == "extract-source-map":
+    base = Path(opt("--baseline")).read_text("utf-8")
+    ann = Path(opt("--annotated")).read_text("utf-8")
+    cdata = json.loads(Path(opt("--carriers")).read_text("utf-8"))
+    carriers = SourceCarriers()
+    carriers.attribute = cdata["attribute"]
+    carriers.navigation_attribute = cdata["navigationAttribute"]
+    carriers.ranges = cdata["ranges"]
+    carriers.navigation_sources = cdata["navigationSources"]
+    if not ("--annotated-normalized" in args or cdata.get("annotatedNormalized")):
+        ann = carriers.normalize(ann)
+    mapping = carriers.extract(base, ann)
+    status = "verified" if carriers.complete else "partial" if mapping else "unmapped"
+    out = {{
+        "sourceMapStatus": status,
+        "complete": carriers.complete,
+        "verified": carriers.verified,
+        "sourceMap": mapping,
+        "sourceNavigationMap": carriers.navigation,
+    }}
+    Path(opt("--output")).write_text(json.dumps(out, ensure_ascii=False), "utf-8")
+    print(json.dumps({{"ok": True, "sourceMapStatus": status}}))
+else:
+    sys.exit(2)
+""",
+        )
+        project_root = self.root / "e2e-proj"
+        project_root.mkdir()
+        (project_root / "main.typ").write_text("Hello world", encoding="utf-8")
+        packages = project_root / "packages"
+        packages.mkdir()
+
+        def fake_exec(request):
+            return CompileResult(
+                0, "", b'<html><body><p>Hello world</p></body></html>',
+                (str(project_root / "main.typ"),), 0.01,
+            )
+
+        project = Project(project_root, Path("main.typ"), packages, execute=fake_exec, engine=str(engine))
+        out_dir = project_root / "out"
+        with patch("flow_reader.compiler.build.audit_compiled_html",
+                   side_effect=AssertionError("in-process Python audit must not run")):
+            report = compile_project(project, out_dir, map_sources=True)
+        self.assertTrue(report["contentGatePassed"])
+        self.assertEqual(report["timings"]["htmlKernel"], "rust")
+        self.assertEqual(report["timings"]["sourceMap"]["htmlKernel"], "rust")
+
+        from flow_reader.compiler.inputs import source_signature
+        state = ReaderState(project, out_dir, "", False)
+        self.addCleanup(state.close)
+        state.dependencies.add(str(project_root / "main.typ"))
+        stamp = source_signature(state.project, state.dependencies)
+        with patch("flow_reader.server.state.split_document",
+                   side_effect=AssertionError("in-process Python split_document must not run")):
+            state.load_result(stamp)
+        self.assertEqual(state.report["timings"]["publishHtmlKernel"], "rust")
+        self.assertEqual(gzip.decompress(state.compressed), state.document)
+        self.assertEqual(len(state.bundle.passages), 1)
+        self.assertEqual(state.bundle.passages[0]["text"], "Hello world")
+
+        # Also verify exit-0 contentGatePassed=False path through compile_project.
+        def bad_exec(request):
+            return CompileResult(
+                0, "", b'<html><body><a href="#missing">broken</a></body></html>',
+                (str(project_root / "main.typ"),), 0.01,
+            )
+
+        bad_project = replace(project, execute=bad_exec)
+        bad_report = compile_project(bad_project, project_root / "bad-out", map_sources=False)
+        self.assertFalse(bad_report["contentGatePassed"])
+        self.assertEqual(bad_report["missingLinkTargets"], ["missing"])
+        self.assertEqual(bad_report["timings"]["htmlKernel"], "rust")
+
+
+class RustPythonParityTests(unittest.TestCase):
+    """Cross-language parity tests executed when a reader-html-v1 engine is available."""
+
+    @classmethod
+    def setUpClass(cls):
+        clear_probe_cache()
+        explicit = os.environ.get("FLOW_TEST_ENGINE")
+        if explicit:
+            cls.kernel = resolve_kernel(explicit)
+            if cls.kernel is None:
+                raise AssertionError(
+                    f"FLOW_TEST_ENGINE={explicit!r} does not advertise {PROTOCOL_VERSION}"
+                )
+            return
+        cls.kernel = resolve_kernel(None, allow_default=True)
+        if cls.kernel is None:
+            raise unittest.SkipTest(
+                "Set FLOW_TEST_ENGINE to a reader-html-v1-capable flow-engine binary to run Rust/Python parity tests"
+            )
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.work = Path(self.temp.name).resolve()
+
+    def test_normalize_audit_and_validate_only_parity(self):
+        raw = _sample_rich_raw_html()
+        diag = (
+            "warning: html export is under active development and incomplete\n"
+            "warning: page set rule was ignored during HTML export\n"
+        )
+        py_html, py_report = audit_compiled_html(raw, diag)
+        py_rev = hashlib.sha256(py_html.encode("utf-8")).hexdigest()
+
+        raw_path = self.work / "raw.html"
+        out_path = self.work / "norm.html"
+        raw_path.write_text(raw, encoding="utf-8")
+        rs_rev, rs_report = self.kernel.normalize_and_audit(raw_path, out_path, diag)
+        rs_html = out_path.read_text(encoding="utf-8")
+
+        self.assertEqual(rs_report, py_report)
+        self.assertTrue(rs_report["contentGatePassed"])
+        # Verify canvas geometry identities match bit-for-bit.
+        py_bundle = split_document(py_html, "rev")
+        rs_bundle = split_document(rs_html, "rev")
+        self.assertEqual(rs_bundle.manifest["canvasIdentities"], py_bundle.manifest["canvasIdentities"])
+        self.assertEqual(rs_bundle.manifest["blocks"], py_bundle.manifest["blocks"])
+        self.assertEqual(rs_bundle.passages, py_bundle.passages)
+        if rs_html == py_html:
+            self.assertEqual(rs_rev, py_rev)
+
+        # Gate failure in normal mode exits 0 with contentGatePassed == False.
+        bad_gate = self.work / "bad-gate.html"
+        bad_gate.write_text('<html><body><a href="#missing">x</a></body></html>', encoding="utf-8")
+        _, bad_py = audit_compiled_html(bad_gate.read_text("utf-8"), "warning: unknown loss\n")
+        _, bad_rs = self.kernel.normalize_and_audit(bad_gate, self.work / "bad-out.html", "warning: unknown loss\n")
+        self.assertEqual(bad_rs, bad_py)
+        self.assertFalse(bad_rs["contentGatePassed"])
+
+        # --validate-only MUST reject failed gate with non-zero exit.
+        with self.assertRaises(HtmlKernelError):
+            self.kernel.normalize_and_audit(
+                bad_gate, self.work / "bad-val.html", "warning: unknown loss\n", validate_only=True,
+            )
+
+        # Hard errors (non-phrasing MathML, missing canvas geometry) MUST fail closed.
+        for bad_name, bad_html in (
+            ("non-phrasing", "<math><mrow><div>bad</div></mrow></math>"),
+            ("missing-geom", '<div data-flow-canvas-model="{}"></div>'),
+        ):
+            with self.subTest(bad_name=bad_name):
+                p = self.work / f"{bad_name}.html"
+                p.write_text(bad_html, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    normalize_content(bad_html)
+                with self.assertRaises(HtmlKernelError):
+                    self.kernel.normalize_and_audit(p, self.work / f"{bad_name}.out.html")
+
+    def test_split_document_and_gzip_parity(self):
+        raw = _sample_rich_raw_html()
+        norm_html, _ = audit_compiled_html(raw, "")
+        doc_path = self.work / "document.html"
+        doc_path.write_text(norm_html, encoding="utf-8")
+
+        py_bundle = split_document(norm_html, "rev-parity", max_chars=250, max_blocks=3)
+        rs_bundle, gz = self.kernel.split_document_kernel(
+            doc_path, "rev-parity", max_chars=250, max_blocks=3, gzip_output=True, work_dir=self.work,
+        )
+        self.assertEqual(rs_bundle.manifest, py_bundle.manifest)
+        self.assertEqual(rs_bundle.documents, py_bundle.documents)
+        self.assertEqual(rs_bundle.assets, py_bundle.assets)
+        self.assertEqual(rs_bundle.passages, py_bundle.passages)
+        self.assertEqual(rs_bundle.navigation_ranges, py_bundle.navigation_ranges)
+
+        # Verify deterministic mtime=0 gzip streams decompress to exact original bytes.
+        self.assertIsNotNone(gz)
+        self.assertEqual(gzip.decompress(gz["document"]), norm_html.encode("utf-8"))
+        self.assertEqual(struct.unpack("<I", gz["document"][4:8])[0], 0)
+        self.assertEqual(set(gz["sections"]), set(py_bundle.documents))
+        for sid, raw_bytes in py_bundle.documents.items():
+            self.assertEqual(gzip.decompress(gz["sections"][sid]), raw_bytes)
+            self.assertEqual(struct.unpack("<I", gz["sections"][sid][4:8])[0], 0)
+        svg_assets = {k: v for k, v in py_bundle.assets.items() if k.endswith(".svg")}
+        self.assertEqual(set(gz["assets"]), set(svg_assets))
+        for aid, raw_bytes in svg_assets.items():
+            self.assertEqual(gzip.decompress(gz["assets"][aid]), raw_bytes)
+            self.assertEqual(struct.unpack("<I", gz["assets"][aid][4:8])[0], 0)
+
+    def test_extract_source_map_marked_passages_and_passage_texts_parity(self):
+        carriers_py = SourceCarriers()
+        carriers_py.ranges = {
+            "0": {"path": "/p/main.typ", "source_hash": "b" * 64, "start": 0, "end": 5, "kind": "text"},
+            "1": {"path": "/p/main.typ", "source_hash": "b" * 64, "start": 6, "end": 13, "kind": "math"},
+        }
+        carriers_py.navigation_sources = {
+            "0": {"path": "/p/main.typ", "source_hash": "b" * 64, "start": 20, "end": 50, "kind": "invocation"},
+        }
+        ts = lambda cid, edge: f'<span {carriers_py.attribute}="{cid}" data-flow-source-edge="{edge}"></span>'
+        ns = lambda cid, edge: f'<span {carriers_py.navigation_attribute}="{cid}" data-flow-source-edge="{edge}"></span>'
+        baseline = (
+            "<html><body>"
+            "<p>Hello <math><mi>x</mi><mo>+</mo><mi>y</mi></math></p>"
+            '<div class="flow-equation"><math><mi>z</mi></math>'
+            '<div class="flow-equation-number">(1)</div></div>'
+            '<figure><div class="flow-callout">Box body</div></figure>'
+            "</body></html>"
+        )
+        annotated_raw = (
+            "<html><body>"
+            f'<p>{ts("0", "start")}Hello{ts("0", "end")} '
+            f'<math>{ts("1", "start")}<mi>x</mi><mo>+</mo><mi>y</mi>{ts("1", "end")}</math></p>'
+            '<div class="flow-equation"><math><mi>z</mi></math>'
+            '<div class="flow-equation-number">(1)</div></div>'
+            f'{ns("0", "start")}<figure><div class="flow-callout">Box body</div></figure>{ns("0", "end")}'
+            "</body></html>"
+        )
+        py_ann = carriers_py.normalize(annotated_raw)
+        py_map = carriers_py.extract(baseline, py_ann)
+        py_nav = carriers_py.navigation
+
+        carriers_rs = SourceCarriers()
+        carriers_rs.attribute = carriers_py.attribute
+        carriers_rs.navigation_attribute = carriers_py.navigation_attribute
+        carriers_rs.ranges = dict(carriers_py.ranges)
+        carriers_rs.navigation_sources = dict(carriers_py.navigation_sources)
+
+        base_path = self.work / "base.html"
+        ann_path = self.work / "ann.raw.html"
+        base_path.write_text(baseline, encoding="utf-8")
+        ann_path.write_text(annotated_raw, encoding="utf-8")
+        rs_res = self.kernel.extract_source_map_kernel(
+            base_path, ann_path, carriers_rs, annotated_normalized=False, work_dir=self.work,
+        )
+        self.assertEqual(rs_res["complete"], carriers_py.complete)
+        self.assertEqual(rs_res["verified"], carriers_py.verified)
+        self.assertEqual(rs_res["sourceMap"], py_map)
+        self.assertEqual(rs_res["sourceNavigationMap"], py_nav)
+
+        # marked-passages & passage-texts parity
+        token = "edit-parity-tok"
+        ms = f'<span data-flow-source-edit="{token}" data-flow-source-edit-edge="start"></span>'
+        me = f'<span data-flow-source-edit="{token}" data-flow-source-edit-edge="end"></span>'
+        marked_html = baseline.replace("Hello", f"{ms}Hello{me}")
+        marked_path = self.work / "marked.html"
+        marked_path.write_text(marked_html, encoding="utf-8")
+        py_marked = MarkedPassages(assign_block_ids(marked_html), defaultdict(lambda: "candidate"), token)
+        rs_marked = self.kernel.marked_passages_kernel(marked_path, token)
+        self.assertEqual(rs_marked["valid"], py_marked.valid)
+        self.assertEqual(rs_marked["startMarkers"], py_marked.start_markers)
+        self.assertEqual(rs_marked["endMarkers"], py_marked.end_markers)
+        self.assertEqual(rs_marked["marking"], py_marked.marking)
+        self.assertEqual(rs_marked["texts"], [p["text"] for p in py_marked.passages])
+        self.assertEqual(rs_marked["intervals"], py_marked.intervals())
+
+        rs_texts = self.kernel.passage_texts_kernel(base_path)
+        py_texts = [p["text"] for p in PassageIndex(assign_block_ids(baseline), defaultdict(lambda: "")).passages]
+        self.assertEqual(rs_texts, py_texts)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -23,6 +23,7 @@ from flow_reader.services.source_history import source_snapshots
 from flow_reader.services.source_mapping import edit_location
 from flow_reader.services.accepted_snapshot import AcceptedSnapshot
 from flow_reader.services.cross_project_refs import CatalogAvailability, PreviewImportCache
+from flow_reader.services.html_kernel import resolve_kernel
 from flow_reader.compiler.pool import BrowserCompilePool
 from flow_reader.compiler.diagnostics import CompilerDiagnostics
 from flow_reader.server.compiler_assets import CompilerAssets
@@ -211,17 +212,43 @@ class ReaderState:
     def _build_publication_payload(self, document, revision, source_map,
                                    source_navigation_map, dependencies):
         """Build identical transport payloads for initial and recovered mappings."""
+        project = getattr(self, "project", None)
+        kernel = resolve_kernel(getattr(project, "engine", None))
+        if kernel is not None:
+            self._last_publish_kernel = "rust"
+            self.output.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="publish-", dir=self.output) as temporary:
+                doc_path = Path(temporary) / "document.html"
+                doc_path.write_bytes(document)
+                bundle, gz = kernel.split_document_kernel(
+                    doc_path,
+                    revision,
+                    gzip_output=True,
+                    source_map=source_map,
+                    source_nav_map=source_navigation_map,
+                    work_dir=Path(temporary),
+                )
+            bundle.manifest["documentID"] = self.document_id
+            bundle.manifest["service"] = self.focus.service
+            edit_stamp = self.shared_edit.stamp()
+            bundle.manifest["lastChange"] = self.shared_change(bundle, dependencies)
+            compressed = gz["document"]
+            sections = gz["sections"]
+            assets = gz["assets"]
+            manifest = json.dumps(bundle.manifest, ensure_ascii=False).encode()
+            return bundle, edit_stamp, compressed, sections, assets, manifest, gzip.compress(manifest, mtime=0)
+        self._last_publish_kernel = "python"
         bundle = split_document(document.decode(), revision, source_map=source_map,
                                 source_navigation_map=source_navigation_map)
         bundle.manifest["documentID"] = self.document_id
         bundle.manifest["service"] = self.focus.service
         edit_stamp = self.shared_edit.stamp()
         bundle.manifest["lastChange"] = self.shared_change(bundle, dependencies)
-        compressed = gzip.compress(document)
-        sections = {key: gzip.compress(value) for key, value in bundle.documents.items()}
+        compressed = gzip.compress(document, mtime=0)
+        sections = {key: gzip.compress(value, mtime=0) for key, value in bundle.documents.items()}
         assets = {key: gzip.compress(data, mtime=0) for key, data in bundle.assets.items() if key.endswith(".svg")}
         manifest = json.dumps(bundle.manifest, ensure_ascii=False).encode()
-        return bundle, edit_stamp, compressed, sections, assets, manifest, gzip.compress(manifest)
+        return bundle, edit_stamp, compressed, sections, assets, manifest, gzip.compress(manifest, mtime=0)
 
     def load_result(self, source_stamp):
         report = json.loads((self.output / "report.json").read_text())
@@ -247,10 +274,20 @@ class ReaderState:
                 document, report["revision"], report.get("sourceMap"),
                 report.get("sourceNavigationMap"), self.dependencies)
             publish_seconds = round(time.monotonic() - payload_started, 3)
+            publish_kernel = getattr(self, "_last_publish_kernel", "python")
             if isinstance(report.get("timings"), dict):
-                report["timings"] = {**report["timings"], "publishSeconds": publish_seconds}
+                report["timings"] = {
+                    **report["timings"],
+                    "publishSeconds": publish_seconds,
+                    "htmlKernel": report["timings"].get("htmlKernel", publish_kernel),
+                    "publishHtmlKernel": publish_kernel,
+                }
             else:
-                report["timings"] = {"publishSeconds": publish_seconds}
+                report["timings"] = {
+                    "publishSeconds": publish_seconds,
+                    "htmlKernel": publish_kernel,
+                    "publishHtmlKernel": publish_kernel,
+                }
             if source_stamp != source_signature(self.project, self.dependencies):
                 raise ValueError("Sources changed before Reader navigation publication")
         with self.lock:
@@ -333,7 +370,8 @@ class ReaderState:
             recovered = compile_document_source_map(
                 self.project, self.output, snapshot.dependencies, document.decode(),
                 timestamp=frozen["timestamp"], system_fonts=frozen["systemFonts"],
-                cancellation=cancellation)
+                cancellation=cancellation,
+                baseline_passages=snapshot.bundle.passages)
             sm_timings = recovered.pop("sourceMapTimings", None)
             if sm_timings is not None:
                 report_timings = dict(report.get("timings") or {})
@@ -527,7 +565,7 @@ class ReaderState:
             self.shared_edit_stamp = stamp
             self.bundle.manifest["lastChange"] = change
             self.manifest_json = json.dumps(self.bundle.manifest, ensure_ascii=False).encode()
-            self.manifest_compressed = gzip.compress(self.manifest_json)
+            self.manifest_compressed = gzip.compress(self.manifest_json, mtime=0)
             self.notify_event()
 
     def public(self):

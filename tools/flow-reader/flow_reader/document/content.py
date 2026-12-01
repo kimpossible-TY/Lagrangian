@@ -185,18 +185,33 @@ def namespace_svg_ids(source: str, prefix: str = "flow-svg") -> str:
 
 
 class LabelWrappers(SvgRanges):
-    """Find label-only wrappers without reserializing their contents."""
+    """Find label-only wrappers in one bottom-up pass without reserializing contents."""
+
+    ALLOWED_ATTRS = frozenset({"data-flow-label", "id"})
 
     def __init__(self, source):
         super().__init__(source)
         self.stack = []
-        self.edits = []
+        self.deletions = []
+        self._targets = []
+        self._target_ids = set()
 
     def handle_starttag(self, tag, attrs):
         start = self.source_offset()
         raw = self.get_starttag_text()
-        node = {"tag": tag, "attrs": dict(attrs), "start": start,
-                "end": start + len(raw), "children": [], "text": False}
+        node = {
+            "tag": tag,
+            "attrs": dict(attrs),
+            "start": start,
+            "end": start + len(raw),
+            "close_start": None,
+            "close_end": None,
+            "children": [],
+            "text": False,
+            "additions": [],
+            "unwrapped": False,
+        }
+        node["target"] = node
         if self.stack:
             self.stack[-1]["children"].append(node)
         if tag not in MathHtmlEmbedding.VOID:
@@ -221,36 +236,76 @@ class LabelWrappers(SvgRanges):
 
     handle_charref = handle_entityref
 
+    def _can_unwrap(self, node):
+        attrs = node["attrs"]
+        return (
+            node["tag"] == "div"
+            and not node["unwrapped"]
+            and node["close_start"] is not None
+            and "data-flow-label" in attrs
+            and not (attrs.keys() - self.ALLOWED_ATTRS)
+            and not node["text"]
+            and len(node["children"]) == 1
+        )
+
+    def _transfer(self, wrapper, target):
+        attrs = wrapper["attrs"]
+        target_attrs = target["attrs"]
+        for name in ("data-flow-label", "id"):
+            if name in attrs and name not in target_attrs:
+                target_attrs[name] = attrs[name]
+                target["additions"].append(f' {name}="{escape(attrs[name] or "", quote=True)}"')
+        wrapper["unwrapped"] = True
+        self.deletions.append((wrapper["start"], wrapper["end"], ""))
+        self.deletions.append((wrapper["close_start"], wrapper["close_end"], ""))
+
     def handle_endtag(self, tag):
         if not self.stack or self.stack[-1]["tag"] != tag:
             return
         node = self.stack.pop()
-        attrs = node["attrs"]
-        if (tag != "div" or "data-flow-label" not in attrs
-                or set(attrs) - {"data-flow-label", "id"}
-                or node["text"] or len(node["children"]) != 1):
+        close_start = self.source_offset()
+        node["close_start"] = close_start
+        node["close_end"] = self.source.index(">", close_start) + 1
+        if not self._can_unwrap(node):
             return
-        child = node["children"][0]
-        if child.get("unwrap"):
-            return
-        node["unwrap"] = True
-        additions = []
-        for name in ("data-flow-label", "id"):
-            if name in attrs and name not in child["attrs"]:
-                additions.append(f' {name}="{escape(attrs[name] or "", quote=True)}"')
-        insert = child["end"] - 1
-        if self.source[insert - 1:insert] == "/":
-            insert -= 1
-        self.edits.extend([(node["start"], node["end"], ""),
-                           (insert, insert, "".join(additions)),
-                           (self.source_offset(), self.source.index(">", self.source_offset()) + 1, "")])
+        target = node["children"][0]["target"]
+        self._transfer(node, target)
+        while self._can_unwrap(target):
+            next_target = target["children"][0]["target"]
+            target["additions"].clear()
+            self._transfer(target, next_target)
+            target = next_target
+        node["target"] = target
+        target_id = id(target)
+        if target_id not in self._target_ids:
+            self._target_ids.add(target_id)
+            self._targets.append(target)
+
+    @property
+    def edits(self):
+        result = list(self.deletions)
+        for target in self._targets:
+            if target["unwrapped"] or not target["additions"]:
+                continue
+            insert = target["end"] - 1
+            if self.source[insert - 1:insert] == "/":
+                insert -= 1
+            result.append((insert, insert, "".join(target["additions"])))
+        return result
 
 
 def unwrap_label_wrappers(source: str) -> str:
-    while True:
-        parser = LabelWrappers(source)
-        parser.feed(source)
-        if not parser.edits:
-            return source
-        for start, end, replacement in sorted(parser.edits, reverse=True):
-            source = source[:start] + replacement + source[end:]
+    parser = LabelWrappers(source)
+    parser.feed(source)
+    edits = parser.edits
+    if not edits:
+        return source
+    pieces = []
+    previous = 0
+    for start, end, replacement in sorted(edits):
+        pieces.append(source[previous:start])
+        if replacement:
+            pieces.append(replacement)
+        previous = end
+    pieces.append(source[previous:])
+    return "".join(pieces)

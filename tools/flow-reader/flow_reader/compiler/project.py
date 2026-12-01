@@ -27,6 +27,7 @@ class Project:
     compiler: str = "typst"
     semantic_canvases: bool = False
     execute: CompileExecutor = field(default=local_compile, compare=False, repr=False)
+    engine: str | None = None
 
     def relative_entry(self) -> str:
         return _relative_entry(self.root, self.entry)
