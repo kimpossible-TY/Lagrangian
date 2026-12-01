@@ -41,6 +41,7 @@ export class SourceHighlightController {
     view.releaseSelection();
     view.changed();
     view.announce("하이라이트를 소스에 적용하는 중…");
+    const submittedAt = globalThis.performance?.now?.() ?? Date.now();
     try {
       const editorServer = view.editorServer?.();
       const editorAttachment = view.editorAttachment?.();
@@ -57,6 +58,14 @@ export class SourceHighlightController {
             service: selected[0]?.service ?? document.service,
           })
         : await this.transport.post("api/highlight", payload, 120000);
+      const acknowledgedAt = globalThis.performance?.now?.() ?? Date.now();
+      view.recordHighlightTiming?.({
+        submittedAt,
+        acknowledgedAt,
+        clickToAckMs: Math.max(0, Math.round((acknowledgedAt - submittedAt) * 10) / 10),
+        revision,
+        status: result.status,
+      });
       this.highlights.settle(ticket, result.status);
       if (result.status === "queued") {
         if (canApply()) view.collapse();

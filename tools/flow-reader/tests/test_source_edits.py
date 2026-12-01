@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from http.server import ThreadingHTTPServer
@@ -40,7 +41,9 @@ class SourceHighlightTests(unittest.TestCase):
     def compile(self, source):
         self.entry.write_text(source)
         state = ReaderState(self.project, self.work / "output", "https://example.test/paged/", False)
+        self.addCleanup(lambda: (state.close(), state.wait_for_source_map(10)))
         state.compile()
+        state.wait_for_source_map(30)
         self.assertTrue(state.report["contentGatePassed"], state.report)
         return state
 
@@ -123,6 +126,7 @@ class SourceHighlightTests(unittest.TestCase):
         self.assertEqual(before["column"], len("한글 before ".encode()))
         self.assertEqual(state.highlight(state.revision, [fragment])["status"], "highlighted")
         state.compile()
+        state.wait_for_source_map(30)
         fragment = self.fragment(state, "selected ordinary text")
         after = state.source(state.revision, [fragment])
         self.assertEqual(after["status"], "located")
@@ -538,6 +542,142 @@ class SourceHighlightTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             worker.join()
+
+    def test_final_html_and_paged_pdf_verify_in_parallel_and_cancel_sibling_on_failure(self):
+        state = self.compile("Before selected ordinary text after.")
+        fragment = self.fragment(state, "selected ordinary text")
+        both_entered = threading.Barrier(2, timeout=5)
+        targets = []
+
+        from flow_reader.compiler.execution import local_compile
+        def concurrent_execute(request):
+            targets.append(request.target)
+            if request.cancellation is not None:
+                both_entered.wait()
+            return local_compile(request)
+
+        original_project = state.project
+        state.project = replace(state.project, execute=concurrent_execute)
+        result = state.highlight(state.revision, [fragment])
+        state.project = original_project
+        self.assertEqual(result["status"], "highlighted")
+        self.assertEqual(targets[:2], ["html", "html"])
+        self.assertEqual(sorted(targets[2:]), ["html", "pdf"])
+        self.assertIsNotNone(state.selection.last_highlight_timings)
+        self.assertIn("parallelVerifySeconds", state.selection.last_highlight_timings)
+
+        # If PDF verification fails while HTML is still running, HTML is cancelled and source stays untouched.
+        state.wait_for_source_map(30)
+        state.compile()
+        state.wait_for_source_map(30)
+        before_text = self.entry.read_text()
+        fragment2 = self.fragment(state, "Before")
+        html_cancelled = threading.Event()
+        html_started = threading.Event()
+
+        def failing_pdf_execute(request):
+            if request.target == "pdf":
+                self.assertTrue(html_started.wait(5))
+                return replace(local_compile(request), returncode=1, artifact=None)
+            if request.cancellation is not None:
+                html_started.set()
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if request.cancellation._cancelled.is_set():
+                        html_cancelled.set()
+                        request.cancellation.check()
+                    time.sleep(0.01)
+            return local_compile(request)
+
+        state.project = replace(state.project, execute=failing_pdf_execute)
+        self.assertEqual(state.highlight(state.revision, [fragment2])["status"], "unmapped")
+        self.assertTrue(html_cancelled.is_set())
+        self.assertEqual(self.entry.read_text(), before_text)
+
+    def test_verified_highlight_artifact_is_reused_unless_source_changes_again(self):
+        state = self.compile("Before selected ordinary text after.")
+        fragment = self.fragment(state, "selected ordinary text")
+        self.assertEqual(state.highlight(state.revision, [fragment])["status"], "highlighted")
+        with patch("flow_reader.server.state.compile_project",
+                   side_effect=AssertionError("Redundant HTML compile after verified highlight")):
+            state.compile()
+        self.assertTrue(state.report["contentGatePassed"], state.report)
+        self.assertTrue(state.report.get("timings", {}).get("reusedVerifiedHighlight"))
+        self.assertIn("selected ordinary text", state.document.decode("utf-8"))
+        self.assertIn("<mark", state.document.decode("utf-8"))
+
+        # A subsequent external edit invalidates the staged artifact and falls back to compile_project.
+        state.wait_for_source_map(30)
+        fragment2 = self.fragment(state, "Before")
+        self.assertEqual(state.highlight(state.revision, [fragment2])["status"], "highlighted")
+        self.entry.write_text(self.entry.read_text() + "\n\nExternal edit after highlight.")
+        with patch("flow_reader.server.state.compile_project",
+                   wraps=__import__("flow_reader.compiler.build", fromlist=["compile_project"]).compile_project) as spy:
+            state.compile()
+        self.assertEqual(spy.call_count, 1)
+        self.assertFalse(state.report.get("timings", {}).get("reusedVerifiedHighlight"))
+        self.assertIn("External edit after highlight.", state.document.decode("utf-8"))
+
+        # Font changes after highlight verification also invalidate staged HTML reuse.
+        fonts = self.work / "fonts"
+        fonts.mkdir()
+        font_file = fonts / "custom.ttf"
+        font_file.write_bytes(b"font-v1")
+        self.project = replace(self.project, fonts=(fonts,))
+        font_state = self.compile("Font reuse test paragraph.")
+        font_frag = self.fragment(font_state, "reuse test")
+        self.assertEqual(font_state.highlight(font_state.revision, [font_frag])["status"], "highlighted")
+        font_file.write_bytes(b"font-v2-changed")
+        with patch("flow_reader.server.state.compile_project",
+                   wraps=__import__("flow_reader.compiler.build", fromlist=["compile_project"]).compile_project) as spy:
+            font_state.compile()
+        self.assertEqual(spy.call_count, 1)
+        self.assertFalse(font_state.report.get("timings", {}).get("reusedVerifiedHighlight"))
+
+    def test_dependency_change_during_signature_capture_rejects_save_and_reuse(self):
+        helper = self.root / "helper.typ"
+        helper.write_text('#let label_text = "alpha"\n')
+        source = (
+            '#import "helper.typ": label_text\n\n'
+            'Before selected ordinary text #label_text after.\n'
+        )
+        state = self.compile(source)
+        fragment = self.fragment(state, "selected ordinary text")
+        before_entry = self.entry.read_text()
+
+        from flow_reader.services import source_highlight as sh_module
+        real_signature = sh_module.artifact_signature
+
+        def mutate_dependency_before_signature(*args, **kwargs):
+            helper.write_text('#let label_text = "beta"\n')
+            return real_signature(*args, **kwargs)
+
+        with patch("flow_reader.services.source_highlight.artifact_signature",
+                   side_effect=mutate_dependency_before_signature):
+            result = state.highlight(state.revision, [fragment])
+
+        self.assertEqual(result["status"], "stale")
+        self.assertEqual(self.entry.read_text(), before_entry)
+        self.assertIsNone(state._staged_compile)
+
+    def test_watch_wakes_immediately_after_verified_highlight(self):
+        from flow_reader.server.watch import watch
+        state = self.compile("Before selected ordinary text after.")
+        stopped = threading.Event()
+        thread = threading.Thread(target=watch, args=(state, stopped), daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (stopped.set(), state.wake_watch(fast=False), thread.join(5)))
+        fragment = self.fragment(state, "selected ordinary text")
+        previous_revision = state.revision
+        started = time.monotonic()
+        self.assertEqual(state.highlight(state.revision, [fragment])["status"], "highlighted")
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline and state.revision == previous_revision:
+            time.sleep(0.01)
+        elapsed = time.monotonic() - started
+        self.assertNotEqual(state.revision, previous_revision)
+        self.assertLess(elapsed, 1.0)
+        self.assertTrue(state.report.get("timings", {}).get("reusedVerifiedHighlight"))
 
 
 class SourceSelectionValidationTests(unittest.TestCase):

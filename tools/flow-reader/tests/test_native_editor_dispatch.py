@@ -75,6 +75,7 @@ class CompilerEditorFixture(unittest.TestCase):
         self.state.chat_data=self.work/'chat';self.state.chat_provider=provider
         self.addCleanup(self.state.close)
         self.state.compile()
+        self.state.wait_for_source_map(30)
         self.assertTrue(self.state.report.get('contentGatePassed'), self.state.report)
         self.assertIsNotNone(self.state.revision)
         self.save('compiler-report.json', self.state.report)

@@ -745,9 +745,10 @@ selection and fit the visible safe area.
 
 #### Scenario: Save a source highlight
 - **WHEN** a current selection resolves to one compiler-verified source slice in a writable accepted workspace dependency
-- **THEN** Highlight saves the real Typst `highlighted` helper, or standard `highlight` for ordinary text, and the watcher publishes it
+- **THEN** Highlight saves the real Typst `highlighted` helper, or standard `highlight` for ordinary text, and wakes the watcher immediately so it publishes without debounce delay
 - **AND** the complete body text and exact selected occurrence are verified in an isolated compilation before any source write
-- **AND** the final source compiles for HTML and with the original PDF packages before it is saved
+- **AND** the final source compiles for HTML and with the original PDF packages (which may run concurrently with mutual cancellation on failure) before it is saved
+- **AND** when saved inputs still match the verified final HTML artifact cryptographically, publication may reuse that verified HTML without redundant HTML recompilation
 - **AND** complete mathematics uses the math-aware helper; partial formulas, reused macro output, code/string lookalikes, ambiguous and stale selections do not change source
 - **AND** a concurrent source save is never overwritten and file permissions are preserved
 
@@ -867,9 +868,9 @@ server-owned normalization, acceptance, source correspondence and final source w
 - **WHEN** preparing an ordinary full Reader document requires longer than an interactive request
 - **THEN** ordinary document compilation and source-map compilation each have a bounded 180-second budget
 - **AND** interactive requests and explicit device diagnostics retain their existing limits
-- **AND** an unavailable source map retries once in the background only while the accepted document and sources remain unchanged
-- **AND** starting a new document compile, replacing the accepted publication or closing the service cancels recovery and terminates any running recovery compile subprocess group
-- **AND** inline source mapping reuses the prepared document request and overlay, and deferred mapping reuses its recorded frozen timestamp and system-font policy
+- **AND** service publication publishes accepted HTML first with `sourceMapStatus: "pending"` without waiting for source-map compilation, and computes the source map asynchronously in the background (with one attempt for unavailable maps) only while the accepted document and sources remain unchanged
+- **AND** starting a new document compile, replacing the accepted publication or closing the service cancels background source mapping and terminates any running source-map compile subprocess group
+- **AND** background source mapping reuses the recorded frozen timestamp and system-font policy and attaches verified ranges to the existing accepted bundle without re-parsing HTML or changing the served revision
 - **AND** connected viewers observe source-map status changes and retry unlocated cached formula excerpts on the same revision without reloading the document
 - **AND** a native timeout is recorded with a fixed classification without command arguments or source paths.
 

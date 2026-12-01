@@ -10,9 +10,9 @@ import threading
 import time
 from flow_reader.compiler.build import compile_document_source_map, compile_project
 from flow_reader.compiler.execution import CompileCancellation, CompileCancelled
-from flow_reader.compiler.inputs import input_fingerprint, source_signature
+from flow_reader.compiler.inputs import artifact_signature, input_fingerprint, source_signature
 from flow_reader.compiler.project import document_identity
-from flow_reader.document.sections import split_document
+from flow_reader.document.sections import attach_source_map, split_document
 from flow_reader.rendering.service import DynamicRenderer
 from flow_reader.services.codex_context import FocusStore
 from flow_reader.services.selection import SelectionActions
@@ -53,7 +53,7 @@ class ReaderState:
     def __init__(self, project, output, original_url, allow_incomplete, focus_file=None,
                  *, editor_server=None, nvim="nvim", change_file=None, source_history=None,
                  browser_compiler=None, chat_provider=None, chat_data=None,
-                 source_map_retry_delay=2.0):
+                 source_map_retry_delay=0.0):
         self.project = project
         self.output = output
         self.original_url = original_url
@@ -70,6 +70,10 @@ class ReaderState:
         self.lock = threading.RLock()
         self.events = threading.Condition(self.lock)
         self.event_version = 0
+        self._watch_condition = threading.Condition()
+        self._watch_pending = False
+        self._watch_fast = False
+        self._staged_compile = None
         self.catalog_availability = CatalogAvailability()
         self.cross_project_imports = PreviewImportCache()
         self._paragraph_chat = None
@@ -83,6 +87,7 @@ class ReaderState:
         self.closed = False
         self.source_map_retry_delay = source_map_retry_delay
         self.source_map_timer = None
+        self._source_map_thread = None
         self.source_map_cancellation = None
         self.source_map_attempted = set()
         self.source_stamp = None
@@ -126,6 +131,56 @@ class ReaderState:
         with self.events:
             self.events.wait_for(lambda: self.event_version != version or self.closed, timeout)
             return self.event_version
+
+    def stage_verified_compile(self, artifact):
+        with self.lock:
+            self._staged_compile = artifact
+
+    def wake_watch(self, *, fast=True):
+        condition = getattr(self, "_watch_condition", None)
+        if condition is None:
+            return
+        with condition:
+            self._watch_pending = True
+            if fast:
+                self._watch_fast = True
+            condition.notify_all()
+
+    def wait_for_watch(self, stopped, timeout=1.0):
+        condition = getattr(self, "_watch_condition", None)
+        if condition is None:
+            stopped.wait(timeout)
+            return False
+        deadline = time.monotonic() + timeout
+        with condition:
+            while not stopped.is_set() and not self.closed:
+                if self._watch_pending:
+                    fast = self._watch_fast
+                    self._watch_pending = False
+                    self._watch_fast = False
+                    return fast
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                condition.wait(min(remaining, 0.2))
+            return False
+
+    def wait_for_source_map(self, timeout=None):
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            with self.lock:
+                timer = getattr(self, "_source_map_thread", None) or self.source_map_timer
+            if timer is None:
+                return True
+            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+            if remaining == 0.0 and timer.is_alive():
+                return False
+            timer.join(remaining)
+            if timer.is_alive():
+                return False
+            with self.lock:
+                if getattr(self, "_source_map_thread", None) is timer and not timer.is_alive():
+                    self._source_map_thread = None
 
     def cache_assets(self, revision, assets, compressed=None):
         """Retain compressed SVGs for exactly the same bounded revision window."""
@@ -186,10 +241,16 @@ class ReaderState:
                 if source_stamp != source_signature(self.project, self.dependencies):
                     raise ValueError("Sources changed before Reader history registration")
                 self.source_history.seed(sources)
+            payload_started = time.monotonic()
             (bundle, edit_stamp, compressed, section_compressed, asset_compressed,
              manifest_json, manifest_compressed) = self._build_publication_payload(
                 document, report["revision"], report.get("sourceMap"),
                 report.get("sourceNavigationMap"), self.dependencies)
+            publish_seconds = round(time.monotonic() - payload_started, 3)
+            if isinstance(report.get("timings"), dict):
+                report["timings"] = {**report["timings"], "publishSeconds": publish_seconds}
+            else:
+                report["timings"] = {"publishSeconds": publish_seconds}
             if source_stamp != source_signature(self.project, self.dependencies):
                 raise ValueError("Sources changed before Reader navigation publication")
         with self.lock:
@@ -233,8 +294,12 @@ class ReaderState:
     def _schedule_source_map_recovery(self):
         """Schedule once reading can use the accepted document, under self.lock."""
         key = (self.revision, self.source_stamp)
+        frozen = self.report.get("compileInputs", {})
+        has_frozen = (frozen.get("timestamp") is not None
+                      and isinstance(frozen.get("systemFonts"), bool))
         if (self.closed or self.compiling or not self.bundle or self.source_map_timer is not None
-                or self.report.get("sourceMapStatus") != "unavailable"
+                or not has_frozen
+                or self.report.get("sourceMapStatus") not in {"pending", "unavailable"}
                 or key in self.source_map_attempted):
             return
         cancellation = CompileCancellation()
@@ -242,6 +307,7 @@ class ReaderState:
                                 args=(key, cancellation))
         timer.daemon = True
         self.source_map_timer = timer
+        self._source_map_thread = timer
         self.source_map_cancellation = cancellation
         timer.start()
 
@@ -267,14 +333,42 @@ class ReaderState:
                 self.project, self.output, snapshot.dependencies, document.decode(),
                 timestamp=frozen["timestamp"], system_fonts=frozen["systemFonts"],
                 cancellation=cancellation)
+            sm_timings = recovered.pop("sourceMapTimings", None)
+            if sm_timings is not None:
+                report_timings = dict(report.get("timings") or {})
+                report_timings["sourceMap"] = sm_timings
+                report["timings"] = report_timings
+                disk_timings = dict(disk_report.get("timings") or {})
+                disk_timings["sourceMap"] = sm_timings
+                disk_report["timings"] = disk_timings
             if recovered.get("sourceMapStatus") not in {"verified", "partial"}:
+                terminal = recovered.get("sourceMapStatus", "unavailable")
+                report["sourceMapStatus"] = terminal
+                disk_report["sourceMapStatus"] = terminal
+                with tempfile.TemporaryDirectory(prefix="source-map-report-", dir=self.output) as temporary:
+                    staged_report = Path(temporary) / "report.json"
+                    staged_report.write_text(json.dumps(disk_report, ensure_ascii=False, indent=2) + "\n")
+                    with self.lock:
+                        if (self.closed or self.source_map_timer is not timer
+                                or self.bundle is not snapshot.bundle or not snapshot.current(self)):
+                            return
+                        staged_report.replace(self.output / "report.json")
+                        self.report = report
                 return
             report.update(recovered)
             disk_report.update(recovered)
-            (bundle, edit_stamp, compressed, sections, asset_compressed,
-             manifest, manifest_compressed) = self._build_publication_payload(
-                document, snapshot.revision, report.get("sourceMap"),
-                report.get("sourceNavigationMap"), snapshot.dependencies)
+            attach_started = time.monotonic()
+            bundle = attach_source_map(snapshot.bundle, report.get("sourceMap"),
+                                       report.get("sourceNavigationMap"))
+            edit_stamp = self.shared_edit.stamp()
+            bundle.manifest["lastChange"] = self.shared_change(bundle, snapshot.dependencies)
+            manifest = json.dumps(bundle.manifest, ensure_ascii=False).encode()
+            manifest_compressed = gzip.compress(manifest, mtime=0)
+            attach_seconds = round(time.monotonic() - attach_started, 3)
+            for target_report in (report, disk_report):
+                target_timings = dict(target_report.get("timings") or {})
+                target_timings["sourceMapAttachSeconds"] = attach_seconds
+                target_report["timings"] = target_timings
             # Preserve the on-disk report's revision/contentRevision schema. Only
             # mapping fields change; the served revision also stays unchanged.
             with tempfile.TemporaryDirectory(prefix="source-map-report-", dir=self.output) as temporary:
@@ -287,12 +381,9 @@ class ReaderState:
                     staged_report.replace(self.output / "report.json")
                     self.report = report
                     self.bundle = bundle
-                    self.compressed = compressed
-                    self.section_compressed = sections
                     self.manifest_json = manifest
                     self.manifest_compressed = manifest_compressed
                     self.shared_edit_stamp = edit_stamp
-                    self.cache_assets(snapshot.revision, bundle.assets, asset_compressed)
         except (CompileCancelled, OSError, ValueError, RecursionError):
             # Optional recovery never makes an accepted document unavailable.
             pass
@@ -301,12 +392,40 @@ class ReaderState:
                 if self.source_map_timer is timer:
                     self.source_map_timer = None
                     self.source_map_cancellation = None
+                if getattr(self, "_source_map_thread", None) is timer:
+                    self._source_map_thread = None
+
+    @staticmethod
+    def _atomic_write_bytes(destination: Path, content: bytes):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="stage-", dir=destination.parent) as temporary:
+            staged = Path(temporary) / destination.name
+            staged.write_bytes(content)
+            staged.replace(destination)
+
+    def _can_reuse_staged_compile(self, staged, before_signature):
+        if staged is None or not staged.report.get("contentGatePassed"):
+            return False
+        if staged.dependencies != self.dependencies:
+            return False
+        if source_signature(self.project, self.dependencies) != before_signature:
+            return False
+        try:
+            current_bytes = staged.path.read_bytes()
+        except OSError:
+            return False
+        return (
+            artifact_signature(self.project, self.dependencies, overrides={staged.path: current_bytes})
+            == staged.expected_artifact_signature
+        )
 
     def compile(self):
         with self.lock:
             if self.closed:
                 return
             cancellation = self._cancel_source_map_recovery()
+            staged = self._staged_compile
+            self._staged_compile = None
             self.compiling = True
         try:
             if cancellation is not None:
@@ -316,7 +435,27 @@ class ReaderState:
                 self.source_history.observe()
             for attempt in range(3):
                 before = source_signature(self.project, self.dependencies)
-                report = compile_project(self.project, self.output)
+                if attempt == 0 and self._can_reuse_staged_compile(staged, before):
+                    report = dict(staged.report)
+                    report["sourceMapStatus"] = "pending"
+                    timings = dict(report.get("timings") or {})
+                    timings["reusedVerifiedHighlight"] = True
+                    report["timings"] = timings
+                    self.output.mkdir(parents=True, exist_ok=True)
+                    (self.output / "compile.log").write_text(staged.compile_log)
+                    self._atomic_write_bytes(self.output / "document.html", staged.document)
+                    self._atomic_write_bytes(
+                        self.output / "report.json",
+                        (json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+                    )
+                    after = source_signature(self.project, self.dependencies)
+                    self.watch_stamp = before
+                    if before != after:
+                        raise ValueError("Sources changed during compilation; waiting for a stable save")
+                    self.load_result(after)
+                    self.watch_stamp = after
+                    break
+                report = compile_project(self.project, self.output, map_sources=False)
                 discovered = set(report.get("dependencies", []))
                 if report["exitCode"] == 0 and discovered != self.dependencies:
                     # A successful compiler owns the complete dependency graph.
@@ -325,6 +464,16 @@ class ReaderState:
                     self.dependencies = discovered
                     continue
                 self.dependencies.update(discovered)
+                frozen = report.get("compileInputs", {})
+                has_frozen = (frozen.get("timestamp") is not None
+                              and isinstance(frozen.get("systemFonts"), bool))
+                if (report.get("exitCode") == 0 and report.get("contentGatePassed")
+                        and "sourceMapStatus" not in report and has_frozen):
+                    report["sourceMapStatus"] = "pending"
+                    self._atomic_write_bytes(
+                        self.output / "report.json",
+                        (json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+                    )
                 after = source_signature(self.project, self.dependencies)
                 self.watch_stamp = before
                 if before != after:
@@ -413,7 +562,9 @@ class ReaderState:
     def close(self):
         with self.lock:
             self.closed = True
+            self._staged_compile = None
             cancellation = self._cancel_source_map_recovery()
+        self.wake_watch(fast=False)
         if cancellation is not None:
             cancellation.cancel()
         if self._paragraph_chat:

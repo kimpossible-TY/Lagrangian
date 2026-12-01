@@ -77,12 +77,15 @@ def compile_document_source_map(project: Project, output: Path, dependencies, ba
 
 def compile_project(project: Project, output: Path, *, geometry: dict | None = None,
                     canvases: dict | None = None, decorations: dict | None = None,
-                    map_sources: bool = True) -> dict:
+                    map_sources: bool = True, cancellation=None) -> dict:
     root = project.root.resolve()
     entry = project.relative_entry()
     started = time.monotonic()
     with document_request(project, output, geometry=geometry, canvases=canvases,
                           decorations=decorations) as (request, work):
+        if cancellation is not None:
+            request = replace(request, cancellation=cancellation)
+        compile_started = time.monotonic()
         result = project.execute(request)
         if result.returncode == 0 and result.executor == "browser":
             retry = getattr(project.execute, "fallback_after_rejection", None)
@@ -94,7 +97,9 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
                     accepted = False
                 if not accepted:
                     result = retry(request)
+        document_compile_seconds = round(time.monotonic() - compile_started, 3)
         (output / "compile.log").write_text(result.stderr)
+        timings = {"documentCompileSeconds": document_compile_seconds}
         report = {
             "schemaVersion": 1,
             "root": str(root),
@@ -106,6 +111,7 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
             "compiledAt": time.time(),
             "warnings": dict(Counter(line for line in result.stderr.splitlines()
                                      if line.startswith("warning:"))),
+            "timings": timings,
         }
         dependencies = {str((root / entry).resolve())}
         for filename in result.dependencies:
@@ -125,13 +131,22 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
             dependencies.add(str(path.resolve()))
         report["dependencies"] = sorted(dependencies)
         if result.returncode == 0:
+            audit_started = time.monotonic()
             content, audit = audit_compiled_html(result.artifact.decode("utf-8"), result.stderr)
+            timings["auditSeconds"] = round(time.monotonic() - audit_started, 3)
             (work / "document.html").write_text(content)
             report.update(audit)
             if map_sources and report["contentGatePassed"] and all(
                     value is None for value in (geometry, canvases, decorations)):
-                report.update(compile_document_source_map(project, output, dependencies, content,
-                                                          request=request, work=work))
+                sm_started = time.monotonic()
+                mapped = compile_document_source_map(project, output, dependencies, content,
+                                                     request=request, work=work,
+                                                     cancellation=cancellation)
+                sm_timings = mapped.pop("sourceMapTimings", None)
+                if sm_timings:
+                    timings["sourceMap"] = sm_timings
+                timings["sourceMapSeconds"] = round(time.monotonic() - sm_started, 3)
+                report.update(mapped)
             report["revision"] = hashlib.sha256(content.encode()).hexdigest()
             (work / "document.html").replace(output / "document.html")
         else:
