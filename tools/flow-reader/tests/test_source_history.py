@@ -235,7 +235,7 @@ class SharedSourceHistoryIntegrationTests(unittest.TestCase):
         return state
 
     def compile(self, state, accepted=True):
-        def compiler(_project, output):
+        def compiler(_project, output, **_kwargs):
             output.mkdir(exist_ok=True)
             body = self.part.read_text()
             report = {'revision': body, 'exitCode': 0 if accepted else 1,
@@ -368,6 +368,7 @@ class SharedSourceHistoryIntegrationTests(unittest.TestCase):
         self.part.write_text(prefix + 'After the note.')
         state = self.state('notes-output')
         state.compile()
+        state.wait_for_source_map(30)
         self.assertTrue(state.report['contentGatePassed'], state.report)
         previous = None
         for title, body in (('Green functions 0', 'Unwrapped Green function version 5.'),
@@ -375,6 +376,7 @@ class SharedSourceHistoryIntegrationTests(unittest.TestCase):
                             ('Green functions 1', 'Unwrapped Green function version 6.')):
             self.part.write_text(prefix + f'#note(title: "{title}")[{body}]\n\nAfter the note.')
             state.compile()
+            state.wait_for_source_map(30)
             self.assertTrue(state.report['contentGatePassed'], state.report)
             edit = state.shared_edit.read()
             hint = state.bundle.manifest['lastChange']

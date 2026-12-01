@@ -32,6 +32,7 @@ export class ReaderSelectionActions {
     this.canHighlight = canHighlight;
     this.editorServer = editorServer;
     this.editorAttachment = editorAttachment;
+    this.pendingHighlightTiming = null;
     this.press = new SelectionPress();
     this.listeners = [];
     const listen = (target, type, listener) => {
@@ -74,6 +75,7 @@ export class ReaderSelectionActions {
       },
       announce: (text) => this.announce(text),
       changed: () => this.updateActions(),
+      recordHighlightTiming: (timing) => this.recordHighlightTiming?.(timing),
     };
     const transport = (this.transport = new ReaderTransport());
     let storage;
@@ -198,6 +200,40 @@ export class ReaderSelectionActions {
     }
     if (this.selection) this.prefetch(this.copiedSelection ?? this.selection);
     this.updateActions();
+  }
+
+  recordHighlightTiming(timing) {
+    if (this.disposed || timing?.status !== "highlighted") return;
+    this.pendingHighlightTiming = timing;
+    globalThis.performance?.mark?.("flow-reader:highlight-ack");
+  }
+
+  completeHighlightRender(nextRevision) {
+    if (
+      this.disposed ||
+      !this.pendingHighlightTiming ||
+      this.pendingHighlightTiming.revision === nextRevision
+    )
+      return;
+    const renderedAt = globalThis.performance?.now?.() ?? Date.now();
+    const entry = {
+      clickToAckMs: this.pendingHighlightTiming.clickToAckMs,
+      ackToRenderMs: Math.max(
+        0,
+        Math.round((renderedAt - this.pendingHighlightTiming.acknowledgedAt) * 10) / 10,
+      ),
+      clickToRenderMs: Math.max(
+        0,
+        Math.round((renderedAt - this.pendingHighlightTiming.submittedAt) * 10) / 10,
+      ),
+      fromRevision: this.pendingHighlightTiming.revision,
+      revision: nextRevision,
+    };
+    this.pendingHighlightTiming = null;
+    globalThis.performance?.mark?.("flow-reader:highlight-render");
+    const timings = (globalThis.__readerHighlightTimings ??= []);
+    timings.push(entry);
+    if (timings.length > 20) timings.shift();
   }
 
   isExcerptBatchCurrent(batch) {

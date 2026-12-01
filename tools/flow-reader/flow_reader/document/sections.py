@@ -332,12 +332,36 @@ def split_document(source, revision, max_chars=180000, max_blocks=140, *, source
     canvas_sections = {identity: next(iter(entries)) for identity, entries in canvas_sections.items()
                        if len(entries) == 1}
     passages = PassageIndex(source, blocks).passages
-    for passage in passages:
-        mapping = (source_map or {}).get(passage["key"], {})
-        if mapping.get("text") == passage["text"]:
-            passage["source_ranges"] = mapping["ranges"]
-    return SectionBundle({"revision": revision, "language": index.language,
-                          "sections": sections, "anchors": anchors,
-                          "blocks": blocks, "canvasIdentities": canvas_sections, "outline": outline}, documents, assets,
-                         passages, [{**span, "section": anchors[span["target"]]}
-                                    for span in source_navigation_map or [] if span.get("target") in anchors])
+    bundle = SectionBundle({"revision": revision, "language": index.language,
+                            "sections": sections, "anchors": anchors,
+                            "blocks": blocks, "canvasIdentities": canvas_sections, "outline": outline},
+                           documents, assets, passages)
+    if source_map is None and source_navigation_map is None:
+        return bundle
+    return attach_source_map(bundle, source_map, source_navigation_map)
+
+
+def attach_source_map(bundle: SectionBundle, source_map, source_navigation_map) -> SectionBundle:
+    """Attach a verified source map without re-parsing HTML or re-splitting sections."""
+    anchors = bundle.manifest["anchors"]
+    passages = []
+    for passage in bundle.passages:
+        updated = dict(passage)
+        mapping = (source_map or {}).get(updated["key"], {})
+        if mapping.get("text") == updated["text"]:
+            updated["source_ranges"] = mapping["ranges"]
+        else:
+            updated.pop("source_ranges", None)
+        passages.append(updated)
+    navigation_ranges = [
+        {**span, "section": anchors[span["target"]]}
+        for span in source_navigation_map or []
+        if span.get("target") in anchors
+    ]
+    return SectionBundle(
+        dict(bundle.manifest),
+        bundle.documents,
+        bundle.assets,
+        passages,
+        navigation_ranges,
+    )

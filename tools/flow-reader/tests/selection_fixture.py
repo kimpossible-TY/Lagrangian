@@ -68,6 +68,7 @@ def main():
                             change_file=os.environ.get("FLOW_READER_CHANGE_FILE"))
         state._paragraph_chat = ParagraphChat(state, directory=work / "private-chat")
         state.compile()
+        state.wait_for_source_map(30)
         if not state.revision:
             raise RuntimeError(state.report)
         stopped = threading.Event()

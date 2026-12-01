@@ -54,7 +54,7 @@ class SharedHistoryPublicationTests(unittest.TestCase):
 
     def test_observation_precedes_compilation_and_failed_compile_does_not_seed(self):
         report = self.result(False)
-        def compile_saved(*_args):
+        def compile_saved(*_args, **_kwargs):
             self.assertEqual(self.history.events, ["observe"])
             return report
         with patch("flow_reader.server.state.compile_project", side_effect=compile_saved):

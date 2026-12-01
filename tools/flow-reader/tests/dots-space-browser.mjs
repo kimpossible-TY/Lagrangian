@@ -31,6 +31,7 @@ with tempfile.TemporaryDirectory(prefix='reader-dots-browser-') as temporary:
     state=ReaderState(project,work/'output','',False,change_file=work/'changes.json')
     state._paragraph_chat=ParagraphChat(state,directory=work/'private-chat')
     state.compile()
+    state.wait_for_source_map(30)
     assert state.revision and state.report['contentGatePassed'], state.report
     server=ThreadingHTTPServer(('127.0.0.1',0),handler_for(state))
     thread=threading.Thread(target=server.serve_forever,daemon=True)

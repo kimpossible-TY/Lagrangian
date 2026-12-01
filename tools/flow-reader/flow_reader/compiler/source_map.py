@@ -11,6 +11,7 @@ from html.parser import HTMLParser
 import hashlib
 import json
 import re
+import time
 import uuid
 
 from flow_reader.compiler.audit import diagnostic_warnings, normalize_content, unhandled_warnings
@@ -25,6 +26,7 @@ SOURCE_MAP_TIMEOUT = 180
 
 def compile_source_map(project, dependencies, request, baseline, work):
     """Build optional correspondence without making carrier failure a compile failure."""
+    started = time.monotonic()
     carriers = SourceCarriers()
     root = project.root.resolve()
     sources = {path.relative_to(root): carriers.instrument(path)
@@ -32,13 +34,30 @@ def compile_source_map(project, dependencies, request, baseline, work):
     sources = {path: value for path, value in sources.items() if value is not None}
     shadow = work / "source-root"
     shadow_sources(root, shadow, sources)
+    compile_started = time.monotonic()
     result = project.execute(replace(request, root=shadow, timeout=SOURCE_MAP_TIMEOUT, purpose="source-map"))
+    compile_seconds = round(time.monotonic() - compile_started, 3)
     if result.returncode or unhandled_warnings(diagnostic_warnings(result.stderr)):
-        return {"sourceMap": {}, "sourceMapStatus": "compiler-rejected"}
+        return {
+            "sourceMap": {},
+            "sourceMapStatus": "compiler-rejected",
+            "sourceMapTimings": {
+                "compileSeconds": compile_seconds,
+                "extractSeconds": 0.0,
+                "totalSeconds": round(time.monotonic() - started, 3),
+            },
+        }
+    extract_started = time.monotonic()
     annotated = carriers.normalize(result.artifact.decode("utf-8"))
     mapping = carriers.extract(baseline, annotated)
+    extract_seconds = round(time.monotonic() - extract_started, 3)
     return {"sourceMap": mapping, "sourceNavigationMap": carriers.navigation,
-            "sourceMapStatus": "verified" if carriers.complete else "partial" if mapping else "unmapped"}
+            "sourceMapStatus": "verified" if carriers.complete else "partial" if mapping else "unmapped",
+            "sourceMapTimings": {
+                "compileSeconds": compile_seconds,
+                "extractSeconds": extract_seconds,
+                "totalSeconds": round(time.monotonic() - started, 3),
+            }}
 
 
 def markup_ranges(source, *, invocations=False, include_labels=True):

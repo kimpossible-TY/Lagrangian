@@ -103,7 +103,7 @@ class AcceptedSnapshotTests(unittest.TestCase):
                 self.assertEqual(future.result(timeout=5), {"status": "stale", "revision": "newer"})
 
     def test_highlight_rechecks_captured_inputs_during_candidate_verification(self):
-        def verify(project, output, bundle, dependencies, fragments, fresh, writer=None):
+        def verify(project, output, bundle, dependencies, fragments, fresh, writer=None, **_kwargs):
             self.edit_without_stat_change(self.imported)
             fresh()
             self.fail("Changed source must stop the candidate before writing")
