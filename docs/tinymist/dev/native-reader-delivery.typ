@@ -975,3 +975,31 @@ The inline Ask streaming UX polish owner correction registers the following 13 p
 `tools/flow-reader/web/features/paragraph-chat/icons.js`,
 `tools/flow-reader/web/reader.css`.
 Hashes are Git-derived. The 5 new OpenSpec files have null base digests.
+
+The async source-map publication and source-highlight verification owner correction registers the following 23 paths from
+`c20e8008623ccae50898abe8ec3e071c4fd75631` →
+`aa723d34a4bcee200535dadf1ebc3d964474bd47`:
+`openspec/changes/add-responsive-reader/specs/responsive-reader/spec.md`,
+`tools/flow-reader/flow_reader/compiler/build.py`,
+`tools/flow-reader/flow_reader/compiler/inputs.py`,
+`tools/flow-reader/flow_reader/compiler/source_map.py`,
+`tools/flow-reader/flow_reader/document/sections.py`,
+`tools/flow-reader/flow_reader/server/state.py`,
+`tools/flow-reader/flow_reader/server/watch.py`,
+`tools/flow-reader/flow_reader/services/selection.py`,
+`tools/flow-reader/flow_reader/services/source_highlight.py`,
+`tools/flow-reader/tests/change_fixture.py`,
+`tools/flow-reader/tests/dots-space-browser.mjs`,
+`tools/flow-reader/tests/selection_fixture.py`,
+`tools/flow-reader/tests/test_accepted_snapshot.py`,
+`tools/flow-reader/tests/test_changes.py`,
+`tools/flow-reader/tests/test_editor.py`,
+`tools/flow-reader/tests/test_native_editor_dispatch.py`,
+`tools/flow-reader/tests/test_selection_actions.mjs`,
+`tools/flow-reader/tests/test_source_edits.py`,
+`tools/flow-reader/tests/test_source_history.py`,
+`tools/flow-reader/tests/test_source_mapping.py`,
+`tools/flow-reader/web/features/selection/controller.js`,
+`tools/flow-reader/web/features/source-highlight/controller.js`,
+`tools/flow-reader/web/reader.js`.
+Hashes are Git-derived.
