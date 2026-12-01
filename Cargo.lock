@@ -6892,6 +6892,7 @@ dependencies = [
  "tinymist-preview",
  "tinymist-project",
  "tinymist-query",
+ "tinymist-reader-html",
  "tinymist-render",
  "tinymist-std",
  "tinymist-task",
@@ -7164,6 +7165,25 @@ dependencies = [
  "unscanny",
  "walkdir",
  "yaml-rust2",
+]
+
+[[package]]
+name = "tinymist-reader-html"
+version = "0.15.8"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "flate2",
+ "hex",
+ "html-escape",
+ "memchr",
+ "percent-encoding",
+ "regex",
+ "roxmltree 0.21.1",
+ "rustc-hash 2.1.2",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

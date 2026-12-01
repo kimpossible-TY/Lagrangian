@@ -127,8 +127,10 @@ flate2 = "1"
 hayagriva = "0.10.1"
 hex = "0.4.3"
 html-escape = "0.2.13"
+memchr = "2.8.2"
 pathdiff = "0.2"
 percent-encoding = "2"
+roxmltree = "0.21.1"
 rust_iso639 = "0.0.3"
 rust_iso3166 = "0.1.4"
 rkyv = "0.7.42"
@@ -251,6 +253,7 @@ tinymist-debug = { path = "./crates/tinymist-debug/", version = "0.15.8" }
 tinymist-dap = { path = "./crates/tinymist-dap/", version = "0.15.8" }
 tinymist-lint = { path = "./crates/tinymist-lint/", version = "0.15.8" }
 tinymist-query = { path = "./crates/tinymist-query/", version = "0.15.8" }
+tinymist-reader-html = { path = "./crates/tinymist-reader-html/", version = "0.15.8" }
 tinymist-render = { path = "./crates/tinymist-render/", version = "0.15.8" }
 tinymist-preview = { path = "./crates/typst-preview", version = "0.15.8" }
 typlite = { path = "./crates/typlite", version = "0.15.8", default-features = false }

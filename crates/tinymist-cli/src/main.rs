@@ -17,6 +17,7 @@ mod cmd {
     #[cfg(feature = "preview")]
     pub mod preview;
     pub mod query;
+    pub mod reader_html;
     pub mod source_history;
     pub mod test;
     pub mod trace_lsp;
@@ -84,6 +85,9 @@ enum Commands {
 
     /// Observe saved project sources without compiling a document
     SourceHistory(crate::source_history::SourceHistoryArgs),
+
+    /// Flow Reader HTML normalization, audit, section splitting, and source-map kernel (reader-html-v1)
+    ReaderHtml(crate::reader_html::ReaderHtmlArgs),
 
     /// Run language server
     Lsp(crate::lsp::LspArgs),
@@ -157,6 +161,11 @@ fn main() -> Result<()> {
     if let Commands::SourceHistory(args) = &cmd {
         return crate::source_history::source_history_main(args).map_err(Into::into);
     }
+    // Reader HTML kernel operations are bounded synchronous file transforms.
+    // Dispatch before l10n, logger, Rayon, and Tokio runtime initialization.
+    if let Commands::ReaderHtml(args) = &cmd {
+        return crate::reader_html::reader_html_main(args).map_err(Into::into);
+    }
 
     // Loads translations
     #[cfg(feature = "l10n")]
@@ -164,7 +173,10 @@ fn main() -> Result<()> {
     // Starts logging
     let verbose = match &cmd {
         // Short-running commands, usually run from the CLI.
-        Commands::Completion(..) | Commands::Probe | Commands::SourceHistory(..) => false,
+        Commands::Completion(..)
+        | Commands::Probe
+        | Commands::SourceHistory(..)
+        | Commands::ReaderHtml(..) => false,
         #[cfg(feature = "export")]
         Commands::Compile(..) => false,
         Commands::Lint(..) => false,
@@ -220,6 +232,9 @@ fn main() -> Result<()> {
         Commands::Probe => Ok(()),
         Commands::SourceHistory(args) => {
             crate::source_history::source_history_main(&args).map_err(Into::into)
+        }
+        Commands::ReaderHtml(args) => {
+            crate::reader_html::reader_html_main(&args).map_err(Into::into)
         }
 
         Commands::Lsp(args) => crate::lsp::lsp_main(args),

@@ -69,6 +69,7 @@ tinymist-l10n.workspace = true
 tinymist-preview = { workspace = true, optional = true }
 tinymist-project = { workspace = true, features = ["lsp"] }
 tinymist-query.workspace = true
+tinymist-reader-html.workspace = true
 tinymist-render.workspace = true
 tinymist-std = { workspace = true, default-features = false }
 tinymist-task.workspace = true
