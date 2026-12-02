@@ -4633,6 +4633,32 @@
             "sha256": "2996b913a4d71f3b4fc1f4d742053181f63d79efe103c6b2c245ca8469a5d880"
           }
         ]
+      },
+      {
+        "revision": "30a733992dbbfe13ee0085f364af0da10768fc7c",
+        "baseRevision": "b7a3d2cc9e966ea3f3f2439166bcd93841a59a5b",
+        "files": [
+          {
+            "path": "apps/macos/NativeHomeGraphView.swift",
+            "baseSHA256": "cb41a69bf22b6812e8b1202042f7dd2fa2a2de1c68120e8ea9685421244ec385",
+            "sha256": "779cf146f344e0aaf289961604c0f8f282c49010be1a3dba1e167d81647e799a"
+          },
+          {
+            "path": "apps/macos/NativeReaderTextView.swift",
+            "baseSHA256": "2a02552de32773ee9b65bb5f94f1ebca216d779acb9b67bc4fb5211492d65393",
+            "sha256": "8909a3882689d21c97b590240fa07607cc7f05ccd49966608093639a805cf67b"
+          },
+          {
+            "path": "openspec/changes/redesign-homepage-ux/specs/homepage-search-graph/spec.md",
+            "baseSHA256": "86f74c495ec87aa3bc8dce73cd6cae83adf6515fccc9c2a8d9e2b9623d7f585f",
+            "sha256": "d1b4992df47fcee185063f84c773241354cfd5b30bb10e9b4445d0f9f3dfb8e8"
+          },
+          {
+            "path": "tests/flow-app/FlowAppTests.swift",
+            "baseSHA256": "e58335dbb0944094f88a23c2d54a065267a2036a6abee333dfc57fed572ca74b",
+            "sha256": "bf923f32b3b1a89912e563a9e2c7ce204a5b23ed2c381632f280d75277931b9a"
+          }
+        ]
       }
     ]
   }

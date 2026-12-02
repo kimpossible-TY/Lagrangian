@@ -1087,3 +1087,9 @@ The Homepage graph correction registers 8 paths from
 `0d47532781c2e08d9de8dddc83eb3e1550ad42e4`.
 The macOS graph uses the shared published index and the Web graph
 clears cancelled pointer gestures without changing selection.
+
+The Homepage navigation correction registers 4 paths from
+`b7a3d2cc9e966ea3f3f2439166bcd93841a59a5b` →
+`30a733992dbbfe13ee0085f364af0da10768fc7c`.
+The native graph opens the published target and the native reader
+resolves document passage keys as well as explicit anchors.
