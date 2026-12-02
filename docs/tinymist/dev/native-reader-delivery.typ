@@ -1057,3 +1057,9 @@ The Homepage follow-up registers 17 paths from
 `73c64b5f879a41e83a46a9ab32df0a814d8f2b04`.
 It preserves read-only proxy access, binds the configured pull distance to
 the refresh gesture, and bounds Typst source reads in native search and graph.
+
+The Homepage gesture and source discovery correction registers 12 paths from
+`393665d68925d478b7722ddd5775a7fff1e4ae20` →
+`e1ab55264aadc43cb9ed1df2cd54ea49017c93b7`.
+The web and native gestures share the threshold and cancellation behavior.
+Fallback discovery limits directory entries and individual Typst source reads.
