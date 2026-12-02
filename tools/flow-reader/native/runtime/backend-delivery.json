@@ -4730,6 +4730,37 @@
             "sha256": "da91e30ad1f6c6c31bf092466c5aba0b87f8891abc9a48afe07868285c6a3da3"
           }
         ]
+      },
+      {
+        "revision": "eddba3bde41c67659c60915cfdca71c5d83c24b9",
+        "baseRevision": "970398b9560a16f700bf95b414078c74d064e19a",
+        "files": [
+          {
+            "path": "apps/macos/NativeTypstScannerSupport.swift",
+            "baseSHA256": "a69b7e473c378620b6a4bd1eb8eddf7026614e198f3c9980f2cec4cc4e5f5371",
+            "sha256": "e96980840ec7b3bf48feb5eaac3e584db8cef2c54f08ab342bbe360c8af721c3"
+          },
+          {
+            "path": "tests/flow-app/FlowAppTests.swift",
+            "baseSHA256": "52b7edc01b2575ac472e625493edd6832ff420420d1278b30f07e338380a7285",
+            "sha256": "ae9c924f8f4e0e494f860a3258292286b508316ad6e78b168ea76e87f692e8e0"
+          },
+          {
+            "path": "tools/flow-reader/tests/fixtures/home-search-code.typ",
+            "baseSHA256": "ce28c01919568ffb690428b13da324a72cfb2c8e440531d073925cfd29c81fef",
+            "sha256": "614477d6dc27dfb473bd818a277144b027ea14c8e866f4787f48cb176bacff39"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_home_graph.py",
+            "baseSHA256": "f7d75fbd22589e1258a83ff64e1057fa5a2aa41ef903768b3a8a86d33557b051",
+            "sha256": "e91d026d505fb2adfa314f54b3dc17a70b78d0f07a064407c4b0d02c8bd7e073"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_home_search.py",
+            "baseSHA256": "f4a865f2e96101d08f895dd2b60d466367bf2da531c8373201bfaf3e78aecc77",
+            "sha256": "eb74fbcc2d53e501c6dce0059cd22d0aff19248d0c8344841d40b797d08982e1"
+          }
+        ]
       }
     ]
   }

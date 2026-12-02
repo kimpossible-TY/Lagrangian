@@ -1100,3 +1100,8 @@ The Homepage PDF navigation and worker correction registers 13 paths from
 The native PDF reader adopts published graph destinations. The Reader
 refreshes fallback searches in the background and drains workers before
 disposing their resources.
+
+The Homepage raw-span correction registers 5 paths from
+`970398b9560a16f700bf95b414078c74d064e19a` →
+`eddba3bde41c67659c60915cfdca71c5d83c24b9`.
+The shared search fixture confirms that both implementations exclude code and raw blocks.
