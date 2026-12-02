@@ -104,6 +104,14 @@ def _sample_rich_raw_html() -> str:
     )
 
 
+def _multibyte_max_chars_fixture() -> tuple[str, int]:
+    """HTML whose first block exceeds max_chars in UTF-8 bytes but not Unicode chars."""
+    block0 = '<p id="b0">' + ("한글수식∫" * 16) + "</p>"
+    block1 = '<p id="b1">' + ("편미분방정식∑" * 10) + "</p>"
+    block2 = '<p id="b2">Tail block</p>'
+    return f"<!doctype html><html><body>{block0}{block1}{block2}</body></html>", 250
+
+
 def _write_fake_engine(directory: Path, name: str, script_body: str) -> Path:
     path = directory / name
     path.write_text(
@@ -305,6 +313,26 @@ class PythonPipelineEdgeCaseTests(unittest.TestCase):
         self.assertEqual(len(mapping), 1)
         self.assertEqual(len(carriers.navigation), 1)
         self.assertTrue(carriers.navigation[0]["target"].startswith("reader-callout-"))
+
+    def test_split_document_max_chars_counts_unicode_chars_not_utf8_bytes(self):
+        html, max_chars = _multibyte_max_chars_fixture()
+        keyed = assign_block_ids(html)
+        first_end = keyed.index("</p>") + len("</p>")
+        second_end = keyed.index("</p>", first_end) + len("</p>")
+        body_start = keyed.index("<body>") + len("<body>")
+        block0_keyed = keyed[body_start:first_end]
+        block01_keyed = keyed[body_start:second_end]
+        # Verify the fixture actually straddles the Unicode-char vs UTF-8-byte boundary.
+        self.assertLess(len(block0_keyed), max_chars)
+        self.assertGreater(len(block0_keyed.encode("utf-8")), max_chars)
+        self.assertGreaterEqual(len(block01_keyed), max_chars)
+
+        bundle = split_document(html, "rev-utf8", max_chars=max_chars, max_blocks=140)
+        self.assertEqual(list(bundle.documents.keys()), ["section-0", "section-1"])
+        self.assertEqual(bundle.manifest["anchors"]["b0"], "section-0")
+        self.assertEqual(bundle.manifest["anchors"]["b1"], "section-0")
+        self.assertEqual(bundle.manifest["anchors"]["b2"], "section-1")
+        self.assertEqual([s["id"] for s in bundle.manifest["sections"]], ["section-0", "section-1"])
 
 
 class HtmlKernelClientContractTests(unittest.TestCase):
@@ -875,6 +903,21 @@ class RustPythonParityTests(unittest.TestCase):
         for aid, raw_bytes in svg_assets.items():
             self.assertEqual(gzip.decompress(gz["assets"][aid]), raw_bytes)
             self.assertEqual(struct.unpack("<I", gz["assets"][aid][4:8])[0], 0)
+
+    def test_split_document_multibyte_utf8_max_chars_parity(self):
+        html, max_chars = _multibyte_max_chars_fixture()
+        doc_path = self.work / "multibyte.html"
+        doc_path.write_text(html, encoding="utf-8")
+
+        py_bundle = split_document(html, "rev-utf8", max_chars=max_chars, max_blocks=140)
+        rs_bundle, _ = self.kernel.split_document_kernel(
+            doc_path, "rev-utf8", max_chars=max_chars, max_blocks=140, work_dir=self.work,
+        )
+        self.assertEqual(len(py_bundle.documents), 2)
+        self.assertEqual(len(rs_bundle.documents), 2)
+        self.assertEqual(rs_bundle.manifest, py_bundle.manifest)
+        self.assertEqual(rs_bundle.documents, py_bundle.documents)
+        self.assertEqual(rs_bundle.passages, py_bundle.passages)
 
     def test_extract_source_map_marked_passages_and_passage_texts_parity(self):
         carriers_py = SourceCarriers()

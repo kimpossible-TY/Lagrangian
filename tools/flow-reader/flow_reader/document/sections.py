@@ -348,6 +348,8 @@ def split_document(source, revision, max_chars=180000, max_blocks=140, *, source
     heading_blocks = {heading["block"] for heading in index.headings}
     cuts = [0]
     for block in range(1, len(index.starts)):
+        # `source` is a Python `str`, so `starts[]` offsets are Unicode character
+        # counts matching the Rust kernel's `starts_chars` (not UTF-8 byte offsets).
         size = starts[block] - starts[cuts[-1]]
         if block not in index.unsplittable and (
             size >= max_chars or block - cuts[-1] >= max_blocks
