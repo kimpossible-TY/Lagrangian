@@ -1051,3 +1051,9 @@ The Homepage redesign registers 60 paths from
 The Git-derived inventory in `backend-delivery.json` covers Homepage search,
 graph, project settings, Web and PDF provisioning, snapshot restoration, and
 the matching native app, web frontend, specifications, and tests.
+
+The Homepage follow-up registers 17 paths from
+`cdd0141d8d6674646a94c76b31e6079e4460d326` →
+`73c64b5f879a41e83a46a9ab32df0a814d8f2b04`.
+It preserves read-only proxy access, binds the configured pull distance to
+the refresh gesture, and bounds Typst source reads in native search and graph.
