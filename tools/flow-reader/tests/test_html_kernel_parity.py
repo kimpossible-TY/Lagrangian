@@ -334,6 +334,56 @@ class PythonPipelineEdgeCaseTests(unittest.TestCase):
         self.assertEqual(bundle.manifest["anchors"]["b2"], "section-1")
         self.assertEqual([s["id"] for s in bundle.manifest["sections"]], ["section-0", "section-1"])
 
+    def test_state_publication_uses_deterministic_level6_gzip(self):
+        raw = _sample_rich_raw_html()
+        norm_html, _ = audit_compiled_html(raw, "")
+        doc_bytes = norm_html.encode("utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "main.typ").write_text("Hello", encoding="utf-8")
+            packages = root / "packages"
+            packages.mkdir()
+            project = Project(root, Path("main.typ"), packages, engine=None)
+            state = ReaderState(project, root / "out", "", False)
+            self.addCleanup(state.close)
+            observed_calls: list[tuple[int | None, int | None]] = []
+            real_compress = gzip.compress
+
+            def spy_compress(data, *args, **kwargs):
+                observed_calls.append((kwargs.get("compresslevel"), kwargs.get("mtime")))
+                return real_compress(data, *args, **kwargs)
+
+            with patch("flow_reader.server.state.resolve_kernel", return_value=None), patch(
+                "flow_reader.server.state.gzip.compress", side_effect=spy_compress
+            ):
+                (
+                    bundle,
+                    _edit_stamp,
+                    doc_gz,
+                    sec_gz,
+                    asset_gz,
+                    manifest_bytes,
+                    manifest_gz,
+                ) = state._build_publication_payload(doc_bytes, "rev-gz", None, None, set())
+
+        self.assertGreaterEqual(len(observed_calls), 4)
+        self.assertTrue(all(call == (6, 0) for call in observed_calls), observed_calls)
+        self.assertEqual(struct.unpack("<I", doc_gz[4:8])[0], 0)
+        self.assertEqual(gzip.decompress(doc_gz), doc_bytes)
+        self.assertEqual(struct.unpack("<I", manifest_gz[4:8])[0], 0)
+        self.assertEqual(gzip.decompress(manifest_gz), manifest_bytes)
+        for sec in bundle.manifest["sections"]:
+            sid = sec["id"]
+            self.assertEqual(struct.unpack("<I", sec_gz[sid][4:8])[0], 0)
+            decompressed = gzip.decompress(sec_gz[sid])
+            self.assertEqual(decompressed, bundle.documents[sid])
+            self.assertEqual(hashlib.sha256(decompressed).hexdigest()[:16], sec["contentHash"])
+        svg_assets = {k: v for k, v in bundle.assets.items() if k.endswith(".svg")}
+        self.assertEqual(set(asset_gz), set(svg_assets))
+        for aid, raw_svg in svg_assets.items():
+            self.assertEqual(struct.unpack("<I", asset_gz[aid][4:8])[0], 0)
+            self.assertEqual(gzip.decompress(asset_gz[aid]), raw_svg)
+
 
 class HtmlKernelClientContractTests(unittest.TestCase):
     def setUp(self):
@@ -705,13 +755,13 @@ elif sub == "split-document":
     for sid, data in bundle.documents.items():
         (out_dir / "sections" / f"{{sid}}.html").write_bytes(data)
         if use_gz:
-            (out_dir / "sections" / f"{{sid}}.html.gz").write_bytes(gzip.compress(data, mtime=0))
+            (out_dir / "sections" / f"{{sid}}.html.gz").write_bytes(gzip.compress(data, compresslevel=6, mtime=0))
     for aid, data in bundle.assets.items():
         (out_dir / "assets" / aid).write_bytes(data)
         if use_gz and aid.endswith(".svg"):
-            (out_dir / "assets" / f"{{aid}}.gz").write_bytes(gzip.compress(data, mtime=0))
+            (out_dir / "assets" / f"{{aid}}.gz").write_bytes(gzip.compress(data, compresslevel=6, mtime=0))
     if use_gz:
-        (out_dir / "document.html.gz").write_bytes(gzip.compress(doc.encode("utf-8"), mtime=0))
+        (out_dir / "document.html.gz").write_bytes(gzip.compress(doc.encode("utf-8"), compresslevel=6, mtime=0))
     meta = {{
         "manifest": bundle.manifest,
         "passages": bundle.passages,
@@ -890,19 +940,34 @@ class RustPythonParityTests(unittest.TestCase):
         self.assertEqual(rs_bundle.passages, py_bundle.passages)
         self.assertEqual(rs_bundle.navigation_ranges, py_bundle.navigation_ranges)
 
-        # Verify deterministic mtime=0 gzip streams decompress to exact original bytes.
+        # Verify both Rust and Python level-6 mtime=0 gzip streams decompress to
+        # identical original bytes and matching contentHash digests (without
+        # requiring byte-for-byte identical deflate framing across zlib encoders).
         self.assertIsNotNone(gz)
-        self.assertEqual(gzip.decompress(gz["document"]), norm_html.encode("utf-8"))
+        doc_bytes = norm_html.encode("utf-8")
+        py_doc_gz = gzip.compress(doc_bytes, compresslevel=6, mtime=0)
+        self.assertEqual(struct.unpack("<I", py_doc_gz[4:8])[0], 0)
         self.assertEqual(struct.unpack("<I", gz["document"][4:8])[0], 0)
+        self.assertEqual(gzip.decompress(gz["document"]), gzip.decompress(py_doc_gz))
+        self.assertEqual(gzip.decompress(gz["document"]), doc_bytes)
         self.assertEqual(set(gz["sections"]), set(py_bundle.documents))
+        py_section_hashes = {s["id"]: s["contentHash"] for s in py_bundle.manifest["sections"]}
+        rs_section_hashes = {s["id"]: s["contentHash"] for s in rs_bundle.manifest["sections"]}
+        self.assertEqual(rs_section_hashes, py_section_hashes)
         for sid, raw_bytes in py_bundle.documents.items():
-            self.assertEqual(gzip.decompress(gz["sections"][sid]), raw_bytes)
+            py_sec_gz = gzip.compress(raw_bytes, compresslevel=6, mtime=0)
+            self.assertEqual(struct.unpack("<I", py_sec_gz[4:8])[0], 0)
             self.assertEqual(struct.unpack("<I", gz["sections"][sid][4:8])[0], 0)
+            rs_decompressed = gzip.decompress(gz["sections"][sid])
+            self.assertEqual(rs_decompressed, gzip.decompress(py_sec_gz))
+            self.assertEqual(hashlib.sha256(rs_decompressed).hexdigest()[:16], py_section_hashes[sid])
         svg_assets = {k: v for k, v in py_bundle.assets.items() if k.endswith(".svg")}
         self.assertEqual(set(gz["assets"]), set(svg_assets))
         for aid, raw_bytes in svg_assets.items():
-            self.assertEqual(gzip.decompress(gz["assets"][aid]), raw_bytes)
+            py_asset_gz = gzip.compress(raw_bytes, compresslevel=6, mtime=0)
+            self.assertEqual(struct.unpack("<I", py_asset_gz[4:8])[0], 0)
             self.assertEqual(struct.unpack("<I", gz["assets"][aid][4:8])[0], 0)
+            self.assertEqual(gzip.decompress(gz["assets"][aid]), gzip.decompress(py_asset_gz))
 
     def test_split_document_multibyte_utf8_max_chars_parity(self):
         html, max_chars = _multibyte_max_chars_fixture()

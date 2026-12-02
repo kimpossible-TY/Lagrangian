@@ -399,7 +399,7 @@ class TransportTests(unittest.TestCase):
                 self.assertEqual(response.getheader('Vary'), 'Accept-Encoding')
                 self.assertEqual(response.getheader('Cache-Control'), http.IMMUTABLE)
                 self.assertEqual(gzip.decompress(data), svg)
-                self.assertEqual(data, gzip.compress(svg, mtime=0))
+                self.assertEqual(data, gzip.compress(svg, compresslevel=6, mtime=0))
                 self.assertEqual(self.state.asset_compressed_snapshots[revision][identifier], data)
                 self.assertEqual(set(self.state.asset_compressed_snapshots), set(self.state.asset_snapshots))
         for number in range(3):

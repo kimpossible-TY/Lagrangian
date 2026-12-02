@@ -186,7 +186,11 @@ class ReaderState:
     def cache_assets(self, revision, assets, compressed=None):
         """Retain compressed SVGs for exactly the same bounded revision window."""
         if compressed is None:
-            compressed = {key: gzip.compress(data, mtime=0) for key, data in assets.items() if key.endswith(".svg")}
+            compressed = {
+                key: gzip.compress(data, compresslevel=6, mtime=0)
+                for key, data in assets.items()
+                if key.endswith(".svg")
+            }
         with self.lock:
             self.asset_snapshots[revision] = assets
             self.asset_compressed_snapshots[revision] = compressed
@@ -205,7 +209,7 @@ class ReaderState:
                 if identifier in assets:
                     compressed = self.asset_compressed_snapshots.setdefault(revision, {})
                     if identifier not in compressed:
-                        compressed[identifier] = gzip.compress(assets[identifier], mtime=0)
+                        compressed[identifier] = gzip.compress(assets[identifier], compresslevel=6, mtime=0)
                     return compressed[identifier]
             return None
 
@@ -236,7 +240,10 @@ class ReaderState:
             sections = gz["sections"]
             assets = gz["assets"]
             manifest = json.dumps(bundle.manifest, ensure_ascii=False).encode()
-            return bundle, edit_stamp, compressed, sections, assets, manifest, gzip.compress(manifest, mtime=0)
+            return (
+                bundle, edit_stamp, compressed, sections, assets, manifest,
+                gzip.compress(manifest, compresslevel=6, mtime=0),
+            )
         self._last_publish_kernel = "python"
         bundle = split_document(document.decode(), revision, source_map=source_map,
                                 source_navigation_map=source_navigation_map)
@@ -244,11 +251,18 @@ class ReaderState:
         bundle.manifest["service"] = self.focus.service
         edit_stamp = self.shared_edit.stamp()
         bundle.manifest["lastChange"] = self.shared_change(bundle, dependencies)
-        compressed = gzip.compress(document, mtime=0)
-        sections = {key: gzip.compress(value, mtime=0) for key, value in bundle.documents.items()}
-        assets = {key: gzip.compress(data, mtime=0) for key, data in bundle.assets.items() if key.endswith(".svg")}
+        compressed = gzip.compress(document, compresslevel=6, mtime=0)
+        sections = {key: gzip.compress(value, compresslevel=6, mtime=0) for key, value in bundle.documents.items()}
+        assets = {
+            key: gzip.compress(data, compresslevel=6, mtime=0)
+            for key, data in bundle.assets.items()
+            if key.endswith(".svg")
+        }
         manifest = json.dumps(bundle.manifest, ensure_ascii=False).encode()
-        return bundle, edit_stamp, compressed, sections, assets, manifest, gzip.compress(manifest, mtime=0)
+        return (
+            bundle, edit_stamp, compressed, sections, assets, manifest,
+            gzip.compress(manifest, compresslevel=6, mtime=0),
+        )
 
     def load_result(self, source_stamp):
         report = json.loads((self.output / "report.json").read_text())
@@ -402,7 +416,7 @@ class ReaderState:
             edit_stamp = self.shared_edit.stamp()
             bundle.manifest["lastChange"] = self.shared_change(bundle, snapshot.dependencies)
             manifest = json.dumps(bundle.manifest, ensure_ascii=False).encode()
-            manifest_compressed = gzip.compress(manifest, mtime=0)
+            manifest_compressed = gzip.compress(manifest, compresslevel=6, mtime=0)
             attach_seconds = round(time.monotonic() - attach_started, 3)
             for target_report in (report, disk_report):
                 target_timings = dict(target_report.get("timings") or {})
@@ -565,7 +579,7 @@ class ReaderState:
             self.shared_edit_stamp = stamp
             self.bundle.manifest["lastChange"] = change
             self.manifest_json = json.dumps(self.bundle.manifest, ensure_ascii=False).encode()
-            self.manifest_compressed = gzip.compress(self.manifest_json, mtime=0)
+            self.manifest_compressed = gzip.compress(self.manifest_json, compresslevel=6, mtime=0)
             self.notify_event()
 
     def public(self):
