@@ -29,6 +29,7 @@ static GENERATED_ID_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Carrier input specification produced by `SourceCarriers` in Python.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SourceCarriersInput {
     /// Private carrier attribute name (`"data-flow-source-<hex>"`).
     pub attribute: String,

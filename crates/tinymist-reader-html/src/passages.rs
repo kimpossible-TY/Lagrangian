@@ -11,6 +11,7 @@ use crate::text::{has_class, is_py_whitespace, is_void_tag, normalized_offsets};
 
 /// Source range metadata recorded by Python's `SourceCarriers.instrument`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct CarrierSourceRange {
     /// Absolute source file path.
     pub path: String,
@@ -26,6 +27,7 @@ pub struct CarrierSourceRange {
 
 /// Source range projected onto normalized HTML passage character coordinates.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct MappedSourceRange {
     /// Absolute source file path.
     pub path: String,

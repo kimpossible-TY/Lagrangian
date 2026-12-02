@@ -658,3 +658,43 @@ fn script_style_cdata_and_split_attachment_invariants() {
         Some("section-0")
     );
 }
+
+#[test]
+fn protocol_json_inputs_reject_unknown_fields() {
+    // Valid payloads deserialize cleanly.
+    assert!(
+        serde_json::from_str::<SourceMapAttachment>(
+            r#"{"sourceMap":{"k":{"text":"a","ranges":[{"path":"/p","source_hash":"h","start":0,"end":1,"kind":"text","text_start":0,"text_end":1}]}},"sourceNavigationMap":[{"path":"/p","source_hash":"h","start":0,"end":1,"kind":"invocation","target":"t"}]}"#
+        )
+        .is_ok()
+    );
+    assert!(
+        serde_json::from_str::<SourceCarriersInput>(
+            r#"{"attribute":"a","navigationAttribute":"n","ranges":{"0":{"path":"/p","source_hash":"h","start":0,"end":1,"kind":"text"}},"navigationSources":{},"annotatedNormalized":false}"#
+        )
+        .is_ok()
+    );
+
+    // Unknown top-level and nested fields must be rejected (fail closed).
+    for bad_attachment in [
+        r#"{"sourceMap":null,"sourceNavigationMap":null,"unexpected":1}"#,
+        r#"{"sourceMap":{"k":{"text":"a","ranges":[],"extra":true}},"sourceNavigationMap":null}"#,
+        r#"{"sourceMap":{"k":{"text":"a","ranges":[{"path":"/p","source_hash":"h","start":0,"end":1,"kind":"text","text_start":0,"text_end":1,"extra":1}]}},"sourceNavigationMap":null}"#,
+        r#"{"sourceMap":null,"sourceNavigationMap":[{"path":"/p","source_hash":"h","start":0,"end":1,"kind":"invocation","target":"t","extra":1}]}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<SourceMapAttachment>(bad_attachment).is_err(),
+            "expected unknown field rejection for {bad_attachment}"
+        );
+    }
+
+    for bad_carriers in [
+        r#"{"attribute":"a","navigationAttribute":"n","ranges":{},"navigationSources":{},"extra":true}"#,
+        r#"{"attribute":"a","navigationAttribute":"n","ranges":{"0":{"path":"/p","source_hash":"h","start":0,"end":1,"kind":"text","extra":1}},"navigationSources":{}}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<SourceCarriersInput>(bad_carriers).is_err(),
+            "expected unknown field rejection for {bad_carriers}"
+        );
+    }
+}

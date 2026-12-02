@@ -74,6 +74,7 @@ pub struct SectionManifest {
 
 /// Per-block verified source map entry supplied via `--source-map`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SourceMapBlockEntry {
     /// Normalized passage text verified against baseline.
     pub text: String,
@@ -83,6 +84,7 @@ pub struct SourceMapBlockEntry {
 
 /// Navigation container entry supplied via `--source-map` or emitted by `extract_source_map`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SourceNavigationEntry {
     /// Absolute source file path.
     pub path: String,
@@ -103,6 +105,7 @@ pub struct SourceNavigationEntry {
 
 /// Optional source-map attachment payload for [`split_document`].
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SourceMapAttachment {
     /// Optional block-keyed source map.
     #[serde(default, rename = "sourceMap")]
