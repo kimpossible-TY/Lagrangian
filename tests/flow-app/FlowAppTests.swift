@@ -1992,6 +1992,14 @@ struct FlowAppTests {
         && !combinedProse.contains("hidden_line_comment")
         && !combinedProse.contains("hidden_block_comment") && !combinedProse.contains("hidden_code_block"),
         "prose scanner excludes directives, multiline code blocks, nested calls, comments, and raw blocks")
+      let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+      let codeFixture = repo.appendingPathComponent("tools/flow-reader/tests/fixtures/home-search-code.typ")
+      let codeProse = NativeTypstProseScanner.extractProse(from: try String(contentsOf: codeFixture, encoding: .utf8))
+        .map(\.text).joined(separator: " ")
+      check(codeProse.contains("Ordinary paragraph outside the code."), "source search keeps ordinary prose")
+      check(!["range", "condition_probe", "loop_condition"].contains(where: codeProse.contains),
+        "source search omits Typst loop and conditional function names")
 
       // 3. Math-Block Area Graph builder extracts areas, exportable nodes, internal + cross-project edges
       let p1Typ = root.appendingPathComponent("graph1")

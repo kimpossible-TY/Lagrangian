@@ -136,6 +136,7 @@ class HomeInventory:
         self.lock = threading.RLock()
         self.documents, self.profiles, self.observations = [], {}, {}
         self._prefs = {}
+        self._metadata_generation = 0
         self.error, self.checked, self.started = None, None, None
         self.refreshing, self.closed = False, False
         self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="home-status")
@@ -162,10 +163,14 @@ class HomeInventory:
 
     def observe(self):
         try:
+            with self.lock:
+                metadata_generation = self._metadata_generation
+            canonical = self.manager.parent_profiles()
             parents, profiles = (self.loaded[:2] if self.loaded is not None else
-                                 (self.manager.parent_profiles(), self.manager.profiles()))
-            if len(parents) > 128 or len(profiles) > 128:
+                                 (canonical, self.manager.profiles()))
+            if max(len(parents), len(profiles), len(canonical)) > 128:
                 raise ValueError("Inventory limit")
+            metadata_by_id = {profile["id"]: profile for profile in canonical}
             prefs = self._current_prefs()
             children = {}
             for profile in profiles:
@@ -197,7 +202,8 @@ class HomeInventory:
                                      "local": reader_url(f"http://{LOOPBACK_HOST}:{profile['port']}/")})
                     probes[profile["id"]] = profile
                 pref = prefs.get(parent["id"], {})
-                canonical_name = sanitize_project_name(parent.get("name"))
+                metadata = metadata_by_id.get(parent["id"], parent)
+                canonical_name = sanitize_project_name(metadata.get("name"))
                 pref_name = pref.get("name") if isinstance(pref.get("name"), str) else None
                 base_name = pref.get("baseName") if isinstance(pref.get("baseName"), str) else None
                 if pref_name is not None:
@@ -210,20 +216,20 @@ class HomeInventory:
                 else:
                     name = canonical_name
 
-                canonical_viewer = parent.get("defaultViewer")
+                canonical_viewer = metadata.get("defaultViewer")
                 pref_viewer = pref.get("defaultViewer")
                 base_viewer = pref.get("baseDefaultViewer")
                 if pref_viewer in VALID_VIEWERS:
-                    if (canonical_viewer in VALID_VIEWERS and base_viewer is not None
+                    if (canonical_viewer in VALID_VIEWERS
                             and canonical_viewer != base_viewer and canonical_viewer != pref_viewer):
                         viewer = canonical_viewer
                     else:
                         viewer = pref_viewer
                 else:
-                    viewer = next((p.get("defaultViewer") for p in parent_children
-                                   if p.get("defaultViewer") in VALID_VIEWERS), None)
+                    viewer = canonical_viewer
                     if viewer not in VALID_VIEWERS:
-                        viewer = canonical_viewer
+                        viewer = next((p.get("defaultViewer") for p in parent_children
+                                       if p.get("defaultViewer") in VALID_VIEWERS), None)
                 default_viewer = viewer if viewer in VALID_VIEWERS else "html"
                 documents.append({"id": parent["id"], "name": name,
                                   "canonicalName": canonical_name,
@@ -233,6 +239,8 @@ class HomeInventory:
                                   "variants": variants,
                                   "services": [p["id"] for p in parent_children]})
             with self.lock:
+                if metadata_generation != self._metadata_generation:
+                    return
                 self.documents, self.profiles = documents, probes
                 self.error, self.checked = None, self.clock()
             futures = [self.pool.submit(self.probe, key, profile) for key, profile in probes.items()]
@@ -279,6 +287,7 @@ class HomeInventory:
             if data_dir is not None:
                 _save_project_prefs(data_dir, persisted)
             self._prefs[project_id] = dict(entry)
+            self._metadata_generation += 1
             if cleaned_name is not None:
                 target["name"] = cleaned_name
                 if synced_profiles:

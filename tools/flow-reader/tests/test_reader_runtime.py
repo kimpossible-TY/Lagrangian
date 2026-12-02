@@ -140,6 +140,27 @@ class RuntimeTests(unittest.TestCase):
         self.manager.job_pid.assert_not_called()
         self.manager.request.assert_not_called()
 
+    def test_mounted_inventory_adopts_updated_native_metadata_without_rebinding(self):
+        runtime = self.runtime()
+        runtime.start()
+        runtime.inventory.observe()
+        original = json.loads(self.get(runtime.admin, "/api/home/documents")[1])["documents"][0]
+
+        self.manager.parent_profiles.return_value = [
+            {"id": "first", "name": "Native rename", "defaultViewer": "pdf", "port": 31999},
+            {"id": "second", "name": "Second", "port": 31002},
+        ]
+        runtime.inventory.observe()
+        actual = json.loads(self.get(runtime.admin, "/api/home/documents")[1])["documents"][0]
+        self.assertEqual(actual["name"], "Native rename")
+        self.assertEqual(actual["defaultViewer"], "pdf")
+        self.assertEqual(actual["variants"], original["variants"])
+        result = json.loads(self.get(runtime.admin, "/api/home/search?q=Native")[1])["groups"][0]
+        self.assertEqual(result["url"], runtime.origin + "p/first/")
+        self.assertIs(runtime.documents["first"], self.states["first"])
+        self.manager.control.assert_not_called()
+        self.manager.job_pid.assert_not_called()
+
     def test_production_auth_leaves_homepage_navigation_to_browser(self):
         opened = Mock()
         metadata = {"issuer": "https://auth.openai.com", **{

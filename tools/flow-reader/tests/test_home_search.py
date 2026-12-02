@@ -112,6 +112,13 @@ class HomeSearchTests(unittest.TestCase):
         for forbidden in ("secret_comment_token", "helper_macro", "draw.line", "paper", "#let", "#set", "#show", "#import"):
             self.assertNotIn(forbidden, combined)
 
+    def test_prose_exclusion_matches_native_for_code_constructs(self):
+        fixture = Path(__file__).parent / "fixtures" / "home-search-code.typ"
+        prose = " ".join(row["text"] for row in extract_typst_prose(fixture.read_text(encoding="utf-8")))
+        self.assertIn("Ordinary paragraph outside the code.", prose)
+        for name in ("range", "condition_probe", "loop_condition"):
+            self.assertNotIn(name, prose)
+
     def test_compiled_bundle_and_fallback_search_with_offsets_and_cache(self):
         result = self.index.search("Lax-Milgram", local=True)
         self.assertEqual(result["totalMatches"], 1)

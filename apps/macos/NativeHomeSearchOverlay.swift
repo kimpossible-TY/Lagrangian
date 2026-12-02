@@ -107,10 +107,9 @@ enum NativeTypstProseScanner {
     ch.isLetter || ch.isNumber || ch == "_" || ch == "-" || ch == "."
   }
 
-  /// Skips multiline `#let`/`#set`/`#show`/`#import`/`#include`/`#context` directives
-  /// and nested `#ident(...)` calls using balanced delimiter scanning, preserving newlines.
+  /// Skips Typst code directives and nested calls with balanced delimiters.
   private static func stripTypstCodeDirectivesAndCalls(_ input: String) -> String {
-    let keywords: Set<String> = ["let", "set", "show", "import", "include", "context"]
+    let keywords: Set<String> = ["let", "set", "show", "if", "for", "while", "import", "include", "context"]
     let chars = Array(input)
     var output = ""
     output.reserveCapacity(input.count)
