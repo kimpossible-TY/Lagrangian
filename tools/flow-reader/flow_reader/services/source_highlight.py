@@ -1,8 +1,8 @@
 """Prove an explicit source highlight against the complete compiled HTML body."""
 
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import replace, dataclass
-from html.parser import HTMLParser
+from dataclasses import dataclass, replace
 import hashlib
 import os
 from pathlib import Path
@@ -19,7 +19,7 @@ from flow_reader.compiler.inputs import artifact_signature, shadow_sources, sour
 from flow_reader.document.passages import (
     PassageIndex, locate_passages, map_raw_range, normalized, normalized_offsets, occurrences, validate_fragments,
 )
-from flow_reader.document.sections import heading_level
+from flow_reader.document.sections import assign_block_ids
 from flow_reader.services.html_kernel import resolve_kernel
 from flow_reader.services.source_mapping import mapped_source_range
 
@@ -138,148 +138,13 @@ class MarkedPassages(PassageIndex):
 
 
 _DATA_IMG_SRC_RE = re.compile(
-    r'(<img\b[^>]*?\bsrc=["\'])data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+(["\'])'
+    r'(<img\b[^>]*?\bsrc=(["\']))data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+(\2)'
 )
-_BLOCK_EXCLUDED_TAGS = frozenset({"math", "svg", "nav"})
-_PASSAGE_EXCLUDED_TAGS = frozenset({"svg", "script", "style", "nav"})
-_DIRECT_BLOCK_TAGS = frozenset({"p", "figcaption", "td", "th"})
-_DIRECT_DIV_CLASSES = frozenset({"flow-equation", "flow-canvas-label-body"})
 
 
-class _DirectHighlightPassages(HTMLParser):
-    """Single-pass block selection + passage/marker extraction without SHA-256 hashing."""
-
-    def __init__(self, source, token=None):
-        super().__init__(convert_charrefs=True)
-        self.token = token
-        self.marking = False
-        self.start_markers = 0
-        self.end_markers = 0
-        self.valid = True
-        self.texts = []
-        self._intervals = []
-        self._stack = []
-        self._block_active = []
-        self._passage_active = []
-        self._body_depth = 0
-        self._block_excluded_depth = 0
-        self._equation_number_depth = None
-        self.feed(_DATA_IMG_SRC_RE.sub(r"\1\2", source))
-
-    def handle_starttag(self, tag, attrs):
-        attributes = dict(attrs)
-        excluded = (
-            bool(self._stack and self._stack[-1][1])
-            or tag in _PASSAGE_EXCLUDED_TAGS
-            or "data-flow-targets" in attributes
-        )
-        classes = attributes.get("class", "").split() if "class" in attributes else ()
-        block_node = None
-        passage_node = None
-        if self._body_depth > 0 and self._block_excluded_depth == 0:
-            level = heading_level(tag, attributes)
-            callout = tag == "div" and "flow-callout" in classes
-            figure = tag == "figure" or "data-flow-canvas" in attributes
-            if (
-                level
-                or tag in _DIRECT_BLOCK_TAGS
-                or callout
-                or figure
-                or (tag == "div" and bool(_DIRECT_DIV_CLASSES.intersection(classes)))
-            ):
-                if not callout:
-                    for parent in self._block_active:
-                        if parent["suppressible"]:
-                            parent["child_block"] = True
-                block_node = {
-                    "depth": len(self._stack),
-                    "suppressible": ("flow-canvas-label-body" in classes) or (tag in {"td", "th"}),
-                    "child_block": False,
-                }
-                self._block_active.append(block_node)
-                if not callout and not figure and not excluded:
-                    passage_node = {
-                        "block": block_node,
-                        "chunks": [],
-                        "raw_len": 0,
-                        "marked": None,
-                    }
-                    self._passage_active.append(passage_node)
-        if tag not in PassageIndex.VOID:
-            self._stack.append((tag, excluded, block_node, passage_node))
-            if tag == "body":
-                self._body_depth += 1
-            elif tag in _BLOCK_EXCLUDED_TAGS:
-                self._block_excluded_depth += 1
-            if (
-                not excluded
-                and self._equation_number_depth is None
-                and "flow-equation-number" in classes
-            ):
-                self._equation_number_depth = len(self._stack)
-        if self.token is not None and attributes.get("data-flow-source-edit") == self.token:
-            edge = attributes.get("data-flow-source-edit-edge")
-            if edge == "start":
-                if self.marking:
-                    self.valid = False
-                else:
-                    self.marking = True
-                    self.start_markers += 1
-            elif edge == "end":
-                if not self.marking:
-                    self.valid = False
-                else:
-                    self.marking = False
-                    self.end_markers += 1
-            else:
-                self.valid = False
-
-    def handle_startendtag(self, tag, attrs):
-        self.handle_starttag(tag, attrs)
-        if tag not in PassageIndex.VOID:
-            self.handle_endtag(tag)
-
-    def handle_endtag(self, tag):
-        if not self._stack or self._stack[-1][0] != tag:
-            return
-        if self._equation_number_depth == len(self._stack):
-            self._equation_number_depth = None
-        _, _, block_node, passage_node = self._stack.pop()
-        if tag == "body":
-            self._body_depth -= 1
-        elif tag in _BLOCK_EXCLUDED_TAGS:
-            self._block_excluded_depth -= 1
-        if block_node is not None:
-            self._block_active.pop()
-        if passage_node is not None:
-            self._passage_active.pop()
-            if block_node["suppressible"] and block_node["child_block"]:
-                return
-            text, offsets = normalized_offsets("".join(passage_node["chunks"]))
-            if not text:
-                return
-            ordinal = len(self.texts)
-            self.texts.append(text)
-            interval = passage_node["marked"]
-            if interval is not None:
-                mapped = map_raw_range(text, offsets, interval[0], interval[1], strip_whitespace=True)
-                if mapped is not None:
-                    self._intervals.append((ordinal, mapped[0], mapped[1]))
-
-    def handle_data(self, data):
-        if self._passage_active and self._stack and not self._stack[-1][1]:
-            passage = self._passage_active[-1]
-            if self.marking and self._equation_number_depth is None:
-                start = passage["raw_len"]
-                if passage["marked"] is None:
-                    passage["marked"] = [start, start + len(data)]
-                else:
-                    passage["marked"][1] = start + len(data)
-            passage["chunks"].append(data)
-            passage["raw_len"] += len(data)
-
-    def intervals(self):
-        return self._intervals
+def _strip_data_image_payloads(html: str) -> str:
+    """Strip inline base64 raster payloads before read-only passage verification."""
+    return _DATA_IMG_SRC_RE.sub(r"\1\3", html)
 
 
 def shadow_project(root, entry, relative, destination, updated):
@@ -422,6 +287,7 @@ def apply_highlight(project, output, bundle, dependencies, fragments, fresh, wri
     if len(candidates) > 24:
         return "unsupported"
     baseline = [passage["text"] for passage in bundle.passages]
+    block_sections = defaultdict(lambda: "candidate")
     verified = []
     token = uuid.uuid4().hex
     root = project.root.resolve()
@@ -466,13 +332,16 @@ def apply_highlight(project, output, bundle, dependencies, fragments, fresh, wri
                         and checked["intervals"] == expected
                     )
                 else:
-                    index = _DirectHighlightPassages(marked_path.read_text(encoding="utf-8"), token)
+                    marked_keyed = assign_block_ids(
+                        _strip_data_image_payloads(marked_path.read_text(encoding="utf-8"))
+                    )
+                    index = MarkedPassages(marked_keyed, block_sections, token)
                     marked_ok = (
                         index.valid
                         and index.start_markers == 1
                         and index.end_markers == 1
                         and not index.marking
-                        and index.texts == baseline
+                        and [item["text"] for item in index.passages] == baseline
                         and index.intervals() == expected
                     )
                 marked_check_total += time.monotonic() - t0
@@ -536,7 +405,11 @@ def apply_highlight(project, output, bundle, dependencies, fragments, fresh, wri
                 if kernel is not None:
                     passages_match = kernel.passage_texts_kernel(work / "final/document.html") == baseline
                 else:
-                    passages_match = _DirectHighlightPassages(final_bytes.decode("utf-8"), None).texts == baseline
+                    final_keyed = assign_block_ids(
+                        _strip_data_image_payloads(final_bytes.decode("utf-8"))
+                    )
+                    final_passages = PassageIndex(final_keyed, block_sections).passages
+                    passages_match = [item["text"] for item in final_passages] == baseline
                 final_check_total += time.monotonic() - t0
                 if not passages_match:
                     continue

@@ -42,7 +42,7 @@ from flow_reader.services.html_kernel import (
     clear_probe_cache,
     resolve_kernel,
 )
-from flow_reader.services.source_highlight import MarkedPassages, _DirectHighlightPassages
+from flow_reader.services.source_highlight import MarkedPassages, _strip_data_image_payloads
 
 
 def _sample_rich_raw_html() -> str:
@@ -200,7 +200,7 @@ class PythonPipelineEdgeCaseTests(unittest.TestCase):
         self.assertEqual(map_raw_range(text, offsets, 3, 5, strip_whitespace=True), None)
         self.assertEqual(map_raw_range(text, offsets, 3, 5, strip_whitespace=False), (1, 2))
 
-    def test_direct_highlight_passages_matches_assign_block_ids_and_marked_passages(self):
+    def test_strip_data_image_payloads_preserves_marked_passages_and_passage_index(self):
         token = "tok123"
         start = f'<span data-flow-source-edit="{token}" data-flow-source-edit-edge="start"></span>'
         end = f'<span data-flow-source-edit="{token}" data-flow-source-edit-edge="end"></span>'
@@ -212,6 +212,8 @@ class PythonPipelineEdgeCaseTests(unittest.TestCase):
             f'<div class="flow-equation">{start}<math><mi>x</mi><mo>=</mo><mn>1</mn></math>'
             f'<div class="flow-equation-number">(1)</div>{end}</div>'
             f'<p><img src="data:image/png;base64,{png}">After image</p>'
+            f'<p><img alt="single" src=\'data:image/jpeg;base64,{png}\'>Second image</p>'
+            f'<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/png;base64,{png}"/></svg>'
             "<table><tr><td>Leaf cell</td><td>Outer<p>Inner para</p></td>"
             '<td><div class="flow-callout">Callout in cell</div></td>'
             '<td><span data-flow-targets=\'["m"]\'><p>Annotated hidden</p></span></td></tr></table>'
@@ -220,15 +222,30 @@ class PythonPipelineEdgeCaseTests(unittest.TestCase):
         )
         # Single valid marker run
         valid_html = html.replace(start, "", 1).replace(end, "", 1)
-        keyed = assign_block_ids(valid_html)
-        ref = MarkedPassages(keyed, defaultdict(lambda: "candidate"), token)
-        direct = _DirectHighlightPassages(valid_html, token)
-        self.assertEqual(direct.valid, ref.valid)
-        self.assertEqual(direct.start_markers, ref.start_markers)
-        self.assertEqual(direct.end_markers, ref.end_markers)
-        self.assertEqual(direct.marking, ref.marking)
-        self.assertEqual(direct.texts, [p["text"] for p in ref.passages])
-        self.assertEqual(direct.intervals(), ref.intervals())
+        stripped_html = _strip_data_image_payloads(valid_html)
+        self.assertIn('<img src="">', stripped_html)
+        self.assertIn("<img alt=\"single\" src=''>", stripped_html)
+        self.assertIn(f'<image href="data:image/png;base64,{png}"/>', stripped_html)
+
+        block_sections = defaultdict(lambda: "candidate")
+        ref_keyed = assign_block_ids(valid_html)
+        stripped_keyed = assign_block_ids(stripped_html)
+
+        ref_marked = MarkedPassages(ref_keyed, block_sections, token)
+        stripped_marked = MarkedPassages(stripped_keyed, block_sections, token)
+        self.assertEqual(stripped_marked.valid, ref_marked.valid)
+        self.assertEqual(stripped_marked.start_markers, ref_marked.start_markers)
+        self.assertEqual(stripped_marked.end_markers, ref_marked.end_markers)
+        self.assertEqual(stripped_marked.marking, ref_marked.marking)
+        self.assertEqual(
+            [p["text"] for p in stripped_marked.passages],
+            [p["text"] for p in ref_marked.passages],
+        )
+        self.assertEqual(stripped_marked.intervals(), ref_marked.intervals())
+
+        ref_passages = PassageIndex(ref_keyed, block_sections).passages
+        stripped_passages = PassageIndex(stripped_keyed, block_sections).passages
+        self.assertEqual(stripped_passages, ref_passages)
 
     def test_browser_accepted_artifact_is_audited_once_not_twice(self):
         with tempfile.TemporaryDirectory() as tmp:
