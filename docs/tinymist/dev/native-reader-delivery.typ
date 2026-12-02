@@ -1093,3 +1093,10 @@ The Homepage navigation correction registers 4 paths from
 `30a733992dbbfe13ee0085f364af0da10768fc7c`.
 The native graph opens the published target and the native reader
 resolves document passage keys as well as explicit anchors.
+
+The Homepage PDF navigation and worker correction registers 13 paths from
+`59cea1805141e28a1932463185950c8c1772b0fb` →
+`24332ccfd33bcfbd600eb7a028530dc11166a114`.
+The native PDF reader adopts published graph destinations. The Reader
+refreshes fallback searches in the background and drains workers before
+disposing their resources.
