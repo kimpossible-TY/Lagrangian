@@ -1144,3 +1144,19 @@ The Homepage UX final surgical review pass owner correction registers the follow
 `tools/flow-reader/tests/test_home_graph.py`,
 `tools/flow-reader/web/home-assets.json`.
 Hashes are Git-derived.
+
+The Homepage UX final polish owner correction registers the following 11 paths from
+`fc4b53abbdd90d594d45eaef1c695df0172fce6e` →
+`1e507f1f1a51a0c4d3522012c9e86045fd025aba`:
+`apps/macos/FlowApp.swift`,
+`apps/macos/NativeHomeSearchOverlay.swift`,
+`apps/macos/NativeHomeView.swift`,
+`tests/flow-app/FlowAppTests.swift`,
+`tools/flow-reader/flow_reader/server/home.py`,
+`tools/flow-reader/flow_reader/server/routing.py`,
+`tools/flow-reader/flow_reader/server/state.py`,
+`tools/flow-reader/flow_reader/services/home_graph.py`,
+`tools/flow-reader/flow_reader/services/home_search.py`,
+`tools/flow-reader/flow_reader/services/homepage.py`,
+`tools/flow-reader/tests/test_source_mapping.py`.
+Hashes are Git-derived.
