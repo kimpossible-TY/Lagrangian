@@ -1082,3 +1082,38 @@ The Homepage UX review follow-up owner correction registers the following 24 pat
 `tools/flow-reader/web/home/graph.js`,
 `tools/flow-reader/web/home/search.js`.
 Hashes are Git-derived.
+
+The Homepage UX pass-2 review follow-up owner correction registers the following 30 paths from
+`2155cdc2dafc037954a15860989844e071843502` →
+`603a1bbd101a119dd9127d01c2cdbd5c3446f294`:
+`apps/macos/CrossProjectReference.swift`,
+`apps/macos/FlowApp.swift`,
+`apps/macos/NativeHomeGraphView.swift`,
+`apps/macos/NativeHomeSearchOverlay.swift`,
+`apps/macos/NativeHomeView.swift`,
+`apps/macos/NativeTypstScannerSupport.swift`,
+`tests/flow-app/FlowAppTests.swift`,
+`tools/flow-reader/flow_reader/server/home.py`,
+`tools/flow-reader/flow_reader/server/routing.py`,
+`tools/flow-reader/flow_reader/server/state.py`,
+`tools/flow-reader/flow_reader/services/chat_storage.py`,
+`tools/flow-reader/flow_reader/services/home_graph.py`,
+`tools/flow-reader/flow_reader/services/home_search.py`,
+`tools/flow-reader/flow_reader/services/home_shared.py`,
+`tools/flow-reader/flow_reader/services/homepage.py`,
+`tools/flow-reader/flow_reader/services/manager.py`,
+`tools/flow-reader/tests/test_home_account.mjs`,
+`tools/flow-reader/tests/test_home_assets.mjs`,
+`tools/flow-reader/tests/test_home_graph.py`,
+`tools/flow-reader/tests/test_home_redesign.mjs`,
+`tools/flow-reader/tests/test_homepage.py`,
+`tools/flow-reader/tests/test_manager.py`,
+`tools/flow-reader/tests/test_reader_runtime.py`,
+`tools/flow-reader/web/home-assets.json`,
+`tools/flow-reader/web/home/graph.js`,
+`tools/flow-reader/web/home/home.css`,
+`tools/flow-reader/web/home/home.js`,
+`tools/flow-reader/web/home/pull-refresh.js`,
+`tools/flow-reader/web/home/search.js`,
+`tools/flow-reader/web/home/shared.js`.
+Hashes are Git-derived.
