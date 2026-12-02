@@ -527,22 +527,26 @@ class ReaderState:
             == staged.expected_artifact_signature
         )
 
-    def compile(self):
+    def compile(self, *, cancellation=None):
         with self.lock:
-            if self.closed:
+            if self.closed or (cancellation is not None and cancellation.cancelled):
                 return
-            cancellation = self._cancel_source_map_recovery()
+            recovery = self._cancel_source_map_recovery()
             staged = self._staged_compile
             self._staged_compile = None
             self.compiling = True
         try:
+            if recovery is not None:
+                recovery.cancel()
             if cancellation is not None:
-                cancellation.cancel()
+                cancellation.check()
             if self.source_history:
                 # Save chronology survives failed compilation and has no viewer lifetime.
                 self.source_history.observe()
             for attempt in range(3):
                 before = source_signature(self.project, self.dependencies)
+                if cancellation is not None:
+                    cancellation.check()
                 if attempt == 0 and self._can_reuse_staged_compile(staged, before):
                     report = dict(staged.report)
                     report["sourceMapStatus"] = "pending"
@@ -563,7 +567,9 @@ class ReaderState:
                     self.load_result(after)
                     self.watch_stamp = after
                     break
-                report = compile_project(self.project, self.output, map_sources=False)
+                report = compile_project(self.project, self.output, map_sources=False, cancellation=cancellation)
+                if cancellation is not None:
+                    cancellation.check()
                 discovered = set(report.get("dependencies", []))
                 if report["exitCode"] == 0 and discovered != self.dependencies:
                     # A successful compiler owns the complete dependency graph.
@@ -591,6 +597,8 @@ class ReaderState:
                 break
             else:
                 raise ValueError("The source dependency graph did not stabilize")
+        except CompileCancelled:
+            return
         except Exception as error:
             with self.lock:
                 self.report = {"exitCode": 1, "contentGatePassed": False, "error": str(error),
@@ -598,7 +606,10 @@ class ReaderState:
         finally:
             with self.lock:
                 self.compiling = False
-                self._schedule_source_map_recovery()
+                if cancellation is None or not cancellation.cancelled:
+                    self._schedule_source_map_recovery()
+        if cancellation is not None and cancellation.cancelled:
+            return
         if self.prewarm and self.revision and self.report.get("contentGatePassed") and not self.renderer.closed:
             threading.Thread(target=self.renderer.warm, daemon=True).start()
 

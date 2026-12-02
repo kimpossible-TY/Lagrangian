@@ -2,7 +2,9 @@
 from flow_reader.compiler.inputs import source_signature
 
 
-def watch(state, stopped):
+def watch(state, stopped, compile_document=None):
+    if compile_document is None:
+        compile_document = state.compile
     previous = state.watch_stamp
     wait_for_watch = getattr(state, "wait_for_watch", None)
     while True:
@@ -26,5 +28,5 @@ def watch(state, stopped):
                 continue
         else:
             stable = current
-        state.compile()
+        compile_document()
         previous = state.watch_stamp or stable

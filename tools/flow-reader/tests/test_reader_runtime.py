@@ -287,7 +287,7 @@ class RuntimeTests(unittest.TestCase):
 
         def make_state(plan, provider, directory):
             key = plan.root.name
-            def compile_fn():
+            def compile_fn(*, cancellation):
                 nonlocal active, peak, completed
                 with lock:
                     active += 1
@@ -321,7 +321,7 @@ class RuntimeTests(unittest.TestCase):
         state_closed = threading.Event()
         calls = []
 
-        def compile_project():
+        def compile_project(*, cancellation):
             compile_started.set()
             release_compile.wait(timeout=3)
             calls.append("compiled")
@@ -348,6 +348,49 @@ class RuntimeTests(unittest.TestCase):
         finally:
             release_compile.set()
 
+    def test_close_cancels_real_prewarm_compiler_before_disposing_state(self):
+        import sys
+        import time
+        from flow_reader.compiler.project import Project
+        from flow_reader.server.state import ReaderState
+
+        started = self.work / "compiler-pid"
+        (self.work / "packages").mkdir()
+        executable = self.work / "blocking-compiler"
+        executable.write_text(
+            f"#!{sys.executable}\n"
+            "import os, time\n"
+            "from pathlib import Path\n"
+            f"Path({str(started)!r}).write_text(str(os.getpid()))\n"
+            "time.sleep(10)\n"
+        )
+        executable.chmod(0o700)
+        for key in ("first", "second"):
+            (self.work / key / "main.typ").write_text("Test document.\n", encoding="utf-8")
+
+        def factory(plan, provider, directory):
+            project = Project(plan.root, plan.entry, self.work / "packages", compiler=str(executable))
+            return ReaderState(project, self.work / "output" / plan.root.name, plan.original_url, False)
+
+        with patch("flow_reader.server.cli.ChatAuth", FakeAuth):
+            runtime = ReaderRuntime(self.args, self.manager, state_factory=factory, prewarm_workers=1)
+        self.addCleanup(runtime.close)
+        runtime.start()
+        deadline = time.monotonic() + 4
+        while (not started.exists() or not started.stat().st_size) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(started.exists(), "the prewarm compiler never started")
+        compiler_pid = int(started.read_text())
+        begin = time.monotonic()
+        runtime.close()
+        self.assertLess(time.monotonic() - begin, 4)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(compiler_pid, 0)
+        for state in runtime.documents.values():
+            self.assertTrue(state.closed)
+            self.assertEqual(state.report, {})
+            self.assertFalse((state.output / "document.html").exists())
+
     def test_prewarm_reuses_restored_snapshots_and_orders_pending_by_recency(self):
         import threading
         keys = ["older", "cached", "newest"]
@@ -368,7 +411,7 @@ class RuntimeTests(unittest.TestCase):
 
         def make_state(plan, provider, directory):
             key = plan.root.name
-            def compile_fn():
+            def compile_fn(*, cancellation):
                 compile_order.append(key)
                 if len(compile_order) == 2:
                     done.set()

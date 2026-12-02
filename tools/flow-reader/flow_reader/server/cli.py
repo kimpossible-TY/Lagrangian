@@ -3,12 +3,14 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import replace
+from functools import partial
 from http.server import ThreadingHTTPServer as _ThreadingHTTPServer
 import json
 from pathlib import Path
 import secrets
 import signal
 import threading
+from flow_reader.compiler.execution import CompileCancellation
 from flow_reader.compiler.project import Project
 from flow_reader.server.state import ReaderState
 from flow_reader.server.http import handler_for, tune_socket
@@ -99,6 +101,8 @@ class ReaderRuntime:
         self.stack = ExitStack()
         self.servers, self.threads, self.documents = [], [], {}
         self.workers = []
+        # Managed prewarm and watch use the same document's token sequentially.
+        self.compile_cancellations = {}
         self._workers_lock = threading.Lock()
         self.prewarm_pool = None
         self.stopped = threading.Event()
@@ -141,6 +145,7 @@ class ReaderRuntime:
             state = state_factory(plan, provider, self.directory)
             self.stack.callback(state.close)
             self.documents[key] = state
+            self.compile_cancellations[key] = CompileCancellation()
         self.peer_lookup = peer_registry(self.documents, profiles, parents)
         capability = secrets.token_urlsafe(32)
         self.capability_path = self.directory / ("home-capability-" + secrets.token_hex(8) + ".json")
@@ -214,7 +219,8 @@ class ReaderRuntime:
 
     def _start_watcher(self, key, state, plan):
         if plan.watch:
-            self._start_worker(watch, (state, self.stopped), f"reader-watch-{key}")
+            compile_document = partial(state.compile, cancellation=self.compile_cancellations[key])
+            self._start_worker(watch, (state, self.stopped, compile_document), f"reader-watch-{key}")
 
     def start(self):
         for server in self.servers:
@@ -244,7 +250,7 @@ class ReaderRuntime:
                         if self.stopped.is_set():
                             state.compiling = False
                             return
-                        state.compile()
+                        state.compile(cancellation=self.compile_cancellations[key])
                         self._start_watcher(key, state, plan)
                     self.prewarm_pool.submit(prewarm_and_watch)
             if getattr(self, "search_index", None) is not None:
@@ -254,6 +260,10 @@ class ReaderRuntime:
 
     def close(self):
         self.stopped.set()
+        for cancellation in self.compile_cancellations.values():
+            cancellation.request_cancel()
+        for cancellation in self.compile_cancellations.values():
+            cancellation.cancel()
         if getattr(self, "previews", None) is not None:
             self.previews.close()
         for server, thread in self.threads:
