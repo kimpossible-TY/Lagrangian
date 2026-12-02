@@ -20,14 +20,19 @@ The Homepage inventory and profile presentation SHALL strip legacy `Typst always
 - **WHEN** `reader/config.json` provides an override entry for a profile (such as `semanticCanvases`, `extraFonts`, or `defaultViewer`)
 - **THEN** `ReaderManager` merges those overrides onto the auto-provisioned profile without suppressing other profiles from `profiles.json`
 
-### Requirement: Project Settings editorial popover and dual-ingress mutation API
-Web Viewer Home SHALL present per-project settings in a borderless 3-zone editorial floating card (inline rename, full-width `PDF` launch row, and `기본 뷰어 [Web | PDF]` sliding capsule) backed by `POST /api/home/projects/<id>` on both local loopback and Tailscale HTTPS proxy ingress under exact `Host`, `Origin`, and CSRF protection, separate from OAuth management authority. Visible UI SHALL use the bespoke `∫≡` Folio icon and `PDF` label and SHALL NOT display `"Paged Viewer"` or `"Paged Reader"`.
+### Requirement: Project Settings editorial popover and local mutation API
+Web Viewer Home SHALL present per-project settings in a borderless 3-zone editorial floating card (inline rename, full-width `PDF` launch row, and `기본 뷰어 [Web | PDF]` sliding capsule) backed by `POST /api/home/projects/<id>` on direct, unforwarded local loopback under exact `Host`, `Origin`, and CSRF protection, separate from OAuth management authority. Visible UI SHALL use the bespoke `∫≡` Folio icon and `PDF` label and SHALL NOT display `"Paged Viewer"` or `"Paged Reader"`.
 
-#### Scenario: Rename or change default viewer over local or Tailscale HTTPS ingress
-- **WHEN** an authenticated Homepage session on either `admin` (loopback) or `proxy` (Tailscale HTTPS) ingress sends `POST /api/home/projects/<id>` with exact matching `Host`, exact matching `Origin`, `Content-Type: application/json`, bounded `Content-Length`, and a valid `X-Reader-CSRF` token
+#### Scenario: Rename or change default viewer on the Mac
+- **WHEN** a Homepage project settings session on direct `admin` loopback sends `POST /api/home/projects/<id>` with exact matching `Host`, exact matching `Origin`, `Content-Type: application/json`, bounded `Content-Length`, and a valid `X-Reader-CSRF` token
 - **THEN** the server persists the updated display name (with legacy prefix stripped) and/or `defaultViewer` (`"html"` or `"pdf"`) without restarting Reader services
 - **AND** `HomeInventory` and search results immediately reflect the updated name and primary viewer destination
-- **AND** local-only OAuth/account management authority (`eligible` / `X-Reader-Host-Capability`) is NOT required for project settings mutations and remains strictly enforced for `/api/home/account` and `purpose: "oauth"` sessions
+- **AND** the project settings session grants project metadata authority and the current account-level checks govern OAuth operations
+
+#### Scenario: Access projects over Tailscale
+- **WHEN** a visitor opens the Homepage over the read-only HTTPS proxy
+- **THEN** project names, default viewer choices and PDF actions remain available to view, and the name and viewer controls are disabled
+- **AND** the server denies project settings sessions and updates with 403
 
 #### Scenario: Reject untrusted or cross-site project mutations
 - **WHEN** `POST /api/home/projects/<id>` has a mismatched `Host`, missing or mismatched `Origin`, non-JSON `Content-Type`, missing/invalid `X-Reader-CSRF`, or unknown profile ID

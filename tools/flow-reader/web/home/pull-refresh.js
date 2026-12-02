@@ -4,8 +4,8 @@ const THRESHOLD = 64;
 const MAX_PULL = 96;
 
 function rubberBand(raw) {
-  if (raw <= 0) return 0;
-  return MAX_PULL * (1 - Math.exp(-raw / 120));
+  if (raw <= THRESHOLD) return Math.max(0, raw);
+  return THRESHOLD + (MAX_PULL - THRESHOLD) * (1 - Math.exp(-(raw - THRESHOLD) / 120));
 }
 
 export function initPullToRefresh({ indicator, onRefresh, isEnabled = () => true }) {
@@ -90,6 +90,13 @@ export function initPullToRefresh({ indicator, onRefresh, isEnabled = () => true
     }
   }
 
+  function onTouchCancel() {
+    if (touchStartY === null) return;
+    touchStartY = null;
+    pullDistance = 0;
+    applyVisual(0, "idle");
+  }
+
   function onWheel(event) {
     if (refreshing || !isEnabled() || isEditableTarget(event.target)) return;
     if (!atTop() || event.deltaY >= 0) {
@@ -133,7 +140,7 @@ export function initPullToRefresh({ indicator, onRefresh, isEnabled = () => true
   window.addEventListener("touchstart", onTouchStart, { passive: true });
   window.addEventListener("touchmove", onTouchMove, { passive: true });
   window.addEventListener("touchend", onTouchEnd, { passive: true });
-  window.addEventListener("touchcancel", onTouchEnd, { passive: true });
+  window.addEventListener("touchcancel", onTouchCancel, { passive: true });
   window.addEventListener("wheel", onWheel, { passive: true });
   window.addEventListener("keydown", onKeyDown);
 
@@ -144,7 +151,7 @@ export function initPullToRefresh({ indicator, onRefresh, isEnabled = () => true
     window.removeEventListener("touchstart", onTouchStart);
     window.removeEventListener("touchmove", onTouchMove);
     window.removeEventListener("touchend", onTouchEnd);
-    window.removeEventListener("touchcancel", onTouchEnd);
+    window.removeEventListener("touchcancel", onTouchCancel);
     window.removeEventListener("wheel", onWheel);
     window.removeEventListener("keydown", onKeyDown);
   };

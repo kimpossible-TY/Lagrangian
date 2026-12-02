@@ -133,8 +133,7 @@ enum NativeHomeGraphIndex {
     for profile in profiles {
       let files = NativeTypstScannerSupport.collectTypstFiles(in: profile.root, maxFiles: 40)
       for file in files {
-        guard let data = try? Data(contentsOf: file), data.count <= 256 * 1024,
-              let text = String(data: data, encoding: .utf8) else { continue }
+        guard let text = NativeTypstScannerSupport.readSource(at: file) else { continue }
         let cleaned = NativeTypstScannerSupport.stripCommentsAndRawBlocks(text)
         let blocks = splitLogicalBlocks(cleaned)
         var currentLabel: String?

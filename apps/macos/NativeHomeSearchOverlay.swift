@@ -72,8 +72,7 @@ enum NativeTypstProseScanner {
     let files = NativeTypstScannerSupport.collectTypstFiles(in: root, maxFiles: maxFiles)
     var result: [Passage] = []
     for file in files {
-      guard let data = try? Data(contentsOf: file), data.count <= maxBytesPerFile,
-            let text = String(data: data, encoding: .utf8) else { continue }
+      guard let text = NativeTypstScannerSupport.readSource(at: file, maxBytes: maxBytesPerFile) else { continue }
       result.append(contentsOf: extractProse(from: text))
     }
     return result

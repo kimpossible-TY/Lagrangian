@@ -3,6 +3,14 @@ import Foundation
 /// Shared bounded `.typ` file walker, project file signature calculator,
 /// and string-aware comment/raw-block stripper used by Search Overlay and Graph View.
 enum NativeTypstScannerSupport {
+  static func readSource(at file: URL, maxBytes: Int = 256 * 1024) -> String? {
+    guard let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+          size <= maxBytes, let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+    defer { try? handle.close() }
+    guard let data = try? handle.read(upToCount: maxBytes + 1), data.count <= maxBytes else { return nil }
+    return String(data: data, encoding: .utf8)
+  }
+
   static func collectTypstFiles(in root: String, maxFiles: Int = 40) -> [URL] {
     let fm = FileManager.default
     let rootURL = URL(fileURLWithPath: root, isDirectory: true).standardizedFileURL

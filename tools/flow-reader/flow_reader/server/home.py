@@ -145,7 +145,8 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
                 return self.respond(payload, mime=CONTENT_TYPES[asset.suffix], compressed=compressed)
             try:
                 if path in {"/api/home/documents", "/api/home/status"}:
-                    return self.respond(inventory.snapshot(local=self.eligible()))
+                    local = self.eligible()
+                    return self.respond({**inventory.snapshot(local=local), "projectSettingsEditable": local})
                 if path == "/api/home/search":
                     params = parse_qs(parsed.query, keep_blank_values=True, max_num_fields=8)
                     query = params.get("q", [""])[0]
@@ -179,6 +180,9 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
                 return self.respond({"error": "Not found"}, 404)
             if len(self.headers.get_all("Origin", [])) != 1 or self.headers["Origin"] != self.origin():
                 return self.respond({"error": "Exact same origin required"}, 403)
+            if project_match and not self.eligible():
+                self.close_connection = True
+                return self.respond({"error": "이 Mac에서만 프로젝트 설정을 변경할 수 있습니다."}, 403)
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 return self.respond({"error": "Expected JSON"}, 415)
             handle = self.handle_cookie()
@@ -204,6 +208,8 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
                 if path == "/api/home/session":
                     purpose = request.get("purpose")
                     if purpose == "project-settings":
+                        if not self.eligible():
+                            return self.respond({"error": "이 Mac에서만 프로젝트 설정을 변경할 수 있습니다."}, 403)
                         handle, result = account.create(handle, ingress, self.origin(), project_settings=True)
                         return self.respond(result, cookie=handle)
                     supplied = self.headers.get("X-Reader-Host-Capability", "")

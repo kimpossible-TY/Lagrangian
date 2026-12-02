@@ -176,6 +176,27 @@ try {
   await (await pullResponse).finished();
   await page.locator('#pull-refresh[data-state="idle"]').waitFor({ state: "attached" });
   check("pull refresh returns to idle after fetching inventory", true);
+  const touchPull = await page.evaluate(() => {
+    const indicator = document.getElementById("pull-refresh");
+    const dispatch = (type, clientY) => {
+      const touch = new Touch({ identifier: 1, target: document.body, clientX: 60, clientY });
+      const touches = type === "touchcancel" ? [] : [touch];
+      window.dispatchEvent(new TouchEvent(type, { touches, changedTouches: [touch] }));
+    };
+    dispatch("touchstart", 100);
+    dispatch("touchmove", 132);
+    const middleHeight = indicator.style.height;
+    dispatch("touchmove", 164);
+    const armedState = indicator.dataset.state;
+    dispatch("touchcancel", 164);
+    return { middleHeight, armedState, cancelledState: indicator.dataset.state };
+  });
+  check(
+    "touch pull tracks one-to-one, arms at 64px, and cancels without refreshing",
+    touchPull.middleHeight === "32px" &&
+      touchPull.armedState === "armed" &&
+      touchPull.cancelledState === "idle",
+  );
   await mkdir(artifacts, { recursive: true });
   await page.screenshot({ path: `${artifacts}/desktop.png`, fullPage: true });
   await page.evaluate(() => {
@@ -331,6 +352,14 @@ try {
         !document.body.textContent.includes("private@example") &&
         ![...document.querySelectorAll("a[href]")].some((a) => a.href.includes("127.0.0.1")),
     ),
+  );
+  const remoteCard = remote.locator(".document-card").first();
+  await remoteCard.locator(".project-settings-trigger").click();
+  check(
+    "proxy can open PDF and only view existing project settings",
+    (await remoteCard.locator(".popover-title-btn").isDisabled()) &&
+      (await remoteCard.getByRole("radio", { name: "PDF" }).isDisabled()) &&
+      (await remoteCard.getByRole("link", { name: "편미분방정식 · PDF 열기" }).isVisible()),
   );
   const remoteProof = await remote.evaluate(async () => {
     const response = await fetch("/api/home/session", {

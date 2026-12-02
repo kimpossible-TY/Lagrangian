@@ -21,6 +21,7 @@ const node = (tag, text, className) => {
 
 let documents = [],
   inventoryKnown = false,
+  projectSettingsEditable = false,
   csrf = "",
   projectSettingsCsrf = "",
   capability = "",
@@ -377,6 +378,10 @@ function documentCard(doc) {
   }
 
   const isPdfDefault = doc.defaultViewer === "pdf";
+  record.titleBtn.disabled = !projectSettingsEditable;
+  record.webBtn.disabled = !projectSettingsEditable;
+  record.pdfBtn.disabled = !projectSettingsEditable;
+  if (!projectSettingsEditable && record.editing) record.exitRename();
   record.webBtn.setAttribute("aria-checked", isPdfDefault ? "false" : "true");
   record.pdfBtn.setAttribute("aria-checked", isPdfDefault ? "true" : "false");
 
@@ -523,6 +528,7 @@ async function refresh() {
       .then((result) => {
         if (disposed || current !== generation) return;
         documents = result.documents;
+        projectSettingsEditable = result.projectSettingsEditable === true;
         inventoryKnown = !result.loading;
         $("inventory-message").textContent =
           result.error || (result.loading ? "문서 목록을 확인하는 중…" : "");

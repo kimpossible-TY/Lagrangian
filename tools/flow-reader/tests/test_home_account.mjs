@@ -146,7 +146,7 @@ async function homepage(
           status: 503,
           json: async () => ({ error: "Synthetic documents failure" }),
         };
-      result = { documents: inventory, loading: false };
+      result = { documents: inventory, loading: false, projectSettingsEditable: eligible };
     }
     if (path.endsWith("session")) {
       const body = JSON.parse(options.body || "{}");

@@ -668,7 +668,7 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(docs[0]["name"], "Partial Differential Equations")
         self.assertEqual(docs[0]["defaultViewer"], "html")
 
-    def test_project_settings_session_works_on_both_ingresses_and_never_grants_account_authority(self):
+    def test_project_settings_is_local_and_never_grants_account_authority(self):
         self.inventory.manager.data = Path(self.temp.name) / "reader"
         self.inventory.manager.data.mkdir(parents=True, exist_ok=True)
         profiles_path = self.inventory.manager.data.parent / "profiles.json"
@@ -679,48 +679,44 @@ class HomeTests(unittest.TestCase):
         }), encoding="utf-8")
         self.inventory.observe()
 
-        # Verify project-settings CSRF works on both admin and proxy ingress.
-        for ingress, new_name, viewer in (
-            ("admin", "Partial Differential Equations", "pdf"),
-            ("proxy", "PDE Notes", "html"),
-        ):
-            with self.subTest(ingress=ingress):
-                status, raw, headers = self.request("POST", "/api/home/session", ingress=ingress,
-                                                    body={"purpose": "project-settings"})
-                self.assertEqual(status, 200)
-                proof = json.loads(raw)
-                self.assertFalse(proof["management"])
-                self.assertEqual(proof["purpose"], "project-settings")
-                self.assertEqual(len(proof["csrf"]), 43)
-                cookie = headers["Set-Cookie"].split(";")[0]
-                req_headers = {"Cookie": cookie, "X-Reader-CSRF": proof["csrf"]}
+        status, raw, headers = self.request("POST", "/api/home/session", body={"purpose": "project-settings"})
+        self.assertEqual(status, 200)
+        proof = json.loads(raw)
+        self.assertFalse(proof["management"])
+        self.assertEqual(proof["purpose"], "project-settings")
+        self.assertEqual(len(proof["csrf"]), 43)
+        cookie = headers["Set-Cookie"].split(";")[0]
+        req_headers = {"Cookie": cookie, "X-Reader-CSRF": proof["csrf"]}
 
-                # Must NEVER authorize OAuth or host management!
-                for op in ("login", "logout", "cancel"):
-                    self.assertEqual(self.request("POST", "/api/home/account", ingress=ingress,
-                                                  headers=req_headers, body={"operation": op})[0], 403)
-                self.assertEqual(self.auth.calls, [])
+        for operation in ("login", "logout", "cancel"):
+            self.assertEqual(self.request("POST", "/api/home/account", headers=req_headers,
+                                          body={"operation": operation})[0], 403)
+        self.assertEqual(self.auth.calls, [])
 
-                # Update project name and defaultViewer.
-                code, updated_raw, _ = self.request("POST", "/api/home/projects/p1", ingress=ingress,
-                                                    headers=req_headers,
-                                                    body={"name": new_name, "defaultViewer": viewer})
-                self.assertEqual(code, 200)
-                updated = json.loads(updated_raw)
-                self.assertEqual(updated, {"id": "p1", "name": new_name, "defaultViewer": viewer})
+        patch = {"name": "Partial Differential Equations", "defaultViewer": "pdf"}
+        code, updated_raw, _ = self.request("POST", "/api/home/projects/p1", headers=req_headers, body=patch)
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(updated_raw), {"id": "p1", **patch})
+        for ingress, forwarded in (("proxy", {}), ("admin", {"X-Forwarded-For": "192.0.2.1"})):
+            with self.subTest(ingress=ingress, forwarded=bool(forwarded)):
+                self.assertEqual(self.request("POST", "/api/home/session", ingress=ingress,
+                    headers=forwarded, body={"purpose": "project-settings"})[0], 403)
+                self.assertEqual(self.request("POST", "/api/home/projects/p1", ingress=ingress,
+                    headers={**req_headers, **forwarded}, body={"name": "Denied"})[0], 403)
+                inventory = json.loads(self.request("GET", "/api/home/documents", ingress=ingress,
+                                                    headers=forwarded)[1])
+                self.assertFalse(inventory["projectSettingsEditable"])
+                project = next(d for d in inventory["documents"] if d["id"] == "p1")
+                self.assertEqual(project["name"], patch["name"])
+                self.assertEqual(project["defaultViewer"], patch["defaultViewer"])
 
-                # Next GET /api/home/documents reflects immediately.
-                docs = json.loads(self.request("GET", "/api/home/documents", ingress=ingress)[1])["documents"]
-                p1 = next(d for d in docs if d["id"] == "p1")
-                self.assertEqual(p1["name"], new_name)
-                self.assertEqual(p1["defaultViewer"], viewer)
-
-        # Persisted atomically to project-prefs.json and synced to profiles.json.
+        inventory = json.loads(self.request("GET", "/api/home/documents")[1])
+        self.assertTrue(inventory["projectSettingsEditable"])
         prefs = json.loads((self.inventory.manager.data / "project-prefs.json").read_text(encoding="utf-8"))
-        self.assertEqual(prefs["projects"]["p1"]["name"], "PDE Notes")
-        self.assertEqual(prefs["projects"]["p1"]["defaultViewer"], "html")
+        self.assertEqual(prefs["projects"]["p1"]["name"], patch["name"])
+        self.assertEqual(prefs["projects"]["p1"]["defaultViewer"], patch["defaultViewer"])
         synced = json.loads(profiles_path.read_text(encoding="utf-8"))
-        self.assertEqual(synced["profiles"][0]["name"], "PDE Notes")
+        self.assertEqual(synced["profiles"][0]["name"], patch["name"])
 
         # External canonical edit to profiles.json takes precedence over stale project-prefs.json.
         original = self.inventory.manager.parent_profiles

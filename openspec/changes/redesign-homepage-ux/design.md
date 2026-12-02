@@ -16,7 +16,7 @@ Currently:
 **Goals:**
 1. Clean legacy `Typst always preview · ` display prefixes while keeping `id`, `port`, and LaunchAgent `label` immutable.
 2. Make `profiles.json` the single source of truth so every project automatically receives Web (`/d/<id>/`) and PDF (`/p/<id>/` & original PDF) viewers, turning `reader/config.json` `services` into optional overrides.
-3. Provide a borderless 3-zone editorial Project Settings popover (inline rename, full-width `[∫≡] PDF ↗`, `기본 뷰어 [Web | PDF]` capsule) backed by `POST /api/home/projects/<id>` on both `admin` loopback and `proxy` Tailscale HTTPS ingress under exact `Host`/`Origin` + `X-Reader-CSRF` protection, strictly separate from OAuth management authority.
+3. Provide a borderless 3-zone editorial Project Settings popover (inline rename, full-width `[∫≡] PDF ↗`, `기본 뷰어 [Web | PDF]` capsule) backed by `POST /api/home/projects/<id>` on direct `admin` loopback under exact `Host`/`Origin` + `X-Reader-CSRF` protection, strictly separate from OAuth management authority.
 4. Establish a unified 24×24 (`1.5px` round stroke) icon language across Web SVG and macOS `CGContext` (Vernier/Phase Slider, `∫≡` Folio `PDF`, Constellation Graph, Orbital Dial) and remove all visible "Paged Viewer" / "Paged Reader" wording.
 5. Deliver a 60fps Math-Block & Mention Constellation Graph View (`/graph` and native mode) driven by `GET /api/home/graph`.
 6. Streamline the Home shell by removing `내 문서`, inline search, verbose status text lines, and the bottom `상태 새로고침` button, adding the top-right `[검색] · [그래프 뷰] · [앱 설정]` icon trio and top pull-to-refresh orbital gesture.
@@ -39,16 +39,16 @@ Currently:
 - `reader/config.json` `services` entries are merged by `parentID` / `id` as **optional overrides** only (`semanticCanvases`, `extraFonts`, `defaultViewer`, custom output overrides, etc.). A newly added profile requires zero manual edits to `reader/config.json` to gain both Web and `PDF` viewers.
 - Per-project `defaultViewer` (`"html"` | `"pdf"`, defaulting to `"html"`) determines the primary card click destination; the alternative remains immediately accessible via the Project Settings popover.
 
-### 3. Project Settings Popover & Dual-Ingress CSRF Guard
+### 3. Project Settings Popover and Local CSRF Guard
 - **UI**: Borderless 3-zone editorial floating card (`#FFFCF5` light / `#302E29` dark):
   1. Top zone — Seamless inline rename: plain typography + subtle `✎` hint at rest; click activates lavender wash (`#EEE8F5`), violet bottom underline (`#514A83`), and `↵` submit badge; commits via `POST /api/home/projects/<id>` without restarting services.
   2. Middle zone — Full-width `PDF` launch row: lavender badge containing the `∫≡` Folio icon + single label `PDF` + trailing `↗`.
   3. Bottom zone — Quiet `기본 뷰어` row with recessed sliding capsule `Web | PDF`.
 - **Terminology**: Visible UI copy (HTML, JS, Swift, tooltips, aria-labels) uses `PDF` (with the `∫≡` Folio icon) and never displays `"Paged Viewer"` or `"Paged Reader"`.
 - **Endpoint & Security Boundary (`POST /api/home/projects/<id>`)**:
-  - Allowed on **both** `ingress == "admin"` (loopback) and `ingress == "proxy"` (Tailscale HTTPS proxy) in `handler_for_home`.
-  - Enforces the exact request guard: single `Host` matching `urlsplit(self.origin()).netloc` (`421` otherwise), single `Origin` matching `self.origin()` (`403` otherwise), `Content-Type: application/json` (`415`), bounded `Content-Length` without `Transfer-Encoding` (`400`), and valid `X-Reader-CSRF` token bound to the current `ReaderHomeAdmin` / `__Secure-ReaderHomeView` session handle (`403` on missing/invalid CSRF).
-  - Explicitly **decoupled** from OAuth/account management authority: `self.eligible()` and `self.capability_valid()` (`X-Reader-Host-Capability`) remain mandatory for `/api/home/account` and `purpose == "oauth"` sessions, and are never required for project rename / `defaultViewer` updates.
+  - Require `self.eligible()` for project settings sessions and updates. Proxy, forwarded, and non-loopback requests receive 403. Remote visitors can view settings and open PDF.
+  - Enforces the exact request guard: single `Host` matching `urlsplit(self.origin()).netloc` (`421` otherwise), single `Origin` matching `self.origin()` (`403` otherwise), `Content-Type: application/json` (`415`), bounded `Content-Length` without `Transfer-Encoding` (`400`), and valid `X-Reader-CSRF` token bound to the current `ReaderHomeAdmin` session handle (`403` on missing/invalid CSRF).
+  - Explicitly **decoupled** from OAuth/account management authority: Project sessions require local eligibility and a separate CSRF token. Account operations retain their existing local eligibility and capability checks according to the operation.
   - Validates `id` against registered profile IDs (rejecting path traversal / unknown IDs with `404`/`400`), strips legacy prefixes on rename, persists atomically (updating `profiles.json` display name and per-project `defaultViewer` override), and refreshes `HomeInventory` + `HomeSearchIndex` in place without restarting `ReaderRuntime`.
 
 ### 4. Bespoke 24×24 (`1.5px` Stroke) Icon Language
@@ -112,7 +112,7 @@ Currently:
 ## Risks / Trade-offs
 
 - **[Prewarming all projects on startup increases initial CPU/memory]** → Mitigated by bounding concurrent compiles to 2–3 workers, prioritizing recently viewed projects, and reusing unchanged `output/` disk snapshots on startup.
-- **[Allowing project mutations over Tailscale HTTPS proxy]** → Mitigated by strict exact `Host` + exact `Origin` + `application/json` + `X-Reader-CSRF` session token enforcement, strict profile ID allow-listing, and complete isolation from OAuth/account management endpoints (`/api/home/account`, `X-Reader-Host-Capability`).
+- Project settings require a direct local request and a scoped CSRF token. Proxy ingress remains read-only.
 - **[Graph view performance with ~2,000 nodes / ~1,300 edges]** → Mitigated by `<canvas>` / CoreGraphics rendering, Quadtree hit-testing, cooled simulation settling, and semantic zoom label culling.
 - **[Fallback prose search before compilation could leak edge-case Typst markup]** → Mitigated by reusing `source_map.py`'s `markup_ranges` tokenizer to skip code/comment/function tokens and swapping to `AcceptedSnapshot.bundle.passages` as soon as compilation finishes.
 - **[Legacy DOM selector tests referencing removed `#documents-title`, `#document-search`, or `#refresh`]** → Update `selector-contract.mjs`, Web Home contract tests, and Native Home AppKit tests in lockstep so every new hook (nav icon trio, command palette, Vernier trigger, editorial popover, pull-to-refresh slot, `/graph`) has explicit contract coverage.

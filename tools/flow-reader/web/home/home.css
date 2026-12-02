@@ -429,6 +429,9 @@ h3 .reader-link {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.popover-title-btn:disabled .popover-pencil-icon {
+  display: none;
+}
 .popover-pencil-icon {
   flex: none;
   color: var(--muted);

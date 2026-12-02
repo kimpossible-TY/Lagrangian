@@ -664,9 +664,10 @@ without mutating stable profile IDs, ports or LaunchAgent labels, projects per-p
 `defaultViewer` (`"html"` or `"pdf"`), and applies atomic display-name/viewer updates
 in memory and `project-prefs.json` without restarting running compilers. `server/home.py`
 and `services/home_account.py` allow `POST /api/home/session` (`purpose: "project-settings"`)
-and `POST /api/home/projects/<id>` on both `admin` (loopback) and `proxy` (Tailscale HTTPS)
-ingresses under exact `Host`, exact `Origin`, `application/json`, and scoped CSRF guards,
-while keeping OAuth and `/api/home/account` management authority strictly local-only.
+and `POST /api/home/projects/<id>` on direct `admin` loopback under exact
+`Host`, exact `Origin`, `application/json`, and scoped CSRF guards. Proxy ingress
+exposes current project settings and PDF destinations for reading. Account
+operations keep their existing local eligibility and capability checks.
 
 `services/home_shared.py` centralizes shared Homepage backend utilities
 (route-ID validation, Unicode NFC normalization, string-aware Typst comment/raw

@@ -1998,6 +1998,8 @@ struct FlowAppTests {
       let p2Typ = root.appendingPathComponent("graph2")
       try FileManager.default.createDirectory(at: p1Typ, withIntermediateDirectories: true)
       try FileManager.default.createDirectory(at: p2Typ, withIntermediateDirectories: true)
+      let oversized = "Oversized fixture <thm:oversized>\n" + String(repeating: "x", count: 256 * 1024)
+      try oversized.write(to: p1Typ.appendingPathComponent("oversized.typ"), atomically: true, encoding: .utf8)
       try """
       = PDE <pde-heading>
       $ Delta u = 0 $ <eq:laplace>
@@ -2025,6 +2027,9 @@ struct FlowAppTests {
       check(graph.nodes.contains { $0.label == "thm:fourier" && $0.kind == .theorem && $0.inDegree == 1 }, "cross-project target inDegree")
       check(!graph.nodes.contains { $0.label.hasPrefix("flow-native-annotation-") || $0.label.hasPrefix("mannot-scope-") }, "mannot tags excluded")
       check(!graph.nodes.contains { $0.label == "pde-heading" }, "section headings are not math nodes")
+      check(!graph.nodes.contains { $0.label == "thm:oversized" }, "graph skips sources above the read limit")
+      check(!NativeTypstProseScanner.scanProject(root: p1Typ.path).contains { $0.text.contains("Oversized fixture") },
+            "search skips sources above the read limit")
       check(!NativeHomeGraphIndex.isExportableLabel("local-scope-1")
         && !NativeHomeGraphIndex.isExportableLabel("_mannot-2")
         && !NativeHomeGraphIndex.isExportableLabel("loc-123")
