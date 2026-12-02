@@ -1081,3 +1081,9 @@ The Homepage synchronization and navigation correction registers 17 paths from
 `2063669474fe42a1bb27ef2e0e0ccc742359d390`.
 The app and Reader serialize profile updates, both reader formats remain
 reachable, and the graph follows the published revision.
+
+The Homepage graph correction registers 8 paths from
+`1b4555c12b32f6422e1c25bbd416c65852c6f973` →
+`0d47532781c2e08d9de8dddc83eb3e1550ad42e4`.
+The macOS graph uses the shared published index and the Web graph
+clears cancelled pointer gestures without changing selection.

@@ -4587,6 +4587,52 @@
             "sha256": "4f88448f91f276e3dde5385410b14a7cd047ef3366cf050fda77e1eeb944eb2c"
           }
         ]
+      },
+      {
+        "revision": "0d47532781c2e08d9de8dddc83eb3e1550ad42e4",
+        "baseRevision": "1b4555c12b32f6422e1c25bbd416c65852c6f973",
+        "files": [
+          {
+            "path": "apps/macos/FlowApp.swift",
+            "baseSHA256": "1d478bce24befa2404639f24bae3c6f4e5e2dd3bf7549b7189eb4042852ae87a",
+            "sha256": "022f0c1490ca59ead957e18b480efad4b841c336a0b4297888c6b2ec3dffb6d1"
+          },
+          {
+            "path": "apps/macos/NativeHomeGraphView.swift",
+            "baseSHA256": "9fc584a125a09588c6672f700506fdd6658b1cd390c570913b42088af9335422",
+            "sha256": "cb41a69bf22b6812e8b1202042f7dd2fa2a2de1c68120e8ea9685421244ec385"
+          },
+          {
+            "path": "apps/macos/NativeHomeView.swift",
+            "baseSHA256": "88bb39deae790adc138112ef60482193afc6e121cfef437f2bfcc3d49c4d5d0b",
+            "sha256": "d689cc3355bcb7d6a05180b82c31f9b3b984c5fa459f0394eda17879f348280d"
+          },
+          {
+            "path": "docs/tinymist/dev/reader-architecture.typ",
+            "baseSHA256": "57e409d5b9ccd4a76515d9c94de708c70fa8fadd46c0cbed3de2125e44fd2c03",
+            "sha256": "1917a0cea172b655548d6a5703d53dd70dbc445d839a466e8cf8905ac1d3ba25"
+          },
+          {
+            "path": "openspec/changes/redesign-homepage-ux/specs/homepage-search-graph/spec.md",
+            "baseSHA256": "ef308b779cc2a9aa2191b5d9a0465723b54beda7405b9a44a103ed3f91acf5a4",
+            "sha256": "86f74c495ec87aa3bc8dce73cd6cae83adf6515fccc9c2a8d9e2b9623d7f585f"
+          },
+          {
+            "path": "tests/flow-app/FlowAppTests.swift",
+            "baseSHA256": "760ec65afd2a8c3db71fa68249c8ca5d8715a0ac4ecf8f1fba76634e69d0b1cb",
+            "sha256": "e58335dbb0944094f88a23c2d54a065267a2036a6abee333dfc57fed572ca74b"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_home_redesign.mjs",
+            "baseSHA256": "d6dacaf64d3ef88553fec367f31fa0a2f5209d50c41159b2a4cd44a267f4c0ea",
+            "sha256": "b5bf28e1ff31bd9db22acab672d19c0aecb13bb73e7d5f39cf77d6fcd1779949"
+          },
+          {
+            "path": "tools/flow-reader/web/home/graph.js",
+            "baseSHA256": "324ea7446636d62996a35e1cede7e180985f4498072d165834224aa8ee7f39d4",
+            "sha256": "2996b913a4d71f3b4fc1f4d742053181f63d79efe103c6b2c245ca8469a5d880"
+          }
+        ]
       }
     ]
   }
