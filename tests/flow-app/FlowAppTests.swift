@@ -2049,7 +2049,7 @@ struct FlowAppTests {
       let publishedData = Data("""
       {"nodes":[{"id":"\(g1.id)::eq:published","areaId":"\(g1.id)","label":"eq:published",
                  "title":"Published equation","kind":"equation","preview":"Verified content","inDegree":0,
-                 "url":"/doc/fixture/view#published%3A%EB%B8%94%EB%A1%9D"}],
+                 "url":"/doc/fixture/view#published%3A%EB%B8%94%EB%A1%9D","pdfUrl":"/doc/fixture/pdf#page=12"}],
        "edges":[]}
       """.utf8)
       let publishedGraph = try NativeHomeGraphIndex.decodePublishedGraph(publishedData, profiles: [g1, g2])
@@ -2121,6 +2121,16 @@ struct FlowAppTests {
       check(openedAnchor?.0 == g1.id && openedAnchor?.1 == false && openedAnchor?.2 == "published:블록",
             "the native graph routes the decoded published fragment to the intended project")
       home.onOpenAnchor = originalAnchorHandler
+      let originalPDFPageHandler = home.onOpenPDFAtPage
+      var openedPDF: (String, Int)?
+      home.onOpenPDFAtPage = { p, page in openedPDF = (p.id, page) }
+      home.toggleGraphMode()
+      home.graphView.setGraphDataForTesting(publishedGraph, profiles: [g1, g2])
+      home.graphView.selectNodeForTesting(publishedGraph.nodes.first)
+      home.graphView.openSelectedDocumentForTesting(openPDF: true)
+      check(openedPDF?.0 == g1.id && openedPDF?.1 == 11,
+            "the native graph resolves the published one-based PDF page for the intended project")
+      home.onOpenPDFAtPage = originalPDFPageHandler
       home.toggleGraphMode()
       home.graphView.backButton.performClick(nil)
       check(!home.isGraphMode && home.graphView.isHidden && !home.scrollView.isHidden, "back button returns to library")

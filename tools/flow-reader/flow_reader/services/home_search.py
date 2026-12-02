@@ -21,6 +21,7 @@ MAX_QUERY_CHARS = 200
 DEFAULT_LIMIT = 30
 MAX_LIMIT = 100
 MAX_HITS_PER_GROUP = 8
+FALLBACK_REFRESH_INTERVAL = 5
 
 _HEADING_RE = re.compile(r"(?m)^[ \t]*(=+)[ \t]+(.+?)[ \t]*$")
 _TRAILING_LABEL_RE = re.compile(r"\s*<([^<>\s]+)>\s*$")
@@ -184,7 +185,7 @@ class HomeSearchIndex:
             })
         return entries
 
-    def refresh_fallback(self, doc_key=None):
+    def refresh_fallback(self, doc_key=None, *, stopped=None):
         """Scan .typ fallback prose into memory outside the hot search request path."""
         docs_map = self._documents_map()
         targets = (
@@ -192,6 +193,8 @@ class HomeSearchIndex:
             else list(docs_map.items())
         )
         for key, state in targets:
+            if stopped is not None and stopped.is_set():
+                return
             bundle, revision = capture_bundle_revision(state)
             if bundle is not None and revision:
                 continue
@@ -209,6 +212,8 @@ class HomeSearchIndex:
                     continue
             entries = []
             for path, _, _, _ in files:
+                if stopped is not None and stopped.is_set():
+                    return
                 try:
                     source = read_typ_source(path)
                 except (OSError, UnicodeDecodeError):
@@ -217,8 +222,10 @@ class HomeSearchIndex:
             with self._lock:
                 self._fallback_cache[key] = (sig, entries)
 
-    def warm_fallback_async(self):
-        threading.Thread(target=self.refresh_fallback, daemon=True, name="home-search-warm").start()
+    def maintain_fallback(self, stopped, *, interval=FALLBACK_REFRESH_INTERVAL):
+        while not stopped.is_set():
+            self.refresh_fallback(stopped=stopped)
+            stopped.wait(interval)
 
     def _entries_for_state(self, doc_key, state):
         bundle, revision = capture_bundle_revision(state)

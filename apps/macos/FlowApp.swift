@@ -66,6 +66,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
   private var nativeSessionOriginProfileID: String?
   private var pendingOpenInPDF: Bool? = nil
   private(set) var pendingOpenAnchor: String?
+  private var pendingOpenPDFPage: Int?
   var offlineWindow: NativeReaderWindowController?
   var nativeReadOverride: ReadingSessionController.NativeRead?
   let environment: AppEnvironment
@@ -265,8 +266,10 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     let profile = settings.profiles.first(where: { $0.id == profile.id }) ?? profile
     let openInPDF = pendingOpenInPDF ?? (profile.normalizedDefaultViewer == "pdf")
     let anchor = openInPDF ? nil : pendingOpenAnchor
+    let pdfPage = openInPDF ? pendingOpenPDFPage : nil
     pendingOpenInPDF = nil
     pendingOpenAnchor = nil
+    pendingOpenPDFPage = nil
     cancelPendingCrossProjectTransition()
     crossProjectNavigationStack = CrossProjectNavigationStack()
     if let read = nativeReadOverride { return read(profile, progress) }
@@ -293,7 +296,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
         profileID: profile.id, documentTitle: profile.displayName,
         anchor: anchor, blockID: nil, scrollOffset: 0)
     }
-    let openCancel = window.open(profile, progress: progress)
+    let openCancel = window.open(profile, originalPage: pdfPage, progress: progress)
     if openInPDF {
       try? window.setMode(.originalPages)
     } else if window.mode != .nativeReflow {
@@ -708,6 +711,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     window.contentView = homeView
     homeView.onOpen = { [weak self] profile in self?.performCardAction(.native, profile: profile) }
     homeView.onOpenPDF = { [weak self] profile in self?.performCardAction(.pdf, profile: profile) }
+    homeView.onOpenPDFAtPage = { [weak self] profile, page in self?.performCardAction(.pdf, profile: profile, pdfPage: page) }
     homeView.onOpenAnchor = { [weak self] profile, anchor, openPDF in
       self?.openProfileAtAnchor(profile, anchor: anchor, openPDF: openPDF)
     }
@@ -1069,7 +1073,8 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     guard item.isEnabled, let command = item.representedObject as? CardCommand else { return }
     performCardAction(command.action, profile: command.profile)
   }
-  func performCardAction(_ action: CardAction, profile: Profile, anchor: String? = nil, forceReflow: Bool = false) {
+  func performCardAction(_ action: CardAction, profile: Profile, anchor: String? = nil,
+                         forceReflow: Bool = false, pdfPage: Int? = nil) {
     guard let current = settings.profiles.first(where: { $0.id == profile.id }) else { return }
     // Nonmutating operations bind directly to the card without changing selection.
     if action == .copy { copyProjectAddress(for: current); return }
@@ -1091,10 +1096,12 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
       case .native:
         self.pendingOpenInPDF = forceReflow ? false : nil
         self.pendingOpenAnchor = anchor
+        self.pendingOpenPDFPage = nil
         self.openSelectedPreview()
       case .pdf:
         self.pendingOpenInPDF = true
         self.pendingOpenAnchor = nil
+        self.pendingOpenPDFPage = pdfPage
         self.openSelectedPreview()
       case .start: self.start()
       case .stop: self.stop()
@@ -1222,6 +1229,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     if snapshot.phase == .failed && !preserveForeignFailure {
       pendingOpenInPDF = nil
       pendingOpenAnchor = nil
+      pendingOpenPDFPage = nil
       setFailureDisplay(for: settings.profiles.first { $0.id == snapshot.profileID }, detail: snapshot.detail)
     }
     if let id = snapshot.profileID {
@@ -1562,6 +1570,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     guard !(fixtureMode && external), !mutating else {
       pendingOpenInPDF = nil
       pendingOpenAnchor = nil
+      pendingOpenPDFPage = nil
       return
     }
     beginProjectOperation()
@@ -1604,6 +1613,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     } catch {
       pendingOpenInPDF = nil
       pendingOpenAnchor = nil
+      pendingOpenPDFPage = nil
       if readAfterSaving {
         session.reportFailure(error)
       } else {
@@ -1632,6 +1642,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     guard enabled(#selector(openPreview)) else {
       pendingOpenInPDF = nil
       pendingOpenAnchor = nil
+      pendingOpenPDFPage = nil
       return
     }
     readingIntent += 1

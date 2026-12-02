@@ -233,6 +233,28 @@ class HomeSearchTests(unittest.TestCase):
         cold.refresh_fallback()
         self.assertEqual(cold.search("Plancherel", local=True)["totalMatches"], 1)
 
+    def test_saved_source_refreshes_in_background_before_first_publication(self):
+        stopped = threading.Event()
+        worker = threading.Thread(target=self.index.maintain_fallback, args=(stopped,),
+                                  kwargs={"interval": 0.01}, daemon=True)
+        worker.start()
+        try:
+            path = self.fallback_dir / "main.typ"
+            path.write_text("= New fallback <sec:updated>\nThe Mellin transform from a later save.\n", encoding="utf-8")
+            end = time.monotonic() + 2
+            while time.monotonic() < end:
+                result = self.index.search("Mellin", scope="body", local=True)
+                if result["totalMatches"]:
+                    break
+                stopped.wait(0.01)
+            self.assertEqual(result["totalMatches"], 1)
+            self.assertEqual(self.index.search("Plancherel", scope="body", local=True)["totalMatches"], 0)
+            self.assertTrue(result["groups"][0]["hits"][0]["url"].endswith("#sec%3Aupdated"))
+        finally:
+            stopped.set()
+            worker.join(timeout=2)
+        self.assertFalse(worker.is_alive())
+
     def test_title_search_preserves_default_viewer_and_utf16_match_offsets(self):
         self.inventory.update_project("pde", default_viewer="pdf")
         result = self.index.search("Partial Differential", scope="all", local=True)

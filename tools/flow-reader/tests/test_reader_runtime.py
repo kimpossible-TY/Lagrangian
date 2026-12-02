@@ -313,6 +313,41 @@ class RuntimeTests(unittest.TestCase):
         self.assertLessEqual(peak, 2)
         self.assertEqual(completed, 6)
 
+    def test_close_waits_for_active_prewarm_before_closing_state(self):
+        import threading
+        runtime = self.runtime()
+        compile_started = threading.Event()
+        release_compile = threading.Event()
+        state_closed = threading.Event()
+        calls = []
+
+        def compile_project():
+            compile_started.set()
+            release_compile.wait(timeout=3)
+            calls.append("compiled")
+
+        def close_state():
+            calls.append("closed")
+            state_closed.set()
+
+        self.states["first"].compile.side_effect = compile_project
+        self.states["first"].close.side_effect = close_state
+        runtime.start()
+        try:
+            self.assertTrue(compile_started.wait(timeout=2))
+            closer = threading.Thread(target=runtime.close)
+            closer.start()
+            try:
+                self.assertTrue(runtime.stopped.wait(timeout=2))
+                self.assertFalse(state_closed.wait(timeout=0.75))
+            finally:
+                release_compile.set()
+                closer.join(timeout=3)
+            self.assertFalse(closer.is_alive())
+            self.assertEqual(calls, ["compiled", "closed"])
+        finally:
+            release_compile.set()
+
     def test_prewarm_reuses_restored_snapshots_and_orders_pending_by_recency(self):
         import threading
         keys = ["older", "cached", "newest"]

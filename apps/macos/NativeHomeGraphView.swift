@@ -30,6 +30,7 @@ struct NativeHomeGraphData: Equatable {
     var position: CGPoint
     var preview = ""
     var publishedAnchor: String? = nil
+    var publishedPDFPage: Int? = nil
     var radius: CGFloat { CGFloat(3.2 + 2.2 * log(1.0 + Double(inDegree))) }
   }
 
@@ -98,6 +99,7 @@ enum NativeHomeGraphIndex {
       let kind: String
       let preview: String?
       let url: String?
+      let pdfUrl: String?
       let inDegree: Int
     }
     struct Edge: Decodable {
@@ -130,10 +132,14 @@ enum NativeHomeGraphIndex {
     for row in published.nodes where knownIDs.contains(row.areaId) && isExportableLabel(row.label) {
       let kind = NativeHomeGraphData.Node.Kind(rawValue: row.kind.capitalized) ?? .block
       let fragment = row.url.flatMap { URLComponents(string: $0)?.fragment }
+      let pdfPage: Int? = row.pdfUrl.flatMap { URLComponents(string: $0)?.fragment }.flatMap { fragment in
+        guard fragment.hasPrefix("page="), let page = Int(fragment.dropFirst("page=".count)), page > 0 else { return nil }
+        return page - 1
+      }
       nodes[row.id] = .init(id: row.id, profileID: row.areaId, label: row.label, title: row.title,
                             kind: kind, inDegree: max(0, row.inDegree), position: .zero,
                             preview: row.preview ?? "",
-                            publishedAnchor: fragment.flatMap { $0.isEmpty ? nil : $0 })
+                            publishedAnchor: fragment.flatMap { $0.isEmpty ? nil : $0 }, publishedPDFPage: pdfPage)
     }
     let edges: [NativeHomeGraphData.Edge] = published.edges.compactMap { row in
       guard nodes[row.source] != nil, nodes[row.target] != nil else { return nil }
@@ -473,7 +479,8 @@ final class NativeHomeGraphView: NSView {
   var preferencesOverride: NativeAppDesign.Preferences? { didSet { refreshAppearance() } }
   var preferences: NativeAppDesign.Preferences { preferencesOverride ?? .current(appearance: effectiveAppearance) }
   var onBack: (() -> Void)?
-  var onOpenProfile: ((Profile, Bool, String?) -> Void)?
+  var onOpenProfile: ((Profile, String) -> Void)?
+  var onOpenPDF: ((Profile, Int?) -> Void)?
   override var isFlipped: Bool { true }
 
   override init(frame: NSRect) {
@@ -618,12 +625,12 @@ final class NativeHomeGraphView: NSView {
 
   @objc private func openSelectedDocument() {
     guard let node = selectedNode, let profile = profiles.first(where: { $0.id == node.profileID }) else { return }
-    onOpenProfile?(profile, false, node.publishedAnchor ?? node.label)
+    onOpenProfile?(profile, node.publishedAnchor ?? node.label)
   }
 
   @objc private func openSelectedPDF() {
     guard let node = selectedNode, let profile = profiles.first(where: { $0.id == node.profileID }) else { return }
-    onOpenProfile?(profile, true, node.label)
+    onOpenPDF?(profile, node.publishedPDFPage)
   }
 
   func selectNodeForTesting(_ node: NativeHomeGraphData.Node?) {

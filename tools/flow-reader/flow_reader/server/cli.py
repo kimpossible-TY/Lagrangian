@@ -204,16 +204,17 @@ class ReaderRuntime:
                 continue
         return newest
 
-    def _start_watcher(self, key, state, plan):
-        if not plan.watch or self.stopped.is_set():
-            return
-        watcher = threading.Thread(target=watch, args=(state, self.stopped),
-                                   daemon=True, name=f"reader-watch-{key}")
+    def _start_worker(self, target, args, name):
+        worker = threading.Thread(target=target, args=args, daemon=True, name=name)
         with self._workers_lock:
             if self.stopped.is_set():
                 return
-            self.workers.append(watcher)
-        watcher.start()
+            worker.start()
+            self.workers.append(worker)
+
+    def _start_watcher(self, key, state, plan):
+        if plan.watch:
+            self._start_worker(watch, (state, self.stopped), f"reader-watch-{key}")
 
     def start(self):
         for server in self.servers:
@@ -247,27 +248,27 @@ class ReaderRuntime:
                         self._start_watcher(key, state, plan)
                     self.prewarm_pool.submit(prewarm_and_watch)
             if getattr(self, "search_index", None) is not None:
-                self.search_index.warm_fallback_async()
+                self._start_worker(self.search_index.maintain_fallback, (self.stopped,), "home-search-fallback")
         return {"url": self.origin, "documents": {key: self.origin + document_prefix(key).lstrip("/")
                 for key in self.documents}, "capabilityFile": str(self.capability_path)}
 
     def close(self):
         self.stopped.set()
-        if getattr(self, "prewarm_pool", None) is not None:
-            self.prewarm_pool.shutdown(wait=False, cancel_futures=True)
-            self.prewarm_pool = None
         if getattr(self, "previews", None) is not None:
             self.previews.close()
         for server, thread in self.threads:
             server.shutdown()
             thread.join(timeout=2)
         self.threads.clear()
-        self.stack.close()
+        if self.prewarm_pool is not None:
+            self.prewarm_pool.shutdown(wait=True, cancel_futures=True)
+            self.prewarm_pool = None
         with self._workers_lock:
             workers = list(self.workers)
             self.workers.clear()
         for worker in workers:
-            worker.join(timeout=2)
+            worker.join()
+        self.stack.close()
 
 
 def main(argv=None, *, manager_factory=None):

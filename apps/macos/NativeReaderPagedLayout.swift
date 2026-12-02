@@ -963,7 +963,8 @@ private final class NativeOriginalPDFSafety {
         lastRequest = expected.requestGeneration
         let ticket = Ticket(id: UUID(), expected: expected); current = ticket; return ticket
     }
-    func validateAdoption(_ pages: NativeOriginalPreparedPages, for ticket: Ticket) throws {
+    func validateAdoption(_ pages: NativeOriginalPreparedPages, for ticket: Ticket, pageIndex: Int? = nil) throws {
+        if let pageIndex, !pages.binding.pages.indices.contains(pageIndex) { throw NativeOriginalPageError.geometry }
         guard !disposed, ticket == current, ticket.expected == pages.binding, pages.binding.viewGeneration == viewGeneration else { throw NativeOriginalPageError.stale }
         guard selection == nil else { throw NativeOriginalPageError.heldSelection }
         let b = pages.binding, key = Snapshot(service: b.identity.serviceID, document: b.identity.documentID, generation: b.snapshotGeneration)
@@ -971,8 +972,8 @@ private final class NativeOriginalPDFSafety {
         if let old = sequences.first(where: { $0.0 == b.identity.serviceID && $0.1 == b.identity.documentID }), (b.publicationSequence < old.2 || b.snapshotGeneration < old.3 ||
             (b.publicationSequence == old.2 && (accepted?.binding.inputFingerprint != b.inputFingerprint || accepted?.binding.pdfSHA256 != b.pdfSHA256 || accepted?.binding.identity != b.identity))) { throw NativeOriginalPageError.stale }
     }
-    func adopt(_ pages: NativeOriginalPreparedPages, for ticket: Ticket) throws {
-        try validateAdoption(pages, for: ticket)
+    func adopt(_ pages: NativeOriginalPreparedPages, for ticket: Ticket, pageIndex: Int? = nil) throws {
+        try validateAdoption(pages, for: ticket, pageIndex: pageIndex)
         let b = pages.binding, key = Snapshot(service: b.identity.serviceID, document: b.identity.documentID, generation: b.snapshotGeneration)
         sequences.removeAll { $0.0 == b.identity.serviceID && $0.1 == b.identity.documentID }
         sequences.append((b.identity.serviceID, b.identity.documentID, b.publicationSequence, b.snapshotGeneration))
@@ -980,7 +981,7 @@ private final class NativeOriginalPDFSafety {
         fingerprints.removeAll { $0.0 == key }; fingerprints.append((key, b.inputFingerprint))
         while fingerprints.count > 32 { fingerprints.removeFirst() }
         accepted = pages; current = nil; renderTicket = nil; currentRender = nil
-        pageIndex = min(pageIndex, pages.binding.pages.count - 1); paintAcknowledgment = nil
+        self.pageIndex = pageIndex ?? min(self.pageIndex, pages.binding.pages.count - 1); paintAcknowledgment = nil
     }
     func hold(_ selected: NativeOriginalDisplaySelection, ticket: UUID) throws {
         guard let accepted = accepted, selected.snapshotID == accepted.id, accepted.binding.pages.indices.contains(selected.pageIndex) else { throw NativeOriginalPageError.stale }

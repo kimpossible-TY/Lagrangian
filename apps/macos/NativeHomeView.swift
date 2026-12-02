@@ -43,6 +43,7 @@ final class NativeHomeView: NSView {
 
   var onOpen: ((Profile) -> Void)?
   var onOpenPDF: ((Profile) -> Void)?
+  var onOpenPDFAtPage: ((Profile, Int) -> Void)?
   var onOpenAnchor: ((Profile, String, Bool) -> Void)?
   var onRefresh: (() -> Void)?
   var onUpdateMetadata: ((Profile, String?, String?) -> Void)?
@@ -159,15 +160,14 @@ final class NativeHomeView: NSView {
     library.onLayout = { [weak self] in self?.layoutLibrary() }
 
     graphView.onBack = { [weak self] in self?.setGraphMode(false) }
-    graphView.onOpenProfile = { [weak self] profile, openPDF, anchor in
+    graphView.onOpenProfile = { [weak self] profile, anchor in
       self?.setGraphMode(false)
-      if let anchor, !anchor.isEmpty {
-        self?.onOpenAnchor?(profile, anchor, openPDF)
-      } else if openPDF {
-        self?.onOpenPDF?(profile)
-      } else {
-        self?.onOpen?(profile)
-      }
+      self?.onOpenAnchor?(profile, anchor, false)
+    }
+    graphView.onOpenPDF = { [weak self] profile, page in
+      self?.setGraphMode(false)
+      if let page { self?.onOpenPDFAtPage?(profile, page) }
+      else { self?.onOpenPDF?(profile) }
     }
     addSubview(graphView)
 
