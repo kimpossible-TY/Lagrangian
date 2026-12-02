@@ -1105,3 +1105,8 @@ The Homepage raw-span correction registers 5 paths from
 `970398b9560a16f700bf95b414078c74d064e19a` →
 `eddba3bde41c67659c60915cfdca71c5d83c24b9`.
 The shared search fixture confirms that both implementations exclude code and raw blocks.
+
+The Homepage graph entry correction registers 5 paths from
+`db955f24e9139155990caeb928d933bcc2fe9b49` →
+`a97a9e1a03d4b213031572ec4af5a6edb9afd7d5`.
+Graph links keep navigation queries and both implementations cap labels at 200 Unicode scalars.
