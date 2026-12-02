@@ -381,6 +381,26 @@ else:
                     with self.assertRaises(HtmlKernelError):
                         compile_project(project, project_root / "out", map_sources=False)
 
+                # 1b. Browser-WASM pre-audit MUST fail closed immediately on HtmlKernelError
+                # without invoking fallback_after_rejection or Python audit.
+                class BrowserExecutor:
+                    def __call__(inner, request):
+                        return replace(fake_exec(request), executor="browser")
+
+                    def fallback_after_rejection(inner, request):
+                        raise AssertionError("HtmlKernelError must not trigger fallback_after_rejection")
+
+                browser_project = Project(
+                    project_root, Path("main.typ"), packages,
+                    execute=BrowserExecutor(), engine=str(engine),
+                )
+                with patch(
+                    "flow_reader.compiler.build.audit_compiled_html",
+                    side_effect=AssertionError("MUST NOT fall back to Python"),
+                ):
+                    with self.assertRaises(HtmlKernelError):
+                        compile_project(browser_project, project_root / "browser-out", map_sources=False)
+
                 # 2. ReaderState._build_publication_payload MUST fail closed (never call Python split_document).
                 state = ReaderState(project, project_root / "state-out", "", False)
                 self.addCleanup(state.close)
@@ -393,7 +413,13 @@ else:
                             b"<html><body><p>Hello</p></body></html>", "rev", None, None, set()
                         )
 
-                # 3. Direct kernel calls for extract-source-map / marked-passages / passage-texts fail closed.
+                # 3. Direct kernel calls and compile_document_source_map MUST fail closed.
+                from flow_reader.compiler.build import compile_document_source_map
+                with self.assertRaises(HtmlKernelError):
+                    compile_document_source_map(
+                        project, project_root / "sm-out", {str(project_root / "main.typ")},
+                        "<html><body><p>Hello</p></body></html>",
+                    )
                 kernel = resolve_kernel(str(engine))
                 self.assertIsNotNone(kernel)
                 sample = project_root / "sample.html"

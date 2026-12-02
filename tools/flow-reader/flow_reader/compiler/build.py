@@ -16,7 +16,7 @@ from flow_reader.compiler.execution import CompileRequest
 from flow_reader.compiler.packages import prepare_packages
 from flow_reader.compiler.source_map import compile_source_map
 from flow_reader.resources import READER_ROOT as HERE
-from flow_reader.services.html_kernel import resolve_kernel
+from flow_reader.services.html_kernel import HtmlKernelError, resolve_kernel
 
 
 @contextmanager
@@ -79,6 +79,8 @@ def compile_document_source_map(project: Project, output: Path, dependencies, ba
                 project, dependencies, request, baseline, work,
                 baseline_path=baseline_path, baseline_passages=baseline_passages,
             )
+    except HtmlKernelError:
+        raise
     except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
         return {"sourceMap": {}, "sourceMapStatus": "unavailable"}
 
@@ -122,6 +124,8 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
                         result.artifact, result.stderr, work, kernel, cancellation,
                     )
                     accepted = pre_audited[3]["contentGatePassed"]
+                except HtmlKernelError:
+                    raise
                 except (AttributeError, UnicodeDecodeError, ValueError, RecursionError):
                     pre_audited = None
                     accepted = False
