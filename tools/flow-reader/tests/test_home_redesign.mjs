@@ -478,7 +478,17 @@ test("graph view handles direct /graph load, close URL normalization, and popsta
 
   const section = new MiniEl("section");
   const canvas = new MiniEl("canvas");
-  const graph = initGraphView({ section, canvas });
+  let capture = null;
+  const releases = [];
+  canvas.setPointerCapture = (pointerId) => { capture = pointerId; };
+  canvas.hasPointerCapture = (pointerId) => capture === pointerId;
+  canvas.releasePointerCapture = (pointerId) => {
+    releases.push(pointerId);
+    capture = null;
+  };
+  let inspectorRenders = 0;
+  const inspectorEl = { replaceChildren() { inspectorRenders++; } };
+  const graph = initGraphView({ section, canvas, inspectorEl });
   t.after(() => {
     graph.dispose();
     globalThis.document = origDoc;
@@ -491,6 +501,19 @@ test("graph view handles direct /graph load, close URL normalization, and popsta
   // Direct /graph load must open immediately without pushing #graph
   assert.equal(graph.isOpen(), true);
   assert.deepEqual(pushed, []);
+
+  const pointer = (type, pointerId) =>
+    canvas.dispatchEvent(Object.assign(new Event(type), { pointerId, clientX: 10, clientY: 10 }));
+  pointer("pointerdown", 1);
+  capture = null;
+  pointer("pointercancel", 1);
+  pointer("pointerup", 1);
+  assert.equal(inspectorRenders, 0);
+  assert.deepEqual(releases, []);
+  pointer("pointerdown", 2);
+  pointer("pointerup", 2);
+  assert.equal(inspectorRenders, 1);
+  assert.deepEqual(releases, [2]);
 
   // Closing from /graph?from=home normalizes to /?from=home
   graph.close();

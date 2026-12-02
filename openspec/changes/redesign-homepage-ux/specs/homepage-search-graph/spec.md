@@ -31,6 +31,7 @@ The Homepage SHALL provide an interactive Math-Block & Mention Constellation Gra
 - **THEN** `HomeGraphIndex` returns project `areas`, labeled math-block/equation `nodes` (filtering out internal `mannot` tags such as `flow-native-annotation-*` and `mannot-scope-*`, enriched with `cross_project_refs` display names and uncompiled `<label>` fallback), and directed `edges` distinguishing internal `@label` citations from cross-area `#project-ref` citations
 - **AND** each node carries its `inDegree` (internal + cross-project incoming mentions) and safe navigation target without exposing filesystem paths
 - **AND** projects with a published revision use its accepted labels and references. Source fallback is for projects without an accepted revision
+- **AND** the native home reads the same graph from a configured shared Reader. When no shared Reader is configured, native home can scan local sources
 
 #### Scenario: Navigate, filter, and inspect the Constellation Graph
 - **WHEN** the user opens the Constellation Graph from the header icon beside the Orbital Dial

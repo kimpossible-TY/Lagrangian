@@ -50,6 +50,7 @@ final class NativeHomeView: NSView {
   var onOpenLogs: ((Profile) -> Void)?
   var menuForProfile: ((Profile) -> NSMenu)?
   var graphCatalogProvider: (() -> CrossProjectCatalog?)?
+  var graphConfiguration: URL?
 
   var query: String { searchOverlay.query }
   override var isFlipped: Bool { true }
@@ -234,7 +235,7 @@ final class NativeHomeView: NSView {
     scrollView.isHidden = enabled
     graphView.isHidden = !enabled
     if enabled {
-      graphView.reload(profiles: profiles, catalog: graphCatalogProvider?())
+      graphView.reload(profiles: profiles, catalog: graphCatalogProvider?(), configuration: graphConfiguration)
     }
     updateHeaderIcons()
     needsLayout = true

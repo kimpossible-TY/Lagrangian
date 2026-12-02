@@ -718,6 +718,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     homeView.onOpenAdvancedSettings = { [weak self] profile in self?.performCardAction(.settings, profile: profile) }
     homeView.onOpenLogs = { [weak self] profile in self?.performCardAction(.logs, profile: profile) }
     homeView.graphCatalogProvider = { [weak self] in self?.crossProjectCatalog(for: self?.active) }
+    homeView.graphConfiguration = environment.support.appendingPathComponent("reader/config.json")
     homeView.menuForProfile = { [weak self] profile in self?.cardMenu(for: profile) ?? NSMenu() }
     window.initialFirstResponder = add
     // Existing public command controls remain available without adding a second Home dock.

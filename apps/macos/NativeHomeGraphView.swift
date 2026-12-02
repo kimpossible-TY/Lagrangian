@@ -28,6 +28,7 @@ struct NativeHomeGraphData: Equatable {
     let kind: Kind
     var inDegree: Int
     var position: CGPoint
+    var preview = ""
     var radius: CGFloat { CGFloat(3.2 + 2.2 * log(1.0 + Double(inDegree))) }
   }
 
@@ -80,6 +81,61 @@ enum NativeHomeGraphIndex {
     let lower = label.lowercased()
     let heading = title.lowercased()
     return prefixes.contains { lower.hasPrefix($0) } || titlePrefixes.contains { heading.hasPrefix($0) }
+  }
+
+  private struct ReaderConfiguration: Decodable {
+    struct Shared: Decodable { let port: Int? }
+    let shared: Shared?
+  }
+
+  private struct PublishedGraph: Decodable {
+    struct Node: Decodable {
+      let id: String
+      let areaId: String
+      let label: String
+      let title: String
+      let kind: String
+      let preview: String?
+      let inDegree: Int
+    }
+    struct Edge: Decodable {
+      let source: String
+      let target: String
+      let kind: String
+    }
+    let nodes: [Node]
+    let edges: [Edge]
+  }
+
+  static func publishedEndpoint(configuration: URL?) throws -> URL? {
+    guard let configuration else { return nil }
+    let bytes: Data
+    do {
+      bytes = try Data(contentsOf: configuration)
+    } catch CocoaError.fileReadNoSuchFile {
+      return nil
+    }
+    guard let shared = try JSONDecoder().decode(ReaderConfiguration.self, from: bytes).shared else { return nil }
+    let port = shared.port ?? 8769
+    try require((1024...65535).contains(port), "Invalid shared Reader port")
+    return URL(string: "http://127.0.0.1:\(port)/api/home/graph")
+  }
+
+  static func decodePublishedGraph(_ data: Data, profiles: [Profile]) throws -> NativeHomeGraphData {
+    let published = try JSONDecoder().decode(PublishedGraph.self, from: data)
+    let knownIDs = Set(profiles.map(\.id))
+    var nodes: [String: NativeHomeGraphData.Node] = [:]
+    for row in published.nodes where knownIDs.contains(row.areaId) && isExportableLabel(row.label) {
+      let kind = NativeHomeGraphData.Node.Kind(rawValue: row.kind.capitalized) ?? .block
+      nodes[row.id] = .init(id: row.id, profileID: row.areaId, label: row.label, title: row.title,
+                            kind: kind, inDegree: max(0, row.inDegree), position: .zero,
+                            preview: row.preview ?? "")
+    }
+    let edges: [NativeHomeGraphData.Edge] = published.edges.compactMap { row in
+      guard nodes[row.source] != nil, nodes[row.target] != nil else { return nil }
+      return .init(sourceID: row.source, targetID: row.target, crossProject: row.kind == "cross")
+    }
+    return layout(profiles: profiles, nodes: nodes, edges: edges)
   }
 
   static func build(profiles: [Profile], catalog: CrossProjectCatalog?) -> NativeHomeGraphData {
@@ -229,7 +285,12 @@ enum NativeHomeGraphIndex {
       nodesByKey[dstID]?.inDegree += 1
     }
 
-    // 4. Layout project areas & clustered math-block nodes
+    return layout(profiles: profiles, nodes: nodesByKey, edges: edges)
+  }
+
+  private static func layout(profiles: [Profile], nodes: [String: NativeHomeGraphData.Node],
+                             edges: [NativeHomeGraphData.Edge]) -> NativeHomeGraphData {
+    var nodesByKey = nodes
     var areas: [NativeHomeGraphData.Area] = []
     let count = max(1, profiles.count)
     let ringRadius: CGFloat = count <= 1 ? 0 : max(170, CGFloat(count) * 34)
@@ -383,6 +444,7 @@ final class NativeHomeGraphView: NSView {
 
   let backButton = NativeDesignButton(title: "← 문서 목록", target: nil, action: nil)
   private let toolbar = NSView()
+  private let graphStatus = NSTextField(labelWithString: "")
   private var filterButtons: [NativeDesignButton] = []
   private let zoomOutButton = NativeDesignButton(title: "−", target: nil, action: nil)
   private let zoomResetButton = NativeDesignButton(title: "100%", target: nil, action: nil)
@@ -402,6 +464,7 @@ final class NativeHomeGraphView: NSView {
   private var selectedNode: NativeHomeGraphData.Node?
   private let buildQueue = DispatchQueue(label: "lagrangian.home.graph.build", qos: .userInitiated)
   private var observation: NativeDesignObservation?
+  private var loadGeneration = 0
 
   var preferencesOverride: NativeAppDesign.Preferences? { didSet { refreshAppearance() } }
   var preferences: NativeAppDesign.Preferences { preferencesOverride ?? .current(appearance: effectiveAppearance) }
@@ -416,6 +479,10 @@ final class NativeHomeGraphView: NSView {
 
     addSubview(canvas)
     addSubview(toolbar)
+    graphStatus.font = NativeAppDesign.Typography.font(.caption)
+    graphStatus.alignment = .center
+    graphStatus.isHidden = true
+    addSubview(graphStatus)
 
     backButton.identifier = .init("home.graph.back")
     backButton.designRole = .ghost
@@ -473,20 +540,55 @@ final class NativeHomeGraphView: NSView {
 
   required init?(coder: NSCoder) { nil }
 
-  func reload(profiles: [Profile], catalog: CrossProjectCatalog?) {
+  func reload(profiles: [Profile], catalog: CrossProjectCatalog?, configuration: URL?) {
     self.profiles = profiles
-    buildQueue.async { [weak self] in
-      let built = NativeHomeGraphIndex.build(profiles: profiles, catalog: catalog)
+    loadGeneration += 1
+    let generation = loadGeneration
+    closeInspector()
+    graphData = NativeHomeGraphData(areas: [], nodes: [], edges: [])
+    canvas.graphData = graphData
+    graphStatus.stringValue = "연결 그래프를 불러오는 중…"
+    graphStatus.isHidden = false
+    let finish: (NativeHomeGraphData?) -> Void = { [weak self] built in
       DispatchQueue.main.async {
-        guard let self else { return }
+        guard let self, generation == self.loadGeneration, !self.isHidden else { return }
+        guard let built else {
+          self.graphStatus.stringValue = "연결 그래프를 불러오지 못했습니다."
+          return
+        }
         self.graphData = built
         self.canvas.graphData = built
         self.canvas.fitToView()
+        self.graphStatus.isHidden = !built.nodes.isEmpty
+        self.graphStatus.stringValue = "표시할 수식·정리 블록이 아직 없습니다."
+      }
+    }
+    buildQueue.async {
+      do {
+        guard let endpoint = try NativeHomeGraphIndex.publishedEndpoint(configuration: configuration) else {
+          finish(NativeHomeGraphIndex.build(profiles: profiles, catalog: catalog))
+          return
+        }
+        let request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
+        Task {
+          do {
+            let response = try await NativeReaderNetwork.urlSession().send(
+              request, 16 * 1024 * 1024, before: Date().addingTimeInterval(4))
+            try require(response.status == 200, "Could not load the published graph")
+            finish(try NativeHomeGraphIndex.decodePublishedGraph(response.data, profiles: profiles))
+          } catch {
+            finish(nil)
+          }
+        }
+      } catch {
+        finish(nil)
       }
     }
   }
 
   func setGraphDataForTesting(_ data: NativeHomeGraphData, profiles: [Profile]) {
+    loadGeneration += 1
+    graphStatus.isHidden = true
     self.profiles = profiles
     self.graphData = data
     self.canvas.graphData = data
@@ -551,6 +653,9 @@ final class NativeHomeGraphView: NSView {
       }.joined(separator: "\n")
       inspectorMentions.stringValue = "피인용 \(incoming.count)건 (내부 \(internalCount) · 프로젝트 간 \(crossCount))\n\(sources)"
     }
+    if !node.preview.isEmpty {
+      inspectorMentions.stringValue = node.preview + "\n\n" + inspectorMentions.stringValue
+    }
     inspector.isHidden = false
     needsLayout = true
   }
@@ -559,6 +664,7 @@ final class NativeHomeGraphView: NSView {
     super.layout()
     toolbar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 48)
     canvas.frame = NSRect(x: 0, y: 48, width: bounds.width, height: max(0, bounds.height - 48))
+    graphStatus.frame = NSRect(x: 16, y: 64, width: max(0, bounds.width - 32), height: 28)
 
     backButton.frame = NSRect(x: 16, y: 8, width: 108, height: 32)
     var fx: CGFloat = 136
@@ -600,6 +706,7 @@ final class NativeHomeGraphView: NSView {
     }
     inspectorPDFButton.image = NativeBrandMark.pdfFolioImage(pointSize: 16, preferences: preferences)
     inspectorTitle.textColor = p.ink
+    graphStatus.textColor = p.secondaryInk
     inspectorSubtitle.textColor = p.secondaryInk
     inspectorMentions.textColor = p.secondaryInk
     inspector.layer?.backgroundColor = p.panel.cgColor

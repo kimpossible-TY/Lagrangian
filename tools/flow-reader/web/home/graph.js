@@ -406,8 +406,7 @@ export function initGraphView({
   let hoveredNode = null;
   let selectedNode = null;
   let camera = { x: 0, y: 0, zoom: 1 };
-  let dragging = false;
-  let dragStart = { x: 0, y: 0, camX: 0, camY: 0 };
+  let dragStart = null;
   let movedDuringDrag = false;
   let rafId = 0;
   let fetchController = null;
@@ -813,6 +812,7 @@ export function initGraphView({
 
   function close() {
     if (!visible) return;
+    if (dragStart) endDrag(dragStart.pointerId);
     visible = false;
     section.hidden = true;
     fetchGeneration++;
@@ -860,14 +860,15 @@ export function initGraphView({
   }
 
   function onPointerDown(event) {
-    dragging = true;
+    if (dragStart) return;
     movedDuringDrag = false;
-    dragStart = { x: event.clientX, y: event.clientY, camX: camera.x, camY: camera.y };
+    dragStart = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, camX: camera.x, camY: camera.y };
     canvas.setPointerCapture?.(event.pointerId);
   }
 
   function onPointerMove(event) {
-    if (dragging) {
+    if (dragStart) {
+      if (event.pointerId !== dragStart.pointerId) return;
       const dx = event.clientX - dragStart.x;
       const dy = event.clientY - dragStart.y;
       if (Math.hypot(dx, dy) > 3) movedDuringDrag = true;
@@ -884,10 +885,19 @@ export function initGraphView({
     }
   }
 
+  function endDrag(pointerId) {
+    if (!dragStart || dragStart.pointerId !== pointerId) return false;
+    dragStart = null;
+    if (canvas.hasPointerCapture?.(pointerId)) canvas.releasePointerCapture(pointerId);
+    return true;
+  }
+
+  function onPointerCancel(event) {
+    endDrag(event.pointerId);
+  }
+
   function onPointerUp(event) {
-    if (!dragging) return;
-    dragging = false;
-    canvas.releasePointerCapture?.(event.pointerId);
+    if (!endDrag(event.pointerId)) return;
     if (!movedDuringDrag) {
       const hit = hitTest(event.clientX, event.clientY);
       selectedNode = hit;
@@ -937,7 +947,8 @@ export function initGraphView({
   canvas.addEventListener("pointerdown", onPointerDown);
   canvas.addEventListener("pointermove", onPointerMove);
   canvas.addEventListener("pointerup", onPointerUp);
-  canvas.addEventListener("pointercancel", onPointerUp);
+  canvas.addEventListener("pointercancel", onPointerCancel);
+  canvas.addEventListener("lostpointercapture", onPointerCancel);
   canvas.addEventListener("wheel", onWheel, { passive: false });
   window.addEventListener("resize", onResize);
   window.addEventListener("hashchange", onHashOrRoute);
@@ -970,6 +981,7 @@ export function initGraphView({
     close,
     isOpen: () => visible,
     dispose() {
+      if (dragStart) endDrag(dragStart.pointerId);
       fetchGeneration++;
       if (fetchController) {
         fetchController.abort();
@@ -980,7 +992,8 @@ export function initGraphView({
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUp);
-      canvas.removeEventListener("pointercancel", onPointerUp);
+      canvas.removeEventListener("pointercancel", onPointerCancel);
+      canvas.removeEventListener("lostpointercapture", onPointerCancel);
       canvas.removeEventListener("wheel", onWheel);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("hashchange", onHashOrRoute);

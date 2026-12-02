@@ -672,6 +672,8 @@ Swift project writes and direct local Homepage metadata writes share the same
 settings-file lock. Native selection loads the current settings before saving
 its selection. The mounted inventory observes current names and viewer
 preferences while retaining the mounted service routes.
+The native Homepage graph reads the configured loopback Reader graph endpoint.
+Without a shared Reader configuration, its standalone graph scans local sources.
 
 `services/home_shared.py` centralizes shared Homepage backend utilities
 (route-ID validation, Unicode NFC normalization, string-aware Typst comment/raw
