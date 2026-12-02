@@ -86,7 +86,10 @@ class HomeGraphTests(unittest.TestCase):
 
         pde_html = (
             "<!doctype html><html><body>"
-            "<div data-flow-label='thm:energy' id='thm:energy'><p>Energy decays.</p></div>"
+            "<div data-flow-label='eq:heat' id='eq:heat' class='flow-equation'>Heat equation.</div>"
+            "<div data-flow-label='thm:energy' id='thm:energy'><p>Energy decays.</p>"
+            "<a href='#eq:heat'>Heat equation</a>"
+            "<a data-project-ref-project='fourier' data-project-ref-label='thm:plancherel'>Fourier</a></div>"
             "<div data-flow-label='flow-native-annotation-1'><p>Internal</p></div>"
             "</body></html>"
         )
@@ -201,6 +204,15 @@ class HomeGraphTests(unittest.TestCase):
         resp.read()
         conn.close()
         self.assertEqual(resp.status, 200)
+
+    def test_accepted_graph_ignores_edits_not_in_the_published_revision(self):
+        path = self.pde_dir / "main.typ"
+        with path.open("a", encoding="utf-8") as source:
+            source.write("\n$ x = 0 $ <eq:unpublished>\n")
+        data = self.index.graph(local=True)
+        labels = {node["label"] for node in data["nodes"]}
+        self.assertIn("eq:heat", labels)
+        self.assertNotIn("eq:unpublished", labels)
 
     def test_symlink_outside_root_and_string_comment_mentions_are_ignored(self):
         outside = self.root / "outside-graph.typ"

@@ -668,6 +668,10 @@ and `POST /api/home/projects/<id>` on direct `admin` loopback under exact
 `Host`, exact `Origin`, `application/json`, and scoped CSRF guards. Proxy ingress
 exposes current project settings and PDF destinations for reading. Account
 operations keep their existing local eligibility and capability checks.
+Swift project writes and direct local Homepage metadata writes share the same
+settings-file lock. Native selection loads the current settings before saving
+its selection. The mounted inventory observes current names and viewer
+preferences while retaining the mounted service routes.
 
 `services/home_shared.py` centralizes shared Homepage backend utilities
 (route-ID validation, Unicode NFC normalization, string-aware Typst comment/raw

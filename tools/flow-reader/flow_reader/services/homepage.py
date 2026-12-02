@@ -1,6 +1,8 @@
 """Read-only projection of configured ReaderManager inventory and observations."""
 from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import json
+import os
 from pathlib import Path
 import threading
 import re
@@ -73,23 +75,24 @@ def _sync_parent_profile(data_dir, project_id, *, name=None, default_viewer=None
     if not profiles_path.is_file():
         return False
     try:
-        data = json.loads(profiles_path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or data.get("schemaVersion") != 1 or not isinstance(data.get("profiles"), list):
+        lock_path = profiles_path.with_name(".profiles.lock")
+        flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
+        with os.fdopen(os.open(lock_path, flags, 0o600), "r+b") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            data = json.loads(profiles_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or data.get("schemaVersion") != 1 or not isinstance(data.get("profiles"), list):
+                return False
+            for profile in data["profiles"]:
+                if isinstance(profile, dict) and profile.get("id") == project_id:
+                    if name is not None:
+                        profile["name"] = name
+                    if default_viewer is not None:
+                        profile["defaultViewer"] = default_viewer
+                    if name is not None or default_viewer is not None:
+                        atomic_write_json(profiles_path, data)
+                        return True
+                    break
             return False
-        updated = False
-        for profile in data["profiles"]:
-            if isinstance(profile, dict) and profile.get("id") == project_id:
-                if name is not None:
-                    profile["name"] = name
-                    updated = True
-                if default_viewer is not None:
-                    profile["defaultViewer"] = default_viewer
-                    updated = True
-                break
-        if updated:
-            atomic_write_json(profiles_path, data)
-            return True
-        return False
     except (OSError, ValueError, TypeError):
         return False
 

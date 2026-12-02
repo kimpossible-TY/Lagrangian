@@ -232,7 +232,12 @@ function documentCard(doc) {
     const popoverFeedback = node("p", "", "popover-feedback");
     popoverFeedback.setAttribute("role", "status");
 
-    popover.append(zoneTitle, pdfRow, viewerRow, popoverFeedback);
+    const webLink = node("a", "Web 열기", "popover-web-link");
+    webLink.addEventListener("click", () => {
+      resetCrossProjectReturn();
+      closeOpenPopover(false);
+    });
+    popover.append(zoneTitle, pdfRow, viewerRow, popoverFeedback, webLink);
     anchor.append(trigger, popover);
     card.append(info, anchor);
 
@@ -254,6 +259,7 @@ function documentCard(doc) {
       titleInput,
       saveBadge,
       pdfRow,
+      webLink,
       webBtn,
       pdfBtn,
       popoverFeedback,
@@ -348,7 +354,7 @@ function documentCard(doc) {
 
   updateStatusGlyph(record.statusGlyph, doc.state);
 
-  const { primary, pdfVariant } = pickDocumentVariants(doc);
+  const { primary, htmlVariant, pdfVariant } = pickDocumentVariants(doc);
   if (primary) {
     record.primaryLink.href = primary.url;
     record.primaryLink.dataset.kind = primary.kind;
@@ -378,6 +384,9 @@ function documentCard(doc) {
   }
 
   const isPdfDefault = doc.defaultViewer === "pdf";
+  record.webLink.hidden = !htmlVariant || primary?.kind === "html";
+  if (record.webLink.hidden) record.webLink.removeAttribute("href");
+  else record.webLink.href = htmlVariant.url;
   record.titleBtn.disabled = !projectSettingsEditable;
   record.webBtn.disabled = !projectSettingsEditable;
   record.pdfBtn.disabled = !projectSettingsEditable;

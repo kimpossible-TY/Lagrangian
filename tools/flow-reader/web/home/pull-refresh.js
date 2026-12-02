@@ -58,7 +58,11 @@ export function initPullToRefresh({ indicator, onRefresh, isEnabled = () => true
       touchStartY = null;
       return;
     }
+    clearTimeout(wheelTimer);
+    wheelAccum = 0;
+    pullDistance = 0;
     touchStartY = event.touches[0].clientY;
+    applyVisual(0, "idle");
   }
 
   function onTouchMove(event) {
@@ -98,10 +102,11 @@ export function initPullToRefresh({ indicator, onRefresh, isEnabled = () => true
   }
 
   function onWheel(event) {
-    if (refreshing || !isEnabled() || isEditableTarget(event.target)) return;
+    if (touchStartY !== null || refreshing || !isEnabled() || isEditableTarget(event.target)) return;
     if (!atTop() || event.deltaY >= 0) {
       if (wheelAccum > 0) {
         wheelAccum = 0;
+        pullDistance = 0;
         clearTimeout(wheelTimer);
         applyVisual(0, "idle");
       }

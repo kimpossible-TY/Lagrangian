@@ -142,6 +142,7 @@ class HomeSearchTests(unittest.TestCase):
         self.assertEqual(fallback["totalMatches"], 1)
         self.assertEqual(fallback["groups"][0]["id"], "fourier")
         self.assertEqual(fallback["groups"][0]["hits"][0]["section"], "Harmonic Analysis")
+        self.assertTrue(fallback["groups"][0]["hits"][0]["url"].endswith("#sec%3Aharmonic"))
         self.assertEqual(self.index.search("helper_macro", local=True)["totalMatches"], 0)
         self.assertEqual(self.index.search("secret_comment_token", local=True)["totalMatches"], 0)
 

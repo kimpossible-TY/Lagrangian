@@ -27,12 +27,14 @@ Web Viewer Home SHALL present per-project settings in a borderless 3-zone editor
 - **WHEN** a Homepage project settings session on direct `admin` loopback sends `POST /api/home/projects/<id>` with exact matching `Host`, exact matching `Origin`, `Content-Type: application/json`, bounded `Content-Length`, and a valid `X-Reader-CSRF` token
 - **THEN** the server persists the updated display name (with legacy prefix stripped) and/or `defaultViewer` (`"html"` or `"pdf"`) without restarting Reader services
 - **AND** `HomeInventory` and search results immediately reflect the updated name and primary viewer destination
+- **AND** native selection preserves metadata saved from the Web and subsequent inventory observations pick up changes from macOS without rebinding mounted services
 - **AND** the project settings session grants project metadata authority and the current account-level checks govern OAuth operations
 
 #### Scenario: Access projects over Tailscale
 - **WHEN** a visitor opens the Homepage over the read-only HTTPS proxy
 - **THEN** project names, default viewer choices and PDF actions remain available to view, and the name and viewer controls are disabled
 - **AND** the server denies project settings sessions and updates with 403
+- **AND** both Web and PDF destinations remain available when a project has both variants
 
 #### Scenario: Reject untrusted or cross-site project mutations
 - **WHEN** `POST /api/home/projects/<id>` has a mismatched `Host`, missing or mismatched `Origin`, non-JSON `Content-Type`, missing/invalid `X-Reader-CSRF`, or unknown profile ID

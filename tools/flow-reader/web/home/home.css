@@ -554,6 +554,16 @@ h3 .reader-link {
 .popover-feedback:empty {
   display: none;
 }
+.popover-web-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding-inline: 0.45rem;
+  color: var(--accent);
+}
+.popover-web-link[hidden] {
+  display: none;
+}
 
 /* Search Command Palette Overlay */
 .search-overlay {

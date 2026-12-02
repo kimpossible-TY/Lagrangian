@@ -834,6 +834,14 @@ enum ProjectServiceTests {
                     && reloaded.profiles[0].port == profile.port
                     && reloaded.profiles[0].label == profile.label,
                   "Store load must sanitize legacy prefix while preserving id/port/label")
+      var external = reloaded
+      external.profiles[0].name = "Renamed from Web"
+      external.profiles[0].defaultViewer = "pdf"
+      try realStore.save(external)
+      let realService = ProjectService(store: realStore, launchAgents: agents)
+      let selected = try realService.selectProfile(profile.id, in: reloaded)
+      try require(selected.profiles == external.profiles, "Selecting a profile keeps externally saved metadata")
+      try require(try realStore.load().profiles == external.profiles, "Selection preserves metadata on disk")
 
       // ProjectService.updateMetadata persists name and defaultViewer WITHOUT stopping/restarting LaunchAgents
       events.values.removeAll()

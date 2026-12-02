@@ -21,6 +21,7 @@ The Homepage SHALL provide a unified command palette and `GET /api/home/search` 
 #### Scenario: Deep-link jump to matched passage
 - **WHEN** the user activates a body search result in the command palette
 - **THEN** the Reader navigates directly to the matched document's section/paragraph anchor rather than the top of the document
+- **AND** fallback results use the nearest labeled section when exact compiled paragraph anchors are unavailable
 
 ### Requirement: Math-Block and Mention Constellation Graph View
 The Homepage SHALL provide an interactive Math-Block & Mention Constellation Graph View (`/graph` on Web and graph mode in macOS Native Home) backed by `GET /api/home/graph` (`HomeGraphIndex`), representing projects as soft hull Areas, labeled math blocks/equations as `inDegree`-sized Nodes, and `@label` / `#project-ref` citations as Edges.
@@ -29,6 +30,7 @@ The Homepage SHALL provide an interactive Math-Block & Mention Constellation Gra
 - **WHEN** `GET /api/home/graph` is requested
 - **THEN** `HomeGraphIndex` returns project `areas`, labeled math-block/equation `nodes` (filtering out internal `mannot` tags such as `flow-native-annotation-*` and `mannot-scope-*`, enriched with `cross_project_refs` display names and uncompiled `<label>` fallback), and directed `edges` distinguishing internal `@label` citations from cross-area `#project-ref` citations
 - **AND** each node carries its `inDegree` (internal + cross-project incoming mentions) and safe navigation target without exposing filesystem paths
+- **AND** projects with a published revision use its accepted labels and references. Source fallback is for projects without an accepted revision
 
 #### Scenario: Navigate, filter, and inspect the Constellation Graph
 - **WHEN** the user opens the Constellation Graph from the header icon beside the Orbital Dial

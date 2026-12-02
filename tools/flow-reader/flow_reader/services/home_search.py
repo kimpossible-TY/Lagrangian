@@ -23,7 +23,7 @@ MAX_LIMIT = 100
 MAX_HITS_PER_GROUP = 8
 
 _HEADING_RE = re.compile(r"(?m)^[ \t]*(=+)[ \t]+(.+?)[ \t]*$")
-_TRAILING_LABEL_RE = re.compile(r"\s*<[^<>\s]+>\s*$")
+_TRAILING_LABEL_RE = re.compile(r"\s*<([^<>\s]+)>\s*$")
 
 
 def _normalize_prose(text):
@@ -85,18 +85,20 @@ def extract_typst_prose(source):
     """Extract pure prose passages from Typst source, skipping code/functions/comments."""
     headings = []
     for match in _HEADING_RE.finditer(source):
-        title = _TRAILING_LABEL_RE.sub("", match.group(2)).strip()
+        source_title = match.group(2)
+        label = _TRAILING_LABEL_RE.search(source_title)
+        title = _TRAILING_LABEL_RE.sub("", source_title).strip()
         if title:
-            headings.append((match.start(), _normalize_prose(title)))
+            headings.append((match.start(), (_normalize_prose(title), label.group(1) if label else None)))
     heading_positions = [pos for pos, _ in headings]
 
     def section_for(offset):
         idx = bisect_right(heading_positions, offset) - 1
-        return headings[idx][1] if idx >= 0 else ""
+        return headings[idx][1] if idx >= 0 else ("", None)
 
     passages = []
     current_parts = []
-    current_section = ""
+    current_section = ("", None)
     last_end = None
 
     def flush():
@@ -107,10 +109,10 @@ def extract_typst_prose(source):
                 passages.append({
                     "text": text,
                     "folded": text.casefold(),
-                    "section": current_section,
+                    "section": current_section[0],
                     "sectionId": None,
                     "passageKey": None,
-                    "anchor": None,
+                    "anchor": current_section[1],
                 })
             current_parts = []
 

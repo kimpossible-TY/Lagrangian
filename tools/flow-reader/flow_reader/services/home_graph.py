@@ -372,10 +372,7 @@ class HomeGraphIndex:
     def _documents_map(self):
         return _shared_documents_map(self.inventory, self._explicit_documents)
 
-    def _extract_html(self, doc_key, state):
-        bundle, revision = capture_bundle_revision(state)
-        if bundle is None or not revision:
-            return {}, [], []
+    def _extract_html(self, doc_key, bundle, revision):
         with self._lock:
             cached = self._html_cache.get(doc_key)
             if cached is not None and cached[0] == revision:
@@ -480,46 +477,30 @@ class HomeGraphIndex:
             }
             area_aliases.append((area_id, project_ref_key, fallback_aliases))
 
-            html_nodes, html_internal, html_cross = (
-                self._extract_html(state_key, state) if state is not None else ({}, [], [])
-            )
-            typ_nodes, typ_internal, typ_cross = self._extract_typ(state_key or area_id, root)
-
-            nodes_map = {}  # nfc_label -> node_record
-            for lbl, info in html_nodes.items():
-                key = _nfc(lbl)
-                nodes_map[key] = {
-                    "label": lbl,
-                    "anchor": info.get("anchor") or lbl,
+            bundle, revision = capture_bundle_revision(state)
+            compiled = bundle is not None and bool(revision)
+            if compiled:
+                nodes, internal, cross = self._extract_html(state_key, bundle, revision)
+            else:
+                nodes, internal, cross = self._extract_typ(state_key or area_id, root)
+            nodes_map = {
+                _nfc(label): {
+                    "label": label,
+                    "anchor": info.get("anchor") or label,
                     "preview": info.get("preview", ""),
                     "hint": info.get("hint", ""),
                     "title": "",
                     "page": None,
                 }
-            for lbl, info in typ_nodes.items():
-                key = _nfc(lbl)
-                existing = nodes_map.get(key)
-                if existing is None:
-                    nodes_map[key] = {
-                        "label": lbl,
-                        "anchor": lbl,
-                        "preview": info.get("preview", ""),
-                        "hint": info.get("hint", ""),
-                        "title": "",
-                        "page": None,
-                    }
-                else:
-                    if not existing["preview"] and info.get("preview"):
-                        existing["preview"] = info["preview"]
-                    if not existing["hint"] and info.get("hint"):
-                        existing["hint"] = info["hint"]
-
+                for label, info in nodes.items()
+            }
             area_data[area_id] = {
                 "html_url": base_url,
                 "pdf_url": pdf_url,
+                "compiled": compiled,
                 "nodes": nodes_map,
-                "internal": [*html_internal, *typ_internal],
-                "cross": [*html_cross, *typ_cross],
+                "internal": internal,
+                "cross": cross,
             }
             areas.append({
                 "id": area_id,
@@ -547,6 +528,8 @@ class HomeGraphIndex:
                     key = _nfc(lbl)
                     existing = nodes_map.get(key)
                     if existing is None:
+                        if area_data[target_area]["compiled"]:
+                            continue
                         nodes_map[key] = {
                             "label": lbl,
                             "anchor": lbl,

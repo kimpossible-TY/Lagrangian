@@ -49,6 +49,8 @@ def main():
                 if "mode" in request:
                     manager.mode = request["mode"]
                     inventory.observe()
+                if "defaultViewer" in request:
+                    inventory.update_project("p1", default_viewer=request["defaultViewer"])
                 if request.get("signedIn"):
                     auth.signed_in, auth.pending = True, False
                 if request.get("interrupted"):

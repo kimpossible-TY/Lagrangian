@@ -190,14 +190,20 @@ try {
     dispatch("touchmove", 164);
     const armedState = indicator.dataset.state;
     dispatch("touchcancel", 164);
-    return { middleHeight, middleOffset, armedState, cancelledState: indicator.dataset.state };
+    const cancelledState = indicator.dataset.state;
+    window.dispatchEvent(new WheelEvent("wheel", { deltaY: -64 }));
+    window.dispatchEvent(new WheelEvent("wheel", { deltaY: 1 }));
+    dispatch("touchstart", 100);
+    dispatch("touchend", 100);
+    return { middleHeight, middleOffset, armedState, cancelledState, nextState: indicator.dataset.state };
   });
   check(
     "touch pull tracks one-to-one, arms at 64px, and cancels without refreshing",
     touchPull.middleHeight === "32px" &&
       touchPull.middleOffset === "32" &&
       touchPull.armedState === "armed" &&
-      touchPull.cancelledState === "idle",
+      touchPull.cancelledState === "idle" &&
+      touchPull.nextState === "idle",
   );
   await mkdir(artifacts, { recursive: true });
   await page.screenshot({ path: `${artifacts}/desktop.png`, fullPage: true });
@@ -329,6 +335,7 @@ try {
     (await page.locator("#model-list li").count()) === 0,
   );
   const remoteContext = await browser.newContext({ viewport: { width: 1360, height: 960 } });
+  await control({ defaultViewer: "pdf" });
   await remoteContext.route("https://home.example:8443/**", async (route) => {
     const original = new URL(route.request().url());
     const response = await route.fetch({
@@ -361,8 +368,10 @@ try {
     "proxy can open PDF and only view existing project settings",
     (await remoteCard.locator(".popover-title-btn").isDisabled()) &&
       (await remoteCard.getByRole("radio", { name: "PDF" }).isDisabled()) &&
-      (await remoteCard.getByRole("link", { name: "편미분방정식 · PDF 열기" }).isVisible()),
+      (await remoteCard.getByRole("link", { name: "편미분방정식 · PDF 열기" }).isVisible()) &&
+      (await remoteCard.getByRole("link", { name: "Web 열기" }).getAttribute("href")) === "https://html.example/",
   );
+  await control({ defaultViewer: "html" });
   const remoteProof = await remote.evaluate(async () => {
     const response = await fetch("/api/home/session", {
       method: "POST",

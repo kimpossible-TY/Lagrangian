@@ -262,6 +262,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
   }
 
   @MainActor func readNative(_ profile: Profile, progress: @escaping (NativeReadProgress) -> Void) -> () -> Void {
+    let profile = settings.profiles.first(where: { $0.id == profile.id }) ?? profile
     let openInPDF = pendingOpenInPDF ?? (profile.normalizedDefaultViewer == "pdf")
     let anchor = openInPDF ? nil : pendingOpenAnchor
     pendingOpenInPDF = nil
@@ -944,9 +945,11 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     refreshingStatus = true; updateLibrary()
     let generation = inventoryGeneration
     let profiles = settings.profiles
+    let metadataStore = store
     let agents = isolated ? serviceController : projectService.launchAgents
     inventoryWorker.async { [weak self] in
       let running = Set(profiles.filter { agents.jobPID($0.label) != nil }.map(\.id))
+      let latest = try? metadataStore.load()
       DispatchQueue.main.async {
         guard let self else { return }
         self.refreshingStatus = false
@@ -956,6 +959,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
           return
         }
         self.lastStatusCheck = Date()
+        if let latest { self.adoptProjectMetadata(from: latest) }
         let knownIDs = Set(self.settings.profiles.map(\.id))
         self.runningProfileIDs = running.intersection(knownIDs)
         for profile in profiles where knownIDs.contains(profile.id) {
@@ -973,6 +977,28 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
       }
     }
   }
+  private func adoptProjectMetadata(from latest: Settings) {
+    let byID = Dictionary(uniqueKeysWithValues: latest.profiles.map { ($0.id, $0) })
+    let previousActive = active
+    var changed = false
+    for index in settings.profiles.indices {
+      var current = settings.profiles[index]
+      guard let updated = byID[current.id],
+            current.name != updated.name || current.defaultViewer != updated.defaultViewer else { continue }
+      current.name = updated.name
+      current.defaultViewer = updated.defaultViewer
+      settings.profiles[index] = current
+      picker.item(at: index)?.title = current.displayName
+      changed = true
+    }
+    guard changed else { return }
+    if let field = fields["name"], let previousActive, let active,
+       field.currentEditor() == nil, field.stringValue == previousActive.name {
+      field.stringValue = active.name
+    }
+    refreshSettingsHeader()
+  }
+
   private func updateLibrary() {
     guard let homeView else { return }
     homeView.reconcile(settings.profiles, activeID: active?.id, states: cardStates,

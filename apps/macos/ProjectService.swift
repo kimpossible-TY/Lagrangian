@@ -11,12 +11,14 @@ struct ProjectService {
   let launchAgents: ProjectControlling
 
   func selectProfile(_ id: String, in settings: Settings) throws -> Settings {
-    _ = try settings.profile(id)
-    var next = settings
-    next.selectedID = id
-    try next.validate()
-    try store.save(next)
-    return next
+    try store.edit(settings) { current, save in
+      _ = try current.profile(id)
+      var next = current
+      next.selectedID = id
+      try next.validate()
+      try save(next)
+      return next
+    }
   }
 
   func addProject(
@@ -92,47 +94,54 @@ struct ProjectService {
     root: URL, entry: String, projectRefKey: String?, in settings: Settings,
     userHome: URL, fileManager: FileManager
   ) throws -> Settings {
-    let ports = Set(settings.profiles.map(\.port))
-    guard let port = (23625...65535).first(where: { !ports.contains($0) }) else {
-      throw FlowError(message: "사용 가능한 프로젝트 포트가 없습니다.")
+    try store.edit(settings) { current, save in
+      let ports = Set(current.profiles.map(\.port))
+      guard let port = (23625...65535).first(where: { !ports.contains($0) }) else {
+        throw FlowError(message: "사용 가능한 프로젝트 포트가 없습니다.")
+      }
+      let id = "project-" + UUID().uuidString.prefix(8).lowercased()
+      let profile = Profile(
+        id: id, name: root.lastPathComponent, root: root.path, entry: entry,
+        fonts: fileManager.fileExists(atPath: root.appendingPathComponent("fonts").path) ? ["fonts"] : [],
+        packages: userHome.appendingPathComponent("Library/Application Support/typst/packages").path,
+        port: port, publicURL: "", label: LagrangianIdentity.bundleID + ".preview." + id,
+        projectRefKey: projectRefKey)
+      var next = current
+      next.profiles.append(profile)
+      next.selectedID = id
+      try next.validate()
+      try save(next)
+      return next
     }
-    let id = "project-" + UUID().uuidString.prefix(8).lowercased()
-    let profile = Profile(
-      id: id, name: root.lastPathComponent, root: root.path, entry: entry,
-      fonts: fileManager.fileExists(atPath: root.appendingPathComponent("fonts").path) ? ["fonts"] : [],
-      packages: userHome.appendingPathComponent("Library/Application Support/typst/packages").path,
-      port: port, publicURL: "", label: LagrangianIdentity.bundleID + ".preview." + id,
-      projectRefKey: projectRefKey)
-    var next = settings
-    next.profiles.append(profile)
-    next.selectedID = id
-    try next.validate()
-    try store.save(next)
-    return next
   }
 
   func updateProfile(_ updated: Profile, in settings: Settings) throws -> Settings {
-    let old = try settings.profile(updated.id)
-    let index = settings.profiles.firstIndex(where: { $0.id == updated.id })!
-    var sanitized = updated
-    let cleanName = Profile.sanitizedDisplayName(sanitized.name)
-    if !cleanName.isEmpty { sanitized.name = cleanName }
-    try sanitized.validate(checkFiles: true)
-    var next = settings
-    next.profiles[index] = sanitized
-    try next.validate()
+    let displayed = try settings.profile(updated.id)
+    return try store.edit(settings) { current, save in
+      let old = try current.profile(updated.id)
+      let index = current.profiles.firstIndex(where: { $0.id == updated.id })!
+      var sanitized = updated
+      if sanitized.name == displayed.name { sanitized.name = old.name }
+      if sanitized.defaultViewer == displayed.defaultViewer { sanitized.defaultViewer = old.defaultViewer }
+      let cleanName = Profile.sanitizedDisplayName(sanitized.name)
+      if !cleanName.isEmpty { sanitized.name = cleanName }
+      try sanitized.validate(checkFiles: true)
+      var next = current
+      next.profiles[index] = sanitized
+      try next.validate()
 
-    let running = launchAgents.jobPID(old.label) != nil
-    if running { try launchAgents.control("stop", old) }
-    do {
-      try store.save(next)
-      if running { try launchAgents.control("start", sanitized) }
-    } catch {
-      try? store.save(settings)
-      if running { try? launchAgents.control("start", old) }
-      throw error
+      let running = launchAgents.jobPID(old.label) != nil
+      if running { try launchAgents.control("stop", old) }
+      do {
+        try save(next)
+        if running { try launchAgents.control("start", sanitized) }
+      } catch {
+        try? save(current)
+        if running { try? launchAgents.control("start", old) }
+        throw error
+      }
+      return next
     }
-    return next
   }
 
   /// Validates and atomically persists lightweight metadata (`name` and/or `defaultViewer`)
@@ -143,23 +152,25 @@ struct ProjectService {
     defaultViewer: String? = nil,
     in settings: Settings
   ) throws -> Settings {
-    let existing = try settings.profile(id)
-    let index = settings.profiles.firstIndex(where: { $0.id == id })!
-    var updated = existing
-    if let name {
-      let cleaned = Profile.sanitizedDisplayName(name)
-      try require(!cleaned.isEmpty, "프로젝트 이름을 입력하세요.")
-      updated.name = cleaned
+    try store.edit(settings) { current, save in
+      let existing = try current.profile(id)
+      let index = current.profiles.firstIndex(where: { $0.id == id })!
+      var updated = existing
+      if let name {
+        let cleaned = Profile.sanitizedDisplayName(name)
+        try require(!cleaned.isEmpty, "프로젝트 이름을 입력하세요.")
+        updated.name = cleaned
+      }
+      if let defaultViewer {
+        let normalized = defaultViewer.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        try require(normalized == "html" || normalized == "pdf", "기본 뷰어 설정이 올바르지 않습니다.")
+        updated.defaultViewer = normalized
+      }
+      var next = current
+      next.profiles[index] = updated
+      try next.validate()
+      try save(next)
+      return next
     }
-    if let defaultViewer {
-      let normalized = defaultViewer.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-      try require(normalized == "html" || normalized == "pdf", "기본 뷰어 설정이 올바르지 않습니다.")
-      updated.defaultViewer = normalized
-    }
-    var next = settings
-    next.profiles[index] = updated
-    try next.validate()
-    try store.save(next)
-    return next
   }
 }

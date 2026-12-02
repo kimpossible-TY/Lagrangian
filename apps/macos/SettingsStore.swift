@@ -3,6 +3,13 @@ import Darwin
 
 protocol SettingsPersisting {
   func save(_ settings: Settings) throws
+  func edit(_ fallback: Settings, _ body: (Settings, (Settings) throws -> Void) throws -> Settings) throws -> Settings
+}
+
+extension SettingsPersisting {
+  func edit(_ fallback: Settings, _ body: (Settings, (Settings) throws -> Void) throws -> Settings) throws -> Settings {
+    try body(fallback, save)
+  }
 }
 
 struct SettingsStore: SettingsPersisting {
@@ -38,6 +45,29 @@ struct SettingsStore: SettingsPersisting {
   }
 
   func save(_ settings: Settings) throws {
+    try withWriteLock { try write(settings) }
+  }
+
+  func edit(_ fallback: Settings, _ body: (Settings, (Settings) throws -> Void) throws -> Settings) throws -> Settings {
+    try withWriteLock {
+      let current = fileManager.fileExists(atPath: file.path) ? try load() : fallback
+      return try body(current, write)
+    }
+  }
+
+  private func withWriteLock<T>(_ work: () throws -> T) throws -> T {
+    try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+    let path = directory.appendingPathComponent(".profiles.lock").path
+    let fd = open(path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    try require(fd >= 0, "Cannot open the project settings lock")
+    defer { close(fd) }
+    while flock(fd, LOCK_EX) != 0 {
+      try require(errno == EINTR, "Cannot lock project settings")
+    }
+    return try work()
+  }
+
+  private func write(_ settings: Settings) throws {
     var normalized = settings
     for index in normalized.profiles.indices {
       let sanitized = Profile.sanitizedDisplayName(normalized.profiles[index].name)
@@ -46,7 +76,6 @@ struct SettingsStore: SettingsPersisting {
       }
     }
     try normalized.validate()
-    try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
     let data = try encoder.encode(normalized)
