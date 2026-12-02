@@ -424,7 +424,7 @@ struct FlowAppTests {
         headingLevel: nil, math: nil, cell: nil, link: nil, assetID: nil, alt: nil)
       var link = NativeReaderNode(id: "link", sectionID: "section", kind: .link, canonicalText: text, displayText: text,
         rangeUTF16: [0, text.utf16.count], offsets: NativeTextOffsets(text), children: [leaf], anchors: ["origin", "target"],
-        annotationTargets: [], visible: true, mapping: .unmapped, passageKey: nil, direction: nil, language: nil,
+        annotationTargets: [], visible: true, mapping: .unmapped, passageKey: "published-block", direction: nil, language: nil,
         headingLevel: nil, math: nil, cell: nil, link: "https://example.test/other.pdf#page=1", assetID: nil, alt: nil)
       link.projectRef = NativeProjectRefMetadata(project: "other", label: "target", title: nil, page: nil, text: nil)
       let document = NativeReaderDocument(schemaVersion: 1, identity: identity, generation: 1,
@@ -477,6 +477,8 @@ struct FlowAppTests {
       let destination = delegate.nativeWindow!
       check(destination !== initial && delegate.crossProjectNavigationStack.peek() == returnEntry, "jump pushed origin")
       check(destination.textView.focusedNodeID == "link", "target anchor restored")
+      check(destination.textView.scrollToCrossProjectLocation(anchor: "published-block", blockID: nil, scrollOffset: nil),
+            "the native reader can also reach a published passage key")
       delegate.crossProjectNavigationStack.push(.init(profileID: "deleted-profile", documentTitle: "Deleted", anchor: nil, blockID: nil, scrollOffset: 0))
       check(destination.onReturnFromCrossProject?() == true, "back skips deleted profile and starts next entry")
       waitUntil("back committed") { delegate.nativeProfile?.id == origin.id }
@@ -2046,7 +2048,8 @@ struct FlowAppTests {
             "native graph uses the configured local Reader")
       let publishedData = Data("""
       {"nodes":[{"id":"\(g1.id)::eq:published","areaId":"\(g1.id)","label":"eq:published",
-                 "title":"Published equation","kind":"equation","preview":"Verified content","inDegree":0}],
+                 "title":"Published equation","kind":"equation","preview":"Verified content","inDegree":0,
+                 "url":"/doc/fixture/view#published%3A%EB%B8%94%EB%A1%9D"}],
        "edges":[]}
       """.utf8)
       let publishedGraph = try NativeHomeGraphIndex.decodePublishedGraph(publishedData, profiles: [g1, g2])
@@ -2111,6 +2114,12 @@ struct FlowAppTests {
       home.graphView.openSelectedDocumentForTesting(openPDF: false)
       check(openedAnchor?.0 == g1.id && openedAnchor?.1 == false && openedAnchor?.2 == "eq:laplace", "graph node deep-link propagates exact label anchor")
       check(!home.isGraphMode && home.graphView.isHidden && !home.scrollView.isHidden, "opening graph node returns to library")
+      home.toggleGraphMode()
+      home.graphView.setGraphDataForTesting(publishedGraph, profiles: [g1, g2])
+      home.graphView.selectNodeForTesting(publishedGraph.nodes.first)
+      home.graphView.openSelectedDocumentForTesting()
+      check(openedAnchor?.0 == g1.id && openedAnchor?.1 == false && openedAnchor?.2 == "published:블록",
+            "the native graph routes the decoded published fragment to the intended project")
       home.onOpenAnchor = originalAnchorHandler
       home.toggleGraphMode()
       home.graphView.backButton.performClick(nil)
