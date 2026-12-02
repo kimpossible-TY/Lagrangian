@@ -195,7 +195,7 @@ config.write_text(json.dumps(payload))
         prunes = [e for e in events if e.startswith('install --prune-only')]
         self.assertEqual(len(prunes), 1)
 
-    def test_updater_shared_verification_and_marker(self):
+    def updater_install(self, before, after):
         app=self.home/'Applications/Lagrangian.app'; mac=app/'Contents/MacOS'; resources=app/'Contents/Resources'
         mac.mkdir(parents=True); resources.mkdir(parents=True)
         engine=mac/'flow-engine'; engine.write_text('engine')
@@ -211,16 +211,18 @@ config.write_text(json.dumps(payload))
         self.launcher.write_text("""#!/usr/bin/python3
 import json, os, sys
 from pathlib import Path
-home=Path.home(); port=int(os.environ['TEST_PORT']); sha=os.environ['TEST_SHA']
+home=Path.home(); sha=os.environ['TEST_SHA']
 serve=home/'Library/Application Support/Lagrangian/reader/releases'/sha/'tools/flow-reader/serve.py'
 args=sys.argv[1:]
-if args[0]=='--profiles': print(json.dumps({'profiles':[{'id':'one-reader','port':port,'shared':True},{'id':'two-reader','port':port,'shared':True}]}))
+source='TEST_AFTER' if (home/'refreshed').exists() else 'TEST_BEFORE'
+if args[0]=='--profiles': print(json.dumps({'profiles':json.loads(os.environ[source])}))
 elif args[0]=='--launch-plan': print(json.dumps({'arguments':['python3',str(serve),'--managed']}))
 elif args[0]=='--status': print(json.dumps({'running':True,'managedByApp':True,'pid':43}))
 else: sys.exit(1)
 """); self.launcher.chmod(0o755)
         self.config.write_text(json.dumps({'services':self.services,'shared':{'port':self.port}}))
-        support=self.data.parent; helper=support/'refresh-reader-engine.sh'; helper.write_text('#!/bin/bash\nexit 0\n'); helper.chmod(0o755)
+        support=self.data.parent; helper=support/'refresh-reader-engine.sh'
+        helper.write_text('#!/bin/bash\n: > "$HOME/refreshed"\n'); helper.chmod(0o755)
         fakebin=self.home/'bin'; fakebin.mkdir()
         for name, body in {'ps':'exit 0', 'sleep':':'}.items():
             path=fakebin/name; path.write_text('#!/bin/bash\n'+body+'\n'); path.chmod(0o755)
@@ -265,10 +267,48 @@ install_run 123
 """
         cache=self.home/'engine-cache'
         cache.mkdir()
-        env=dict(self.env, TEST_PORT=str(self.port), TEST_SHA=sha, TEST_ENGINE=str(engine), TEST_SERVE=str(serve), TEST_NATIVE=str(native), LAGRANGIAN_ENGINE_CACHE=str(cache))
-        result=subprocess.run(['bash','-c',script],cwd=ROOT,env=env,capture_output=True,text=True)
+        env=dict(self.env, TEST_BEFORE=json.dumps(before), TEST_AFTER=json.dumps(after), TEST_SHA=sha,
+                 TEST_ENGINE=str(engine), TEST_SERVE=str(serve), TEST_NATIVE=str(native),
+                 LAGRANGIAN_ENGINE_CACHE=str(cache))
+        return subprocess.run(['bash','-c',script],cwd=ROOT,env=env,capture_output=True,text=True), support
+
+    def test_updater_shared_verification_and_marker(self):
+        profiles=[{'id':name, 'port':self.port, 'shared':True} for name in ('one-reader','two-reader')]
+        result, support = self.updater_install(profiles, profiles)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertEqual((support/'last-installed-run').read_text(),'123\n')
         self.assertEqual(Handler.paths,['/d/one-reader/','/d/two-reader/'])
+
+    def test_updater_verifies_auto_provisioned_reader_before_committing_marker(self):
+        existing={'id':'one-reader', 'port':self.port, 'shared':True}
+        additional={'id':'two-reader', 'port':self.port, 'shared':True}
+        result, support = self.updater_install([existing], [existing, additional])
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertEqual((support/'last-installed-run').read_text(),'123\n')
+        self.assertEqual(Handler.paths,['/d/one-reader/','/d/two-reader/'])
+
+    def test_updater_rejects_missing_existing_reader(self):
+        existing={'id':'one-reader', 'port':self.port, 'shared':True}
+        additional={'id':'two-reader', 'port':self.port, 'shared':True}
+        result, support = self.updater_install([existing], [additional])
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('Existing Reader service disappeared',result.stderr)
+        self.assertFalse((support/'last-installed-run').exists())
+        self.assertEqual(Handler.paths,[])
+
+    def test_updater_rejects_port_change_for_existing_reader(self):
+        existing={'id':'one-reader', 'port':self.port, 'shared':True}
+        result, support = self.updater_install([existing], [{**existing,'port':self.port-1}])
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('changed its port or mode',result.stderr)
+        self.assertFalse((support/'last-installed-run').exists())
+
+    def test_updater_rejects_unexpected_legacy_reader(self):
+        existing={'id':'one-reader', 'port':self.port, 'shared':True}
+        legacy={'id':'two-reader', 'port':self.port, 'shared':False}
+        result, support = self.updater_install([existing], [existing, legacy])
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('Unexpected non-shared Reader',result.stderr)
+        self.assertFalse((support/'last-installed-run').exists())
 
 if __name__ == '__main__': unittest.main()

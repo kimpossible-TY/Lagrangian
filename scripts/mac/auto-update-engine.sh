@@ -199,9 +199,14 @@ for profile in expected['previews']:
 if mode=='complete':
     launcher=Path.home()/'Library/Application Support/Lagrangian/reader/bin/flow-reader'
     profiles=data(launcher,'--profiles')['profiles']
-    require(sorted((p['id'],p['port'],bool(p.get('shared'))) for p in profiles)==
-            sorted((p['id'],p['port'],p['shared']) for p in expected['readers']),
-            'Reader service set changed during update')
+    before={p['id']:(p['port'],p['shared']) for p in expected['readers']}
+    after={p['id']:(p['port'],bool(p.get('shared'))) for p in profiles}
+    require(len(before)==len(expected['readers']) and len(after)==len(profiles),
+            'Duplicate Reader profile during update')
+    require(all(after.get(identifier)==binding for identifier,binding in before.items()),
+            'Existing Reader service disappeared or changed its port or mode during update')
+    require(all(shared for identifier,(_,shared) in after.items() if identifier not in before),
+            'Unexpected non-shared Reader service added during update')
     for profile in profiles:
         plan=data(launcher,'--launch-plan',profile['id'])
         serve=Path(plan['arguments'][1])
