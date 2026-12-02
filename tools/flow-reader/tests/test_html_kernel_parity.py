@@ -248,7 +248,8 @@ class PythonPipelineEdgeCaseTests(unittest.TestCase):
                     raise AssertionError("accepted browser output must not retry")
 
             project = Project(root, Path("main.typ"), packages, execute=BrowserExecutor())
-            with patch("flow_reader.compiler.build.audit_compiled_html", wraps=audit_compiled_html) as spy:
+            with patch("flow_reader.compiler.build.resolve_kernel", return_value=None), \
+                 patch("flow_reader.compiler.build.audit_compiled_html", wraps=audit_compiled_html) as spy:
                 report = compile_project(project, root / "out", map_sources=False)
             self.assertTrue(report["contentGatePassed"])
             self.assertEqual(spy.call_count, 1)
