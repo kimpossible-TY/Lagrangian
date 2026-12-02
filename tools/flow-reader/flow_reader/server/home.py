@@ -180,6 +180,13 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
                 return self.respond({"error": "Exact same origin required"}, 403)
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 return self.respond({"error": "Expected JSON"}, 415)
+            handle = self.handle_cookie()
+            if project_match:
+                try:
+                    account.verify_project_settings(handle, self.headers.get("X-Reader-CSRF", ""), ingress, self.origin())
+                except PermissionError:
+                    self.close_connection = True
+                    return self.respond({"error": "Mac 확인 세션이 만료되었습니다. 다시 확인하세요."}, 403, cookie="")
             try:
                 if len(self.headers.get_all("Content-Length", [])) != 1 or self.headers.get("Transfer-Encoding"):
                     raise ValueError("Invalid size")
@@ -193,7 +200,6 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
                 request = json.loads(body)
                 if not isinstance(request, dict):
                     raise ValueError("Invalid object")
-                handle = self.handle_cookie()
                 if path == "/api/home/session":
                     purpose = request.get("purpose")
                     supplied = self.headers.get("X-Reader-Host-Capability", "")
@@ -209,7 +215,6 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
                     handle, result = account.create(handle, ingress, self.origin(), manage=management, oauth=oauth)
                     return self.respond(result, cookie=handle)
                 if project_match:
-                    account.verify_project_settings(handle, self.headers.get("X-Reader-CSRF", ""), ingress, self.origin())
                     if not request or set(request) - {"name", "defaultViewer"}:
                         raise ValueError("Invalid project settings request")
                     updated = inventory.update_project(

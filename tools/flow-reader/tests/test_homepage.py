@@ -717,9 +717,30 @@ class HomeTests(unittest.TestCase):
 
         # Persisted atomically to project-prefs.json and synced to profiles.json.
         prefs = json.loads((self.inventory.manager.data / "project-prefs.json").read_text(encoding="utf-8"))
-        self.assertEqual(prefs["projects"]["p1"], {"name": "PDE Notes", "defaultViewer": "html"})
+        self.assertEqual(prefs["projects"]["p1"]["name"], "PDE Notes")
+        self.assertEqual(prefs["projects"]["p1"]["defaultViewer"], "html")
         synced = json.loads(profiles_path.read_text(encoding="utf-8"))
         self.assertEqual(synced["profiles"][0]["name"], "PDE Notes")
+
+        # External canonical edit to profiles.json takes precedence over stale project-prefs.json.
+        original = self.inventory.manager.parent_profiles
+        self.inventory.manager.parent_profiles = lambda: [
+            {"id": "p1", "name": "Native App Renamed PDE", "defaultViewer": "pdf", "port": 25001,
+             "publicURL": "https://paged.example"},
+        ]
+        self.addCleanup(lambda: setattr(self.inventory.manager, "parent_profiles", original))
+        self.inventory.observe()
+        refreshed = self.inventory.snapshot(local=True)["documents"][0]
+        self.assertEqual(refreshed["name"], "Native App Renamed PDE")
+        self.assertEqual(refreshed["defaultViewer"], "pdf")
+        self.inventory.manager.parent_profiles = original
+        self.inventory.observe()
+
+        # Calling update_project on a fresh unobserved inventory must not deadlock.
+        fresh_inv = HomeInventory(FakeManager(), interval=30)
+        self.addCleanup(fresh_inv.close)
+        updated_fresh = fresh_inv.update_project("p1", name="No Deadlock")
+        self.assertEqual(updated_fresh["name"], "No Deadlock")
 
         # Reject invalid names, invalid defaultViewer, missing CSRF, bad origin, unknown project.
         status, raw, headers = self.request("POST", "/api/home/session", body={"purpose": "project-settings"})
@@ -739,6 +760,20 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(self.request("POST", "/api/home/projects/unknown-id", headers=valid_headers, body={"name": "OK"})[0], 404)
         self.assertEqual(self.request("POST", "/api/home/projects/p1", headers={"Cookie": cookie, "X-Reader-CSRF": "wrong"}, body={"name": "OK"})[0], 403)
         self.assertEqual(self.request("POST", "/api/home/projects/p1", headers={**valid_headers, "Origin": "https://evil.invalid"}, body={"name": "OK"})[0], 403)
+
+        # Early 403 must fire before reading body (even with oversized Content-Length).
+        server = self.servers["admin"]
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+        conn.putrequest("POST", "/api/home/projects/p1", skip_host=True)
+        conn.putheader("Host", f"127.0.0.1:{server.server_port}")
+        conn.putheader("Origin", f"http://127.0.0.1:{server.server_port}")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", "999999")
+        conn.endheaders()
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        self.assertEqual(resp.status, 403)
 
 
 if __name__ == "__main__":

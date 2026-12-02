@@ -118,20 +118,25 @@ enum NativeHomeGraphIndex {
       for file in files {
         guard let data = try? Data(contentsOf: file), data.count <= 256 * 1024,
               let text = String(data: data, encoding: .utf8) else { continue }
+        let cleaned = stripCommentsAndRawBlocks(text)
+        let blocks = splitLogicalBlocks(cleaned)
         var currentLabel: String?
-        for line in text.components(separatedBy: .newlines) {
-          let nsLine = line as NSString
-          let fullRange = NSRange(location: 0, length: nsLine.length)
-
-          // Labels declared on this line (excluding #project-ref target labels handled below)
-          let crossMatches = crossRefRegex?.matches(in: line, range: fullRange) ?? []
+        for block in blocks {
+          let nsBlock = block as NSString
+          let fullRange = NSRange(location: 0, length: nsBlock.length)
+          let crossMatches = crossRefRegex?.matches(in: block, range: fullRange) ?? []
           let crossLabelRanges = crossMatches.map { $0.range(at: 2) }
 
-          if let labelMatches = labelRegex?.matches(in: line, range: fullRange) {
+          let masked = maskStringLiterals(block)
+          let nsMasked = masked as NSString
+          let maskedRange = NSRange(location: 0, length: nsMasked.length)
+
+          var blockDeclaredLabels: [String] = []
+          if let labelMatches = labelRegex?.matches(in: masked, range: maskedRange) {
             for match in labelMatches {
               let labelRange = match.range(at: 1)
               if crossLabelRanges.contains(where: { NSIntersectionRange($0, labelRange).length > 0 }) { continue }
-              let label = nsLine.substring(with: labelRange)
+              let label = nsMasked.substring(with: labelRange)
               guard isExportableLabel(label) else { continue }
               let nodeID = "\(profile.id)::\(label)"
               if nodesByKey[nodeID] == nil {
@@ -145,32 +150,37 @@ enum NativeHomeGraphIndex {
                   position: .zero
                 )
               }
-              currentLabel = label
+              blockDeclaredLabels.append(label)
             }
           }
+
+          let sourceLabel = blockDeclaredLabels.last ?? currentLabel
+          if let declared = blockDeclaredLabels.last {
+            currentLabel = declared
+          }
+
+          guard let src = sourceLabel else { continue }
 
           // Cross-project mentions `#project-ref("key", <label>)`
           for match in crossMatches {
-            let targetKey = nsLine.substring(with: match.range(at: 1))
-            let targetLabel = nsLine.substring(with: match.range(at: 2))
+            let targetKey = nsBlock.substring(with: match.range(at: 1))
+            let targetLabel = nsBlock.substring(with: match.range(at: 2))
             guard isExportableLabel(targetLabel) else { continue }
             guard let targetProfileID = projectKeyToProfileID[targetKey]
               ?? profiles.first(where: { $0.projectRefKey == targetKey || $0.id == targetKey })?.id else { continue }
-            if let src = currentLabel {
-              pendingMentions.append(PendingMention(
-                sourceProfileID: profile.id,
-                sourceLabel: src,
-                targetProfileID: targetProfileID,
-                targetLabel: targetLabel,
-                crossProject: targetProfileID != profile.id
-              ))
-            }
+            pendingMentions.append(PendingMention(
+              sourceProfileID: profile.id,
+              sourceLabel: src,
+              targetProfileID: targetProfileID,
+              targetLabel: targetLabel,
+              crossProject: targetProfileID != profile.id
+            ))
           }
 
-          // Internal mentions `@label`
-          if let mentionMatches = mentionRegex?.matches(in: line, range: fullRange), let src = currentLabel {
+          // Internal mentions `@label` (scanned on comment- and string-masked text)
+          if let mentionMatches = mentionRegex?.matches(in: masked, range: maskedRange) {
             for match in mentionMatches {
-              let targetLabel = nsLine.substring(with: match.range(at: 1))
+              let targetLabel = nsMasked.substring(with: match.range(at: 1))
               guard isExportableLabel(targetLabel), targetLabel != src else { continue }
               pendingMentions.append(PendingMention(
                 sourceProfileID: profile.id,
@@ -230,6 +240,158 @@ enum NativeHomeGraphIndex {
 
     let sortedNodes = nodesByKey.values.sorted { $0.id < $1.id }
     return NativeHomeGraphData(areas: areas, nodes: sortedNodes, edges: edges)
+  }
+
+  private static func stripCommentsAndRawBlocks(_ input: String) -> String {
+    var output = ""
+    output.reserveCapacity(input.count)
+    let chars = Array(input)
+    var i = 0
+    var inString = false
+    while i < chars.count {
+      if inString {
+        output.append(chars[i])
+        if chars[i] == "\\" && i + 1 < chars.count {
+          output.append(chars[i + 1])
+          i += 2
+          continue
+        }
+        if chars[i] == "\"" { inString = false }
+        i += 1
+        continue
+      }
+      if chars[i] == "\"" {
+        inString = true
+        output.append(chars[i])
+        i += 1
+        continue
+      }
+      if i + 1 < chars.count && chars[i] == "/" && chars[i + 1] == "*" {
+        i += 2
+        var depth = 1
+        while i < chars.count && depth > 0 {
+          if i + 1 < chars.count && chars[i] == "/" && chars[i + 1] == "*" {
+            depth += 1; i += 2
+          } else if i + 1 < chars.count && chars[i] == "*" && chars[i + 1] == "/" {
+            depth -= 1; i += 2
+          } else {
+            if chars[i] == "\n" { output.append("\n") }
+            i += 1
+          }
+        }
+        continue
+      }
+      if i + 1 < chars.count && chars[i] == "/" && chars[i + 1] == "/" {
+        let isURL = i > 0 && chars[i - 1] == ":"
+        if !isURL {
+          while i < chars.count && chars[i] != "\n" { i += 1 }
+          continue
+        }
+      }
+      if i + 2 < chars.count && chars[i] == "`" && chars[i + 1] == "`" && chars[i + 2] == "`" {
+        i += 3
+        while i < chars.count {
+          if i + 2 < chars.count && chars[i] == "`" && chars[i + 1] == "`" && chars[i + 2] == "`" {
+            i += 3; break
+          }
+          if chars[i] == "\n" { output.append("\n") }
+          i += 1
+        }
+        continue
+      }
+      if chars[i] == "`" {
+        i += 1
+        while i < chars.count && chars[i] != "`" && chars[i] != "\n" { i += 1 }
+        if i < chars.count && chars[i] == "`" { i += 1 }
+        continue
+      }
+      output.append(chars[i])
+      i += 1
+    }
+    return output
+  }
+
+  private static func maskStringLiterals(_ input: String) -> String {
+    var output = ""
+    output.reserveCapacity(input.count)
+    let chars = Array(input)
+    var i = 0
+    while i < chars.count {
+      if chars[i] == "\"" {
+        output.append("\"")
+        i += 1
+        while i < chars.count {
+          if chars[i] == "\\" && i + 1 < chars.count {
+            output.append("  ")
+            i += 2
+            continue
+          }
+          if chars[i] == "\"" {
+            output.append("\"")
+            i += 1
+            break
+          }
+          output.append(chars[i] == "\n" ? "\n" : " ")
+          i += 1
+        }
+      } else {
+        output.append(chars[i])
+        i += 1
+      }
+    }
+    return output
+  }
+
+  private static func splitLogicalBlocks(_ text: String) -> [String] {
+    var blocks: [String] = []
+    var current: [String] = []
+    var bracketDepth = 0
+    var parenDepth = 0
+    let trailingLabelRegex = try? NSRegularExpression(pattern: "<[A-Za-z][A-Za-z0-9_:\\-\\.]*>\\s*$")
+
+    func flush() {
+      if !current.isEmpty {
+        blocks.append(current.joined(separator: "\n"))
+        current.removeAll()
+      }
+    }
+
+    for line in text.components(separatedBy: .newlines) {
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      if trimmed.isEmpty && bracketDepth == 0 && parenDepth == 0 {
+        flush()
+        continue
+      }
+      if bracketDepth == 0 && parenDepth == 0 && trimmed.hasPrefix("=") {
+        flush()
+      }
+      current.append(line)
+      var inString = false
+      let chars = Array(line)
+      var i = 0
+      while i < chars.count {
+        let ch = chars[i]
+        if inString {
+          if ch == "\\" && i + 1 < chars.count { i += 2; continue }
+          if ch == "\"" { inString = false }
+        } else {
+          if ch == "\"" { inString = true }
+          else if ch == "[" { bracketDepth += 1 }
+          else if ch == "]" { bracketDepth = max(0, bracketDepth - 1) }
+          else if ch == "(" { parenDepth += 1 }
+          else if ch == ")" { parenDepth = max(0, parenDepth - 1) }
+        }
+        i += 1
+      }
+      if bracketDepth == 0 && parenDepth == 0 {
+        let ns = trimmed as NSString
+        if trailingLabelRegex?.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)) != nil {
+          flush()
+        }
+      }
+    }
+    flush()
+    return blocks
   }
 
   private static func collectTypstFiles(in root: String, maxFiles: Int) -> [URL] {
@@ -347,7 +509,7 @@ final class NativeHomeGraphView: NSView {
   var preferencesOverride: NativeAppDesign.Preferences? { didSet { refreshAppearance() } }
   var preferences: NativeAppDesign.Preferences { preferencesOverride ?? .current(appearance: effectiveAppearance) }
   var onBack: (() -> Void)?
-  var onOpenProfile: ((Profile, Bool) -> Void)?
+  var onOpenProfile: ((Profile, Bool, String?) -> Void)?
   override var isFlipped: Bool { true }
 
   override init(frame: NSRect) {
@@ -453,12 +615,21 @@ final class NativeHomeGraphView: NSView {
 
   @objc private func openSelectedDocument() {
     guard let node = selectedNode, let profile = profiles.first(where: { $0.id == node.profileID }) else { return }
-    onOpenProfile?(profile, false)
+    onOpenProfile?(profile, false, node.label)
   }
 
   @objc private func openSelectedPDF() {
     guard let node = selectedNode, let profile = profiles.first(where: { $0.id == node.profileID }) else { return }
-    onOpenProfile?(profile, true)
+    onOpenProfile?(profile, true, node.label)
+  }
+
+  func selectNodeForTesting(_ node: NativeHomeGraphData.Node?) {
+    canvas.selectedNodeID = node?.id
+    showInspector(for: node)
+  }
+
+  func openSelectedDocumentForTesting(openPDF: Bool = false) {
+    if openPDF { openSelectedPDF() } else { openSelectedDocument() }
   }
 
   private func showInspector(for node: NativeHomeGraphData.Node?) {

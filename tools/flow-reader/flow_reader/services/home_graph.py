@@ -256,6 +256,34 @@ def _strip_typst_comments_and_raw(source):
     return "".join(out)
 
 
+def _mask_quoted_strings(source):
+    """Replace quoted string literals with spaces while preserving offsets."""
+    n = len(source)
+    out = []
+    i = 0
+    while i < n:
+        ch = source[i]
+        if ch == "\\" and i + 1 < n:
+            out.append(source[i:i + 2])
+            i += 2
+        elif ch == '"':
+            start = i
+            i += 1
+            while i < n:
+                if source[i] == "\\":
+                    i += 2
+                elif source[i] == '"':
+                    i += 1
+                    break
+                else:
+                    i += 1
+            out.append(" " * (i - start))
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 def scan_typst_graph(source):
     """Extract exportable <label> definitions, @label mentions and #project-ref calls."""
     cleaned = _strip_typst_comments_and_raw(source)
@@ -375,10 +403,11 @@ def scan_typst_graph(source):
         if proj_key and is_exportable_label(target_label):
             cross_mentions.append((owner_at(match.start()), proj_key, target_label))
 
-    # Collect @label references (skipping email-like or inside strings).
-    for match in _REF_RE.finditer(cleaned):
+    # Collect @label references, skipping quoted string literals, comments, and raw blocks.
+    cleaned_no_strings = _mask_quoted_strings(cleaned)
+    for match in _REF_RE.finditer(cleaned_no_strings):
         pos = match.start()
-        if pos > 0 and (cleaned[pos - 1].isalnum() or cleaned[pos - 1] in "_"):
+        if pos > 0 and (cleaned_no_strings[pos - 1].isalnum() or cleaned_no_strings[pos - 1] in "_"):
             continue
         target_label = match.group(1).rstrip(".:")
         if not is_exportable_label(target_label):
@@ -391,7 +420,10 @@ def scan_typst_graph(source):
 
 
 def _iter_typ_files(root):
-    root_path = Path(root)
+    try:
+        root_path = Path(root).resolve(strict=True)
+    except OSError:
+        return []
     if not root_path.is_dir():
         return []
     files = []
@@ -402,11 +434,14 @@ def _iter_typ_files(root):
             rel = path.relative_to(root_path)
             if any(part.startswith(".") for part in rel.parts):
                 continue
-            info = path.stat()
+            resolved = path.resolve(strict=True)
+            if not resolved.is_relative_to(root_path) or not resolved.is_file():
+                continue
+            info = resolved.stat()
             if info.st_size > MAX_TYP_BYTES:
                 continue
-            files.append((path, str(rel), info.st_mtime_ns, info.st_size))
-        except OSError:
+            files.append((resolved, str(rel), info.st_mtime_ns, info.st_size))
+        except (OSError, ValueError):
             continue
     return files
 

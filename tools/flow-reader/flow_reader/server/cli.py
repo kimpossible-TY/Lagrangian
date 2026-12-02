@@ -179,31 +179,71 @@ class ReaderRuntime:
         self.stack.callback(server.server_close)
         return server
 
+    def _recency_score(self, key, state, plan):
+        """Most-recently-accessed/modified projects prewarm first."""
+        candidates = []
+        if getattr(plan, "focus_file", None):
+            candidates.append(Path(plan.focus_file))
+        output = getattr(plan, "output", None) or getattr(state, "output", None)
+        if output is not None:
+            out_path = Path(output)
+            candidates.extend((out_path / "snapshot-meta.json", out_path / "report.json"))
+        if getattr(plan, "root", None) and getattr(plan, "entry", None):
+            candidates.append(Path(plan.root) / plan.entry)
+        newest = 0.0
+        for candidate in candidates:
+            try:
+                mtime = candidate.stat().st_mtime
+                if mtime > newest:
+                    newest = mtime
+            except OSError:
+                continue
+        return newest
+
+    def _start_watcher(self, key, state, plan):
+        if not plan.watch or self.stopped.is_set():
+            return
+        watcher = threading.Thread(target=watch, args=(state, self.stopped),
+                                   daemon=True, name=f"reader-watch-{key}")
+        with self._workers_lock:
+            if self.stopped.is_set():
+                return
+            self.workers.append(watcher)
+        watcher.start()
+
     def start(self):
         for server in self.servers:
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             self.threads.append((server, thread))
         if self.documents:
-            pool_size = min(self.prewarm_workers, len(self.documents))
-            self.prewarm_pool = ThreadPoolExecutor(max_workers=pool_size, thread_name_prefix="reader-prewarm")
-            for key, state in self.documents.items():
-                state.compiling = True
+            ordered = sorted(
+                self.documents.items(),
+                key=lambda item: self._recency_score(item[0], item[1], self.plans[item[0]]),
+                reverse=True,
+            )
+            pending = []
+            for key, state in ordered:
                 plan = self.plans[key]
-                def prewarm_and_watch(key=key, state=state, plan=plan):
-                    if self.stopped.is_set():
-                        state.compiling = False
-                        return
-                    state.compile()
-                    if plan.watch and not self.stopped.is_set():
-                        watcher = threading.Thread(target=watch, args=(state, self.stopped),
-                                                   daemon=True, name=f"reader-watch-{key}")
-                        with self._workers_lock:
-                            if self.stopped.is_set():
-                                return
-                            self.workers.append(watcher)
-                        watcher.start()
-                self.prewarm_pool.submit(prewarm_and_watch)
+                restore = getattr(state, "try_restore_snapshot", None)
+                if callable(restore) and restore():
+                    self._start_watcher(key, state, plan)
+                else:
+                    pending.append((key, state, plan))
+            if pending:
+                pool_size = min(self.prewarm_workers, len(pending))
+                self.prewarm_pool = ThreadPoolExecutor(max_workers=pool_size, thread_name_prefix="reader-prewarm")
+                for key, state, plan in pending:
+                    state.compiling = True
+                    def prewarm_and_watch(key=key, state=state, plan=plan):
+                        if self.stopped.is_set():
+                            state.compiling = False
+                            return
+                        state.compile()
+                        self._start_watcher(key, state, plan)
+                    self.prewarm_pool.submit(prewarm_and_watch)
+                if getattr(self, "search_index", None) is not None:
+                    self.search_index.warm_fallback_async()
         return {"url": self.origin, "documents": {key: self.origin + document_prefix(key).lstrip("/")
                 for key in self.documents}, "capabilityFile": str(self.capability_path)}
 

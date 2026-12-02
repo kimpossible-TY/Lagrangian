@@ -58,8 +58,9 @@ export function filterTitleMatches(documents, rawQuery) {
   return groups;
 }
 
-export function mergeSearchResults(titleGroups, remoteGroups, scope) {
+export function mergeSearchResults(titleGroups, remoteGroups, scope, documents = []) {
   const byId = new Map();
+  const docById = new Map((Array.isArray(documents) ? documents : []).map((doc) => [doc.id, doc]));
   if (scope !== "body") {
     for (const group of titleGroups) {
       byId.set(group.id, { ...group, hits: [] });
@@ -70,10 +71,19 @@ export function mergeSearchResults(titleGroups, remoteGroups, scope) {
       const name = sanitizeProjectName(group.name);
       const existing = byId.get(group.id);
       const hits = Array.isArray(group.hits) ? group.hits : [];
+      const doc = docById.get(group.id);
+      const htmlUrl = readerLink(group.url);
+      const pdfUrl = readerLink(group.pdfUrl);
+      const preferredUrl = doc
+        ? resolveDocUrl(doc) || (doc.defaultViewer === "pdf" ? pdfUrl || htmlUrl : htmlUrl || pdfUrl)
+        : group.defaultViewer === "pdf"
+          ? pdfUrl || htmlUrl
+          : htmlUrl || pdfUrl;
       if (existing) {
         existing.name = name || existing.name;
-        existing.url = readerLink(group.url) || existing.url;
-        existing.pdfUrl = readerLink(group.pdfUrl) || existing.pdfUrl;
+        existing.url = existing.url || preferredUrl;
+        existing.htmlUrl = htmlUrl || existing.htmlUrl || null;
+        existing.pdfUrl = existing.pdfUrl || pdfUrl;
         existing.titleMatch = Boolean(existing.titleMatch || group.titleMatch);
         existing.hits = hits;
         existing.matchCount = hits.length;
@@ -81,8 +91,9 @@ export function mergeSearchResults(titleGroups, remoteGroups, scope) {
         byId.set(group.id, {
           id: group.id,
           name,
-          url: readerLink(group.url),
-          pdfUrl: readerLink(group.pdfUrl),
+          url: preferredUrl,
+          htmlUrl: htmlUrl || null,
+          pdfUrl,
           state: group.state || "unknown",
           titleMatch: Boolean(group.titleMatch),
           matchCount: hits.length,
@@ -98,36 +109,56 @@ export function mergeSearchResults(titleGroups, remoteGroups, scope) {
   });
 }
 
+function sliceByBounds(units, start, length, joiner) {
+  const out = [];
+  if (start > 0) out.push({ text: joiner(units.slice(0, start)), mark: false });
+  out.push({ text: joiner(units.slice(start, start + length)), mark: true });
+  if (start + length < units.length) {
+    out.push({ text: joiner(units.slice(start + length)), mark: false });
+  }
+  return out;
+}
+
 export function highlightSegments(text, query, matchStart, matchLength) {
   const source = String(text || "");
   if (!source) return [];
-  if (
+  const needle = normalizeQuery(query);
+  const hasOffsets =
     typeof matchStart === "number" &&
     typeof matchLength === "number" &&
     matchStart >= 0 &&
-    matchLength > 0 &&
-    matchStart + matchLength <= source.length
-  ) {
-    const out = [];
-    if (matchStart > 0) out.push({ text: source.slice(0, matchStart), mark: false });
-    out.push({ text: source.slice(matchStart, matchStart + matchLength), mark: true });
-    if (matchStart + matchLength < source.length) {
-      out.push({ text: source.slice(matchStart + matchLength), mark: false });
+    matchLength > 0;
+
+  if (hasOffsets) {
+    const chars = Array.from(source);
+    const cpInBounds = matchStart + matchLength <= chars.length;
+    const u16InBounds = matchStart + matchLength <= source.length;
+    if (needle) {
+      if (cpInBounds) {
+        const cpSlice = chars.slice(matchStart, matchStart + matchLength).join("");
+        if (normalizeQuery(cpSlice) === needle) {
+          return sliceByBounds(chars, matchStart, matchLength, (arr) => arr.join(""));
+        }
+      }
+      if (u16InBounds) {
+        const u16Slice = source.slice(matchStart, matchStart + matchLength);
+        if (normalizeQuery(u16Slice) === needle) {
+          return sliceByBounds(source, matchStart, matchLength, (str) => str);
+        }
+      }
+    } else if (cpInBounds) {
+      return sliceByBounds(chars, matchStart, matchLength, (arr) => arr.join(""));
+    } else if (u16InBounds) {
+      return sliceByBounds(source, matchStart, matchLength, (str) => str);
     }
-    return out;
   }
-  const needle = normalizeQuery(query);
+
   if (!needle) return [{ text: source, mark: false }];
-  const lower = source.toLocaleLowerCase();
+  const lower = source.normalize("NFC").toLocaleLowerCase();
   const idx = lower.indexOf(needle);
   if (idx < 0) return [{ text: source, mark: false }];
-  const out = [];
-  if (idx > 0) out.push({ text: source.slice(0, idx), mark: false });
-  out.push({ text: source.slice(idx, idx + needle.length), mark: true });
-  if (idx + needle.length < source.length) {
-    out.push({ text: source.slice(idx + needle.length), mark: false });
-  }
-  return out;
+  const normalized = source.normalize("NFC");
+  return sliceByBounds(normalized, idx, needle.length, (str) => str);
 }
 
 function appendHighlighted(parent, text, query, matchStart, matchLength) {
@@ -202,7 +233,7 @@ export function initSearchOverlay({
     }
 
     const titleGroups = filterTitleMatches(docs, query);
-    const merged = mergeSearchResults(titleGroups, remoteGroups, scope);
+    const merged = mergeSearchResults(titleGroups, remoteGroups, scope, docs);
     const nodes = [];
     let itemCounter = 0;
 
@@ -240,7 +271,7 @@ export function initSearchOverlay({
         list.className = "search-hit-list";
         for (const hit of group.hits) {
           const li = document.createElement("li");
-          const hitHref = readerLink(hit.url) || titleHref;
+          const hitHref = readerLink(hit.url) || readerLink(group.htmlUrl) || titleHref;
           const link = hitHref ? document.createElement("a") : document.createElement("div");
           link.className = "search-hit-link";
           if (hitHref) {
@@ -390,6 +421,8 @@ export function initSearchOverlay({
   }
 
   function onInput() {
+    remoteGroups = [];
+    lastElapsedMs = null;
     render();
     scheduleRemote();
   }

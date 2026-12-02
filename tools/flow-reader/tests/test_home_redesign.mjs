@@ -2,8 +2,19 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { sanitizeProjectName, statusCategory, statusLabel } from "../web/home/icons.js";
-import { filterTitleMatches, highlightSegments, mergeSearchResults } from "../web/home/search.js";
-import { Quadtree, computeClusterLayout, convexHull, nodeRadius } from "../web/home/graph.js";
+import {
+  filterTitleMatches,
+  highlightSegments,
+  initSearchOverlay,
+  mergeSearchResults,
+} from "../web/home/search.js";
+import {
+  Quadtree,
+  computeClusterLayout,
+  convexHull,
+  initGraphView,
+  nodeRadius,
+} from "../web/home/graph.js";
 
 test("index.html removes legacy heading, inline search, bottom refresh, and Paged wording", () => {
   const html = readFileSync(new URL("../web/home/index.html", import.meta.url), "utf8");
@@ -138,4 +149,255 @@ test("graph layout computes areas, logarithmic node radii, hulls, and quadtree q
   assert.equal(layout.edges.length, 2);
   assert.equal(layout.nodeById.get("pde:thm1").hasCrossEdge, true);
   assert.equal(layout.nodeById.get("pde:eq1").hasCrossEdge, false);
+});
+
+test("search merge preserves defaultViewer pdf title URL while body hits keep HTML anchors", () => {
+  const docs = [
+    {
+      id: "pde",
+      name: "Partial Differential Equations",
+      state: "ready",
+      defaultViewer: "pdf",
+      variants: [
+        { kind: "html", url: "https://example.test/d/pde/" },
+        { kind: "paged", url: "https://example.test/p/pde/" },
+      ],
+    },
+  ];
+  const titleHits = filterTitleMatches(docs, "partial");
+  assert.equal(titleHits[0].url, "https://example.test/p/pde/");
+
+  const mergedAll = mergeSearchResults(
+    titleHits,
+    [
+      {
+        id: "pde",
+        name: "Partial Differential Equations",
+        url: "https://example.test/d/pde/",
+        pdfUrl: "https://example.test/p/pde/",
+        titleMatch: true,
+        hits: [
+          {
+            section: "1.1 Wave Equation",
+            snippet: "partial derivatives in space and time",
+            matchStart: 0,
+            matchLength: 7,
+            url: "https://example.test/d/pde/#p-1",
+          },
+        ],
+      },
+    ],
+    "all",
+    docs,
+  );
+  assert.equal(mergedAll[0].url, "https://example.test/p/pde/");
+  assert.equal(mergedAll[0].hits[0].url, "https://example.test/d/pde/#p-1");
+
+  const mergedBody = mergeSearchResults([], mergedAll.map((g) => ({ ...g, url: "https://example.test/d/pde/" })), "body", docs);
+  assert.equal(mergedBody[0].url, "https://example.test/p/pde/");
+  assert.equal(mergedBody[0].hits[0].url, "https://example.test/d/pde/#p-1");
+});
+
+test("highlightSegments slices accurately with emoji surrogate pairs (codepoint & UTF-16)", () => {
+  const text = "😀 alpha query omega";
+  // Python codepoint index: 😀(0) (1) alpha(2..6) (7) query(8..12)
+  assert.deepEqual(highlightSegments(text, "query", 8, 5), [
+    { text: "😀 alpha ", mark: false },
+    { text: "query", mark: true },
+    { text: " omega", mark: false },
+  ]);
+  // UTF-16 index: 😀(0..1) (2) alpha(3..7) (8) query(9..13)
+  assert.deepEqual(highlightSegments(text, "query", 9, 5), [
+    { text: "😀 alpha ", mark: false },
+    { text: "query", mark: true },
+    { text: " omega", mark: false },
+  ]);
+  // Fallback without offsets
+  assert.deepEqual(highlightSegments(text, "query"), [
+    { text: "😀 alpha ", mark: false },
+    { text: "query", mark: true },
+    { text: " omega", mark: false },
+  ]);
+});
+
+test("search overlay immediately clears stale remote hits on input change during debounce", async (t) => {
+  class MiniEl extends EventTarget {
+    constructor(tag = "div") {
+      super();
+      this.localName = tag;
+      this.children = [];
+      this.dataset = {};
+      this.value = "";
+      this.hidden = false;
+      this.classList = { toggle() {} };
+    }
+    append(...kids) {
+      this.children.push(...kids);
+    }
+    replaceChildren(...kids) {
+      this.children = [...kids];
+    }
+    setAttribute(k, v) {
+      this[k] = v;
+    }
+    querySelectorAll() {
+      return [];
+    }
+  }
+  const origDoc = globalThis.document;
+  const origWin = globalThis.window;
+  const origFetch = globalThis.fetch;
+  globalThis.document = {
+    activeElement: null,
+    createElement: (tag) => new MiniEl(tag),
+    createTextNode: (text) => ({ textContent: text }),
+  };
+  globalThis.window = new EventTarget();
+  let fetchCount = 0;
+  globalThis.fetch = async (url) => {
+    fetchCount++;
+    return {
+      ok: true,
+      json: async () => ({
+        elapsedMs: 1.2,
+        groups: url.includes("q=alpha")
+          ? [
+              {
+                id: "doc1",
+                name: "Doc One",
+                url: "https://example.test/d/doc1/",
+                hits: [{ section: "1", snippet: "alpha hit", url: "https://example.test/d/doc1/#1" }],
+              },
+            ]
+          : [],
+      }),
+    };
+  };
+  const overlay = new MiniEl("div");
+  const input = new MiniEl("input");
+  const results = new MiniEl("div");
+  const status = new MiniEl("p");
+  const elapsed = new MiniEl("span");
+  const ctrl = initSearchOverlay({
+    overlay,
+    input,
+    resultsContainer: results,
+    statusEl: status,
+    elapsedEl: elapsed,
+    getDocuments: () => [],
+  });
+  t.after(() => {
+    ctrl.dispose();
+    globalThis.document = origDoc;
+    globalThis.window = origWin;
+    globalThis.fetch = origFetch;
+  });
+
+  ctrl.open();
+  input.value = "alpha";
+  input.dispatchEvent(new Event("input"));
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(fetchCount, 1);
+  assert.equal(results.children.length, 1);
+
+  // Immediately after changing input (before 80ms debounce fires), stale remote results must be gone!
+  input.value = "beta";
+  input.dispatchEvent(new Event("input"));
+  assert.equal(results.children.length, 0);
+  assert.equal(elapsed.textContent, "");
+});
+
+test("graph view ignores stale late fetch responses after close and reopen", async (t) => {
+  class MiniEl extends EventTarget {
+    constructor(tag = "div") {
+      super();
+      this.localName = tag;
+      this.children = [];
+      this.dataset = {};
+      this.style = {};
+      this.hidden = true;
+      this.classList = { toggle() {}, add() {}, remove() {} };
+    }
+    setAttribute(k, v) {
+      this[k] = v;
+    }
+    replaceChildren(...kids) {
+      this.children = [...kids];
+    }
+    getBoundingClientRect() {
+      return { width: 800, height: 600, left: 0, top: 0 };
+    }
+    getContext() {
+      return null;
+    }
+  }
+  const origDoc = globalThis.document;
+  const origWin = globalThis.window;
+  const origFetch = globalThis.fetch;
+  const origLoc = globalThis.location;
+  const origHist = globalThis.history;
+  globalThis.document = { documentElement: new MiniEl("html") };
+  globalThis.window = Object.assign(new EventTarget(), {
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  });
+  globalThis.location = { hash: "", pathname: "/", search: "" };
+  globalThis.history = { pushState() {}, replaceState() {} };
+
+  const resolvers = [];
+  globalThis.fetch = () =>
+    new Promise((resolve) => {
+      resolvers.push(resolve);
+    });
+  const section = new MiniEl("section");
+  const canvas = new MiniEl("canvas");
+  const stats = new MiniEl("span");
+  const status = new MiniEl("p");
+  const graph = initGraphView({ section, canvas, statsEl: stats, statusEl: status });
+  t.after(() => {
+    graph.dispose();
+    globalThis.document = origDoc;
+    globalThis.window = origWin;
+    globalThis.fetch = origFetch;
+    globalThis.location = origLoc;
+    globalThis.history = origHist;
+  });
+
+  // Open #1 -> close -> Open #2
+  graph.open();
+  graph.close();
+  graph.open();
+  assert.equal(resolvers.length, 2);
+
+  // Resolve #2 first (fresh data: 2 areas, 2 nodes)
+  resolvers[1]({
+    ok: true,
+    json: async () => ({
+      areas: [
+        { id: "a", name: "Area A" },
+        { id: "b", name: "Area B" },
+      ],
+      nodes: [
+        { id: "a:1", areaId: "a", label: "1", title: "Fresh 1", inDegree: 1 },
+        { id: "b:1", areaId: "b", label: "1", title: "Fresh 2", inDegree: 1 },
+      ],
+      edges: [],
+    }),
+  });
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.equal(stats.textContent, "영역 2 · 블록 2 · 교차 인용 0");
+
+  // Now resolve stale #1 late (1 area, 0 nodes) — MUST NOT overwrite #2!
+  resolvers[0]({
+    ok: true,
+    json: async () => ({
+      areas: [{ id: "stale", name: "Stale" }],
+      nodes: [],
+      edges: [],
+    }),
+  });
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.equal(stats.textContent, "영역 2 · 블록 2 · 교차 인용 0");
 });

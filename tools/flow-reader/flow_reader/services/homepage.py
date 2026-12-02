@@ -210,16 +210,37 @@ class HomeInventory:
                                      "local": reader_url(f"http://{LOOPBACK_HOST}:{profile['port']}/")})
                     probes[profile["id"]] = profile
                 pref = prefs.get(parent["id"], {})
-                raw_name = pref.get("name") if isinstance(pref.get("name"), str) else parent.get("name")
-                name = sanitize_project_name(raw_name)
-                viewer = pref.get("defaultViewer")
-                if viewer not in VALID_VIEWERS:
+                canonical_name = sanitize_project_name(parent.get("name"))
+                pref_name = pref.get("name") if isinstance(pref.get("name"), str) else None
+                base_name = pref.get("baseName") if isinstance(pref.get("baseName"), str) else None
+                if pref_name is not None:
+                    sanitized_pref = sanitize_project_name(pref_name)
+                    if base_name is not None and canonical_name != sanitize_project_name(base_name) and canonical_name != sanitized_pref:
+                        # Canonical profile was edited externally after project-prefs.json was written.
+                        name = canonical_name
+                    else:
+                        name = sanitized_pref
+                else:
+                    name = canonical_name
+
+                canonical_viewer = parent.get("defaultViewer")
+                pref_viewer = pref.get("defaultViewer")
+                base_viewer = pref.get("baseDefaultViewer")
+                if pref_viewer in VALID_VIEWERS:
+                    if (canonical_viewer in VALID_VIEWERS and base_viewer is not None
+                            and canonical_viewer != base_viewer and canonical_viewer != pref_viewer):
+                        viewer = canonical_viewer
+                    else:
+                        viewer = pref_viewer
+                else:
                     viewer = next((p.get("defaultViewer") for p in parent_children
                                    if p.get("defaultViewer") in VALID_VIEWERS), None)
-                if viewer not in VALID_VIEWERS:
-                    viewer = parent.get("defaultViewer")
+                    if viewer not in VALID_VIEWERS:
+                        viewer = canonical_viewer
                 default_viewer = viewer if viewer in VALID_VIEWERS else "html"
                 documents.append({"id": parent["id"], "name": name,
+                                  "canonicalName": canonical_name,
+                                  "canonicalViewer": canonical_viewer if canonical_viewer in VALID_VIEWERS else None,
                                   "defaultViewer": default_viewer,
                                   "projectRefKey": parent.get("projectRefKey"),
                                   "variants": variants,
@@ -246,32 +267,44 @@ class HomeInventory:
             raise ValueError("Expected name or defaultViewer")
         cleaned_name = sanitize_project_name(validate_project_name(name)) if name is not None else None
         cleaned_viewer = validate_default_viewer(default_viewer) if default_viewer is not None else None
+        # Never call observe() while holding self.lock: probe() workers acquire self.lock.
         with self.lock:
-            if not self.documents and self.checked is None:
-                self.observe()
+            needs_observe = not self.documents and self.checked is None
+        if needs_observe:
+            self.observe()
+        with self.lock:
             target = next((doc for doc in self.documents if doc["id"] == project_id), None)
             if target is None:
                 raise KeyError(f"Unknown project: {project_id}")
             data_dir = self._data_dir()
             persisted = _load_project_prefs(data_dir)
             entry = dict(persisted.get(project_id, {})) if isinstance(persisted.get(project_id), dict) else {}
+            synced_profiles = False
+            if data_dir is not None and (Path(data_dir).parent / "profiles.json").is_file():
+                _sync_parent_profile(data_dir, project_id, name=cleaned_name, default_viewer=cleaned_viewer)
+                synced_profiles = True
             if cleaned_name is not None:
                 entry["name"] = cleaned_name
+                entry["baseName"] = cleaned_name if synced_profiles else target.get("canonicalName", target["name"])
             if cleaned_viewer is not None:
                 entry["defaultViewer"] = cleaned_viewer
+                entry["baseDefaultViewer"] = cleaned_viewer if synced_profiles else target.get("canonicalViewer")
             persisted[project_id] = entry
             if data_dir is not None:
                 _save_project_prefs(data_dir, persisted)
-                _sync_parent_profile(data_dir, project_id, name=cleaned_name, default_viewer=cleaned_viewer)
             self._prefs[project_id] = dict(entry)
             if cleaned_name is not None:
                 target["name"] = cleaned_name
+                if synced_profiles:
+                    target["canonicalName"] = cleaned_name
                 if self.loaded is not None:
                     for parent in self.loaded[0]:
                         if parent.get("id") == project_id:
                             parent["name"] = cleaned_name
             if cleaned_viewer is not None:
                 target["defaultViewer"] = cleaned_viewer
+                if synced_profiles:
+                    target["canonicalViewer"] = cleaned_viewer
                 if self.loaded is not None:
                     for parent in self.loaded[0]:
                         if parent.get("id") == project_id:

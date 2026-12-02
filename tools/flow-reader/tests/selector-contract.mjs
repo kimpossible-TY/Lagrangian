@@ -3,7 +3,9 @@ export const shells = {
   home: [
     'id="documents"',
     'id="document-list"',
-    'id="document-search"',
+    'id="search-open"',
+    'id="search-input"',
+    'id="graph-open"',
     'id="reader-theme"',
     'id="settings-open"',
     'id="settings"',

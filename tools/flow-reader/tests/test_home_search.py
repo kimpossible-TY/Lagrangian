@@ -177,6 +177,50 @@ class HomeSearchTests(unittest.TestCase):
             status, _ = get(bad)
             self.assertEqual(status, 400, bad)
 
+    def test_symlink_outside_root_is_never_read_or_leaked(self):
+        outside = self.root / "outside-secret.typ"
+        outside.write_text("SECRET_OUTSIDE_TOKEN should never leak\n", encoding="utf-8")
+        (self.fallback_dir / "leak.typ").symlink_to(outside)
+        self.index.refresh_fallback("fourier-reader")
+        result = self.index.search("SECRET_OUTSIDE_TOKEN", local=True)
+        self.assertEqual(result["totalMatches"], 0)
+        self.assertEqual(result["groups"], [])
+
+    def test_repeated_queries_perform_zero_per_query_directory_walks(self):
+        from unittest.mock import patch
+        self.index.refresh_fallback()
+        with patch("flow_reader.services.home_search._iter_typ_files",
+                   side_effect=AssertionError("search() must not walk disk")) as walker:
+            first = self.index.search("Plancherel", local=True)
+            second = self.index.search("Plancherel", local=True)
+            third = self.index.search("Schwartz", local=True)
+        walker.assert_not_called()
+        self.assertEqual(first["totalMatches"], 1)
+        self.assertEqual(second["totalMatches"], 1)
+        self.assertEqual(third["totalMatches"], 1)
+
+    def test_title_search_preserves_default_viewer_and_utf16_match_offsets(self):
+        self.inventory.update_project("pde", default_viewer="pdf")
+        result = self.index.search("Partial Differential", scope="all", local=True)
+        self.assertEqual(len(result["groups"]), 1)
+        group = result["groups"][0]
+        self.assertTrue(group["titleMatch"])
+        self.assertEqual(group["defaultViewer"], "pdf")
+        self.assertTrue(group["url"].endswith("/p/pde/"))
+
+        body_result = self.index.search("Sobolev", scope="body", local=True)
+        self.assertIn("/d/pde-reader/#", body_result["groups"][0]["hits"][0]["url"])
+
+        # UTF-16 surrogate pair offset check: '😀' is 2 UTF-16 code units.
+        from flow_reader.services.home_search import _build_snippet
+        snippet, m_start, m_len = _build_snippet("😀 alpha query omega", 8, 5)
+        self.assertEqual(m_start, 9)
+        self.assertEqual(m_len, 5)
+        # Verify JS-style UTF-16 slicing produces exact 'query'.
+        utf16_bytes = snippet.encode("utf-16-le")
+        sliced = utf16_bytes[m_start * 2:(m_start + m_len) * 2].decode("utf-16-le")
+        self.assertEqual(sliced, "query")
+
 
 if __name__ == "__main__":
     unittest.main()

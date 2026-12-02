@@ -55,6 +55,35 @@ enum NativeTypstProseScanner {
     return passages
   }
 
+  static func projectSignature(root: String, entry: String, maxFiles: Int = 40) -> String {
+    let fm = FileManager.default
+    let rootURL = URL(fileURLWithPath: root, isDirectory: true)
+    var parts: [String] = [root, entry]
+    var count = 0
+    func collect(_ dir: URL, depth: Int) {
+      guard depth <= 3, count < maxFiles else { return }
+      guard let entries = try? fm.contentsOfDirectory(
+        at: dir,
+        includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isHiddenKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]
+      ) else { return }
+      for item in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+        guard count < maxFiles else { return }
+        guard let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isHiddenKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]),
+              values.isHidden != true, values.isSymbolicLink != true else { continue }
+        if values.isDirectory == true {
+          collect(item, depth: depth + 1)
+        } else if values.isRegularFile == true && item.pathExtension == "typ" {
+          count += 1
+          let mtime = values.contentModificationDate?.timeIntervalSince1970 ?? 0
+          let size = values.fileSize ?? 0
+          parts.append("\(item.path)|\(mtime)|\(size)")
+        }
+      }
+    }
+    collect(rootURL, depth: 0)
+    return parts.joined(separator: "\n")
+  }
+
   static func scanProject(root: String, maxFiles: Int = 40, maxBytesPerFile: Int = 256 * 1024) -> [Passage] {
     let fm = FileManager.default
     let rootURL = URL(fileURLWithPath: root, isDirectory: true)
@@ -220,13 +249,20 @@ final class NativeHomeSearchOverlayView: NSView, NSTextFieldDelegate {
   private let resultsContainer = FlippedOverlayContentView()
   private let emptyLabel = NSTextField(labelWithString: "")
 
+  private struct CachedProseEntry {
+    let signature: String
+    let passages: [NativeTypstProseScanner.Passage]
+  }
+
   private(set) var isOpen = false
   private(set) var filter: Filter = .all
   private(set) var results: [NativeHomeSearchResult] = []
   private var selectedIndex: Int = 0
   private var profiles: [Profile] = []
-  private var proseCache: [String: [NativeTypstProseScanner.Passage]] = [:]
-  private var scanningIDs: Set<String> = []
+  private var proseCache: [String: CachedProseEntry] = [:]
+  private var activeScanSignatures: [String: String] = [:]
+  private var activeScanGenerations: [String: UInt64] = [:]
+  private var scanGeneration: UInt64 = 0
   private let scanQueue = DispatchQueue(label: "lagrangian.home.search.scan", qos: .userInitiated)
   private var rowViews: [SearchResultRowView] = []
   private var observation: NativeDesignObservation?
@@ -301,6 +337,7 @@ final class NativeHomeSearchOverlayView: NSView, NSTextFieldDelegate {
 
   func open(profiles: [Profile], initialQuery: String? = nil) {
     self.profiles = profiles
+    pruneRemovedProfiles()
     if let initialQuery { searchField.stringValue = initialQuery }
     isOpen = true
     isHidden = false
@@ -328,24 +365,44 @@ final class NativeHomeSearchOverlayView: NSView, NSTextFieldDelegate {
 
   func updateProfiles(_ profiles: [Profile]) {
     self.profiles = profiles
+    pruneRemovedProfiles()
     if isOpen {
       recomputeResults()
       warmProseCacheIfNeeded()
     }
   }
 
+  private func pruneRemovedProfiles() {
+    let validIDs = Set(profiles.map(\.id))
+    for id in proseCache.keys where !validIDs.contains(id) {
+      proseCache.removeValue(forKey: id)
+      activeScanSignatures.removeValue(forKey: id)
+      activeScanGenerations.removeValue(forKey: id)
+    }
+  }
+
   private func warmProseCacheIfNeeded() {
     for profile in profiles {
-      if proseCache[profile.id] != nil || scanningIDs.contains(profile.id) { continue }
-      scanningIDs.insert(profile.id)
+      let signature = NativeTypstProseScanner.projectSignature(root: profile.root, entry: profile.entry)
+      if proseCache[profile.id]?.signature == signature { continue }
+      if proseCache[profile.id] != nil {
+        proseCache.removeValue(forKey: profile.id)
+      }
+      if activeScanSignatures[profile.id] == signature { continue }
+      scanGeneration &+= 1
+      let generation = scanGeneration
       let id = profile.id
       let root = profile.root
+      activeScanSignatures[id] = signature
+      activeScanGenerations[id] = generation
       scanQueue.async { [weak self] in
         let passages = NativeTypstProseScanner.scanProject(root: root)
         DispatchQueue.main.async {
           guard let self else { return }
-          self.scanningIDs.remove(id)
-          self.proseCache[id] = passages
+          guard self.activeScanGenerations[id] == generation, self.activeScanSignatures[id] == signature else { return }
+          self.activeScanGenerations.removeValue(forKey: id)
+          self.activeScanSignatures.removeValue(forKey: id)
+          self.proseCache[id] = CachedProseEntry(signature: signature, passages: passages)
           if self.isOpen && !self.query.isEmpty {
             self.recomputeResults()
           }
@@ -366,7 +423,7 @@ final class NativeHomeSearchOverlayView: NSView, NSTextFieldDelegate {
         if filter != .bodyOnly && profile.displayName.localizedCaseInsensitiveContains(q) {
           matched.append(NativeHomeSearchResult(profile: profile, kind: .title, sectionTitle: nil, snippet: profile.displayName))
         }
-        if filter != .titleOnly, let passages = proseCache[profile.id] {
+        if filter != .titleOnly, let passages = proseCache[profile.id]?.passages {
           var bodyCount = 0
           for passage in passages {
             guard bodyCount < 4 else { break }

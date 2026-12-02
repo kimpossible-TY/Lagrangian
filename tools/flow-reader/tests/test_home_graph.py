@@ -200,6 +200,28 @@ class HomeGraphTests(unittest.TestCase):
         conn.close()
         self.assertEqual(resp.status, 200)
 
+    def test_symlink_outside_root_and_string_comment_mentions_are_ignored(self):
+        outside = self.root / "outside-graph.typ"
+        outside.write_text("$ z = 0 $ <eq:outside-secret>\n", encoding="utf-8")
+        (self.fourier_dir / "leak.typ").symlink_to(outside)
+
+        labels, internal, cross = scan_typst_graph(
+            "= Intro <sec:intro>\n"
+            "#let example = \"@thm:target\"\n"
+            "// @thm:target\n"
+            "/* @thm:target */\n"
+            "`@thm:target`\n"
+            "#theorem[Statement] <thm:target>\n"
+        )
+        self.assertIn("thm:target", labels)
+        self.assertEqual(internal, [])
+        self.assertEqual(cross, [])
+
+        data = self.index.graph(local=True)
+        node_ids = {n["id"] for n in data["nodes"]}
+        self.assertNotIn("fourier::eq:outside-secret", node_ids)
+        self.assertNotIn("outside-secret", json.dumps(data))
+
 
 if __name__ == "__main__":
     unittest.main()

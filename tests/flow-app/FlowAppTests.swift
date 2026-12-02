@@ -1992,6 +1992,14 @@ struct FlowAppTests {
       try """
       = PDE
       $ Delta u = 0 $ <eq:laplace>
+      $ u_t = Delta u $ <eq:heat>
+      $ x = 0 $ <eq:fake>
+      $ y = 0 $ <eq:commented>
+      $ z = 0 $ <eq:blockcommented>
+      #theorem[
+        Using @eq:heat and "quoted @eq:fake" // @eq:commented
+        /* @eq:blockcommented */
+      ] <thm:energy>
       By @eq:laplace and #project-ref("other-key", <thm:fourier>). <thm:harmonic>
       <flow-native-annotation-1>
       <mannot-scope-9>
@@ -2009,12 +2017,51 @@ struct FlowAppTests {
       check(!graph.nodes.contains { $0.label.hasPrefix("flow-native-annotation-") || $0.label.hasPrefix("mannot-scope-") }, "mannot tags excluded")
       check(graph.edges.contains { $0.crossProject && $0.targetID == "\(g2.id)::thm:fourier" }, "cross-project edge extracted")
       check(graph.edges.contains { !$0.crossProject && $0.targetID == "\(g1.id)::eq:laplace" }, "internal @label edge extracted")
+      check(graph.edges.contains { !$0.crossProject && $0.sourceID == "\(g1.id)::thm:energy" && $0.targetID == "\(g1.id)::eq:heat" }, "multiline block trailing label attributes internal mention")
+      check(!graph.edges.contains { $0.targetID == "\(g1.id)::eq:fake" }, "quoted string literal @mention must be ignored")
+      check(!graph.edges.contains { $0.targetID == "\(g1.id)::eq:commented" }, "line comment @mention must be ignored")
+      check(!graph.edges.contains { $0.targetID == "\(g1.id)::eq:blockcommented" }, "block comment @mention must be ignored")
 
-      // 4. Graph view toggle via header button and back button
+      // 4. Graph view toggle via header button, back button, and node anchor deep-link propagation
       home.toggleGraphMode()
       check(home.isGraphMode && !home.graphView.isHidden && home.scrollView.isHidden, "graph mode opens")
+      home.graphView.setGraphDataForTesting(graph, profiles: [g1, g2])
+      let laplaceNode = graph.nodes.first { $0.label == "eq:laplace" }!
+      var openedAnchor: (String, Bool, String)?
+      let originalAnchorHandler = home.onOpenAnchor
+      home.onOpenAnchor = { p, anchor, isPDF in
+        openedAnchor = (p.id, isPDF, anchor)
+        originalAnchorHandler?(p, anchor, isPDF)
+      }
+      home.graphView.selectNodeForTesting(laplaceNode)
+      home.graphView.openSelectedDocumentForTesting(openPDF: false)
+      check(openedAnchor?.0 == g1.id && openedAnchor?.1 == false && openedAnchor?.2 == "eq:laplace", "graph node deep-link propagates exact label anchor")
+      check(delegate.pendingOpenAnchor == "eq:laplace", "FlowApp stores pending anchor for native reader")
+      check(!home.isGraphMode && home.graphView.isHidden && !home.scrollView.isHidden, "opening graph node returns to library")
+      home.onOpenAnchor = originalAnchorHandler
+      home.toggleGraphMode()
       home.graphView.backButton.performClick(nil)
       check(!home.isGraphMode && home.graphView.isHidden && !home.scrollView.isHidden, "back button returns to library")
+
+      // 4b. Search overlay proseCache invalidation when source file changes
+      let cacheDir = root.appendingPathComponent("search-cache-test")
+      try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+      let cacheFile = cacheDir.appendingPathComponent("main.typ")
+      try "= Intro\nInitial alphaSearchToken prose.".write(to: cacheFile, atomically: true, encoding: .utf8)
+      var cacheProfile = profile; cacheProfile.root = cacheDir.path; cacheProfile.entry = "main.typ"
+      home.searchOverlay.open(profiles: [cacheProfile], initialQuery: "alphaSearchToken")
+      waitUntil("initial prose scan completes") {
+        home.searchOverlay.results.contains { $0.kind == .body && $0.snippet.contains("alphaSearchToken") }
+      }
+      try "= Intro\nUpdated betaSearchTokenLonger prose content.".write(to: cacheFile, atomically: true, encoding: .utf8)
+      home.searchOverlay.open(profiles: [cacheProfile], initialQuery: "betaSearchTokenLonger")
+      waitUntil("invalidated prose cache rescans updated file") {
+        home.searchOverlay.results.contains { $0.kind == .body && $0.snippet.contains("betaSearchTokenLonger") }
+      }
+      home.searchOverlay.searchField.stringValue = "alphaSearchToken"
+      home.searchOverlay.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+      check(!home.searchOverlay.results.contains { $0.kind == .body }, "stale prose token removed after invalidation")
+      home.searchOverlay.close()
 
       // 5. 3-zone project popover: PDF row text, inline rename, and defaultViewer persist without service restart
       let beforeActions = services.actions.count

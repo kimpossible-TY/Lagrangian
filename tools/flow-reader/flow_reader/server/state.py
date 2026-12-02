@@ -279,6 +279,47 @@ class ReaderState:
                 self._schedule_source_map_recovery()
         if cancellation is not None:
             cancellation.cancel()
+        if accepted:
+            try:
+                self._atomic_write_bytes(
+                    self.output / "snapshot-meta.json",
+                    (json.dumps({
+                        "schemaVersion": 1,
+                        "inputs": inputs,
+                        "dependencies": sorted(self.dependencies),
+                    }, ensure_ascii=False) + "\n").encode("utf-8"),
+                )
+            except OSError:
+                pass
+
+    def try_restore_snapshot(self):
+        """Reuse unchanged persisted output/ snapshot bundle on startup without recompiling."""
+        meta_path = self.output / "snapshot-meta.json"
+        if not (meta_path.is_file() and (self.output / "report.json").is_file()
+                and (self.output / "document.html").is_file()):
+            return False
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if (not isinstance(meta, dict) or meta.get("schemaVersion") != 1
+                    or not isinstance(meta.get("inputs"), str)
+                    or not isinstance(meta.get("dependencies"), list)
+                    or any(not isinstance(dep, str) for dep in meta["dependencies"])):
+                return False
+            deps = set(meta["dependencies"])
+            before = source_signature(self.project, deps)
+            current_inputs = input_fingerprint(self.project, deps)
+            if current_inputs != meta["inputs"]:
+                return False
+            self.dependencies = deps
+            self.load_result(before)
+            with self.lock:
+                restored = bool(self.revision and self.bundle)
+                if restored:
+                    self.watch_stamp = before
+                    self.compiling = False
+            return restored
+        except (OSError, ValueError, TypeError, KeyError):
+            return False
 
     def _cancel_source_map_recovery(self):
         """Revoke under self.lock; the caller waits for teardown outside it."""

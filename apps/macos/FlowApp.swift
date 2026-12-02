@@ -65,6 +65,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
   private var nativeReadSessionToken = 0
   private var nativeSessionOriginProfileID: String?
   private var pendingOpenInPDF = false
+  private(set) var pendingOpenAnchor: String?
   var offlineWindow: NativeReaderWindowController?
   var nativeReadOverride: ReadingSessionController.NativeRead?
   let environment: AppEnvironment
@@ -284,6 +285,13 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     nativeSessionOriginProfileID = profile.id
     let openInPDF = pendingOpenInPDF || profile.normalizedDefaultViewer == "pdf"
     pendingOpenInPDF = false
+    let anchor = pendingOpenAnchor
+    pendingOpenAnchor = nil
+    if let anchor, !anchor.isEmpty {
+      window.pendingCrossProjectTarget = CrossProjectNavigationEntry(
+        profileID: profile.id, documentTitle: profile.displayName,
+        anchor: anchor, blockID: nil, scrollOffset: 0)
+    }
     let openCancel = window.open(profile, progress: progress)
     if openInPDF { try? window.setMode(.originalPages) }
     activeNativeReadCancel = bindNativeReaderClose(window, cancel: openCancel)
@@ -696,6 +704,9 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     homeView.onSearch = { [weak self] in self?.updateLibrary() }
     homeView.onOpen = { [weak self] profile in self?.performCardAction(.native, profile: profile) }
     homeView.onOpenPDF = { [weak self] profile in self?.performCardAction(.pdf, profile: profile) }
+    homeView.onOpenAnchor = { [weak self] profile, anchor, openPDF in
+      self?.openProfileAtAnchor(profile, anchor: anchor, openPDF: openPDF)
+    }
     homeView.onRefresh = { [weak self] in self?.refreshHomeStatus() }
     homeView.onUpdateMetadata = { [weak self] profile, name, viewer in
       self?.updateProjectMetadata(profile: profile, name: name, defaultViewer: viewer)
@@ -1075,6 +1086,10 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
       guard let self else { return }
       self.settings = next; self.populate(); self.selectingProfile = false; execute()
     })
+  }
+  func openProfileAtAnchor(_ profile: Profile, anchor: String, openPDF: Bool = false) {
+    pendingOpenAnchor = anchor
+    performCardAction(openPDF ? .pdf : .native, profile: profile)
   }
   func updateProjectMetadata(profile: Profile, name: String?, defaultViewer: String?) {
     guard !mutating else { return }

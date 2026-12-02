@@ -408,6 +408,7 @@ export function initGraphView({
   let movedDuringDrag = false;
   let rafId = 0;
   let fetchController = null;
+  let fetchGeneration = 0;
   let dirty = true;
 
   function setFilter(nextMode) {
@@ -758,17 +759,19 @@ export function initGraphView({
 
   async function loadGraph() {
     if (fetchController) fetchController.abort();
-    fetchController = new AbortController();
+    const controller = new AbortController();
+    fetchController = controller;
+    const requestId = ++fetchGeneration;
     if (statusEl) statusEl.textContent = "연결 그래프를 불러오는 중…";
     try {
       const response = await fetch("/api/home/graph", {
         method: "GET",
         cache: "no-store",
-        signal: fetchController.signal,
+        signal: controller.signal,
       });
       if (!response.ok) throw new Error("graph load failed");
       const data = await response.json();
-      if (fetchController.signal.aborted) return;
+      if (requestId !== fetchGeneration || !visible || controller.signal.aborted) return;
       layout = computeClusterLayout(data);
       if (statsEl) {
         const aCount = layout.areas.length;
@@ -783,8 +786,10 @@ export function initGraphView({
       }
       fitToView();
     } catch (err) {
-      if (err?.name === "AbortError") return;
+      if (requestId !== fetchGeneration || !visible || err?.name === "AbortError") return;
       if (statusEl) statusEl.textContent = "그래프 데이터를 불러오지 못했습니다.";
+    } finally {
+      if (fetchController === controller) fetchController = null;
     }
   }
 
@@ -807,6 +812,11 @@ export function initGraphView({
     if (!visible) return;
     visible = false;
     section.hidden = true;
+    fetchGeneration++;
+    if (fetchController) {
+      fetchController.abort();
+      fetchController = null;
+    }
     if (rafId) {
       window.cancelAnimationFrame(rafId);
       rafId = 0;
@@ -950,7 +960,11 @@ export function initGraphView({
     close,
     isOpen: () => visible,
     dispose() {
-      if (fetchController) fetchController.abort();
+      fetchGeneration++;
+      if (fetchController) {
+        fetchController.abort();
+        fetchController = null;
+      }
       if (rafId) window.cancelAnimationFrame(rafId);
       themeObserver?.disconnect();
       canvas.removeEventListener("pointerdown", onPointerDown);

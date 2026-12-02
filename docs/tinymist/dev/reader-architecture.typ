@@ -646,3 +646,39 @@ runner generate isolated semantic/PDF inputs and compile with an isolated
 module cache. Five offscreen cases exercise drawer, notifications, toolbar/mode/
 brand, bottom tools and keyboard/PDF paths. They do not assert interactive GUI,
 installed-layout, VoiceOver or live service acceptance.
+
+= Homepage UX, prose search and constellation graph
+
+`services/manager.py` auto-provisions managed Web (`/d/<id>/`) and PDF (`/p/<id>/`)
+routes in `shared` mode for every valid parent profile in `profiles.json`, treating
+`reader/config.json` `services` entries as optional per-project overrides
+(`semanticCanvases`, `extraFonts`, `defaultViewer`) rather than a manual allow-list.
+`server/cli.py` bounds startup prewarming across all mounted documents through a
+`ThreadPoolExecutor` (`PREWARM_WORKERS`) in `ReaderRuntime.start()`, reusing unchanged
+persisted snapshots and attaching `watch()` once compiled.
+
+`services/homepage.py` strips legacy `Typst always preview · ` prefixes on projection
+without mutating stable profile IDs, ports or LaunchAgent labels, projects per-project
+`defaultViewer` (`"html"` or `"pdf"`), and applies atomic display-name/viewer updates
+in memory and `project-prefs.json` without restarting running compilers. `server/home.py`
+and `services/home_account.py` allow `POST /api/home/session` (`purpose: "project-settings"`)
+and `POST /api/home/projects/<id>` on both `admin` (loopback) and `proxy` (Tailscale HTTPS)
+ingresses under exact `Host`, exact `Origin`, `application/json`, and scoped CSRF guards,
+while keeping OAuth and `/api/home/account` management authority strictly local-only.
+
+`services/home_search.py` owns `HomeSearchIndex` (`GET /api/home/search`): a
+revision-cached Unicode NFC + casefold in-memory index over `AcceptedSnapshot.bundle.passages`
+with a `source_map.markup_ranges` prose-only fallback for uncompiled documents, excluding
+Typst keywords, comments, function calls and canvas frames. `services/home_graph.py` owns
+`HomeGraphIndex` (`GET /api/home/graph`): a 3-layer math-block and mention graph
+(project `areas`, labeled math-block/equation `nodes` excluding internal `mannot` tags and
+sized by `inDegree`, and directed `@label` internal + `#project-ref` cross-area `edges`).
+
+On Web Viewer Home, `web/home/icons.js`, `web/home/pull-refresh.js`, `web/home/search.js`
+and `web/home/graph.js` (explicitly listed in `web/home-assets.json`) own the bespoke
+24×24 (`1.5px`-stroke) icon factories (`Vernier` slider, `∫≡` Folio `PDF`, Constellation
+Graph), top orbital pull-to-refresh gesture, command-palette search overlay, and `/graph`
+`<canvas>` constellation view. On macOS, `apps/macos/NativeBrandMark.swift`,
+`NativeHomeView.swift`, `NativeHomeSearchOverlay.swift` and `NativeHomeGraphView.swift`
+(registered in `apps/macos/sources.json`) provide native parity alongside
+`Profiles.swift` prefix normalization and `ProjectService.updateMetadata`.
