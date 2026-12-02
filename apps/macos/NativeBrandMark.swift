@@ -109,6 +109,158 @@ enum NativeBrandMark {
             return true
         }
     }
+    static func searchLoupeImage(pointSize: CGFloat = 20, active: Bool = false, preferences: NativeAppDesign.Preferences) -> NSImage {
+        let palette = NativeAppDesign.palette(preferences)
+        return NSImage(size: NSSize(width: pointSize, height: pointSize), flipped: true) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.saveGState(); defer { context.restoreGState() }
+            context.translateBy(x: rect.minX, y: rect.minY)
+            context.scaleBy(x: rect.width / 24, y: rect.height / 24)
+            context.setLineCap(.round); context.setLineJoin(.round)
+            let primary = active ? palette.accent : palette.ink
+            context.setStrokeColor(primary.cgColor)
+            context.setLineWidth(1.5)
+            context.strokeEllipse(in: CGRect(x: 4.4, y: 4.4, width: 12.0, height: 12.0))
+            context.move(to: CGPoint(x: 14.9, y: 14.9))
+            context.addLine(to: CGPoint(x: 19.9, y: 19.9))
+            context.strokePath()
+            context.setStrokeColor(palette.accent.cgColor)
+            context.setLineWidth(1.35)
+            context.addArc(center: CGPoint(x: 10.4, y: 10.4), radius: 3.4,
+                           startAngle: -.pi * 0.82, endAngle: -.pi * 0.34, clockwise: false)
+            context.strokePath()
+            return true
+        }
+    }
+    static func constellationGraphImage(pointSize: CGFloat = 20, active: Bool = false, preferences: NativeAppDesign.Preferences) -> NSImage {
+        let palette = NativeAppDesign.palette(preferences)
+        return NSImage(size: NSSize(width: pointSize, height: pointSize), flipped: true) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.saveGState(); defer { context.restoreGState() }
+            context.translateBy(x: rect.minX, y: rect.minY)
+            context.scaleBy(x: rect.width / 24, y: rect.height / 24)
+            context.setLineCap(.round); context.setLineJoin(.round)
+            let hub = CGPoint(x: 12.2, y: 12.4)
+            let satellites = [
+                CGPoint(x: 5.8, y: 6.4),
+                CGPoint(x: 18.2, y: 5.8),
+                CGPoint(x: 6.6, y: 18.0),
+                CGPoint(x: 18.4, y: 17.6),
+            ]
+            let strokeColor = active ? palette.accent : palette.ink
+            context.setStrokeColor(strokeColor.withAlphaComponent(0.78).cgColor)
+            context.setLineWidth(1.4)
+            for node in satellites {
+                context.move(to: hub); context.addLine(to: node)
+            }
+            context.move(to: satellites[0]); context.addLine(to: satellites[1])
+            context.strokePath()
+            for node in satellites {
+                let r: CGFloat = 2.0
+                context.setFillColor(palette.panel.cgColor)
+                context.setStrokeColor(strokeColor.cgColor)
+                context.setLineWidth(1.4)
+                context.addEllipse(in: CGRect(x: node.x - r, y: node.y - r, width: r * 2, height: r * 2))
+                context.drawPath(using: .fillStroke)
+            }
+            let hr: CGFloat = 2.6
+            context.setFillColor(palette.accent.cgColor)
+            context.setStrokeColor(strokeColor.cgColor)
+            context.setLineWidth(1.3)
+            context.addEllipse(in: CGRect(x: hub.x - hr, y: hub.y - hr, width: hr * 2, height: hr * 2))
+            context.drawPath(using: .fillStroke)
+            return true
+        }
+    }
+    static func vernierSliderImage(pointSize: CGFloat = 20, active: Bool = false, preferences: NativeAppDesign.Preferences) -> NSImage {
+        let palette = NativeAppDesign.palette(preferences)
+        return NSImage(size: NSSize(width: pointSize, height: pointSize), flipped: true) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.saveGState(); defer { context.restoreGState() }
+            context.translateBy(x: rect.minX, y: rect.minY)
+            context.scaleBy(x: rect.width / 24, y: rect.height / 24)
+            context.setLineCap(.round); context.setLineJoin(.round)
+            let trackColor = active ? palette.accent : palette.ink
+            context.setStrokeColor(trackColor.cgColor)
+            context.setLineWidth(1.5)
+            // Upper calibrated track
+            context.move(to: CGPoint(x: 4.0, y: 8.2)); context.addLine(to: CGPoint(x: 6.8, y: 8.2))
+            context.move(to: CGPoint(x: 11.6, y: 8.2)); context.addLine(to: CGPoint(x: 20.0, y: 8.2))
+            // Lower calibrated track
+            context.move(to: CGPoint(x: 4.0, y: 15.8)); context.addLine(to: CGPoint(x: 12.6, y: 15.8))
+            context.move(to: CGPoint(x: 17.4, y: 15.8)); context.addLine(to: CGPoint(x: 20.0, y: 15.8))
+            context.strokePath()
+            // Subtle vernier reference ticks
+            context.setStrokeColor(trackColor.withAlphaComponent(0.45).cgColor)
+            context.setLineWidth(1.1)
+            for tickX: CGFloat in [14.8, 17.4] {
+                context.move(to: CGPoint(x: tickX, y: 6.9)); context.addLine(to: CGPoint(x: tickX, y: 9.5))
+            }
+            for tickX: CGFloat in [6.8, 9.4] {
+                context.move(to: CGPoint(x: tickX, y: 14.5)); context.addLine(to: CGPoint(x: tickX, y: 17.1))
+            }
+            context.strokePath()
+            // Upper phase node (hollow panel fill, accent/ink stroke)
+            context.setFillColor(palette.panel.cgColor)
+            context.setStrokeColor(active ? palette.accent.cgColor : palette.ink.cgColor)
+            context.setLineWidth(1.5)
+            context.addEllipse(in: CGRect(x: 6.8, y: 5.8, width: 4.8, height: 4.8))
+            context.drawPath(using: .fillStroke)
+            // Lower phase node (accent fill)
+            context.setFillColor(palette.accent.cgColor)
+            context.setStrokeColor(trackColor.cgColor)
+            context.setLineWidth(1.3)
+            context.addEllipse(in: CGRect(x: 12.6, y: 13.4, width: 4.8, height: 4.8))
+            context.drawPath(using: .fillStroke)
+            return true
+        }
+    }
+    static func pdfFolioImage(pointSize: CGFloat = 20, preferences: NativeAppDesign.Preferences) -> NSImage {
+        let palette = NativeAppDesign.palette(preferences)
+        return NSImage(size: NSSize(width: pointSize, height: pointSize), flipped: true) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.saveGState(); defer { context.restoreGState() }
+            context.translateBy(x: rect.minX, y: rect.minY)
+            context.scaleBy(x: rect.width / 24, y: rect.height / 24)
+            context.setLineCap(.round); context.setLineJoin(.round)
+            // Folded page silhouette
+            let page = CGMutablePath()
+            page.move(to: CGPoint(x: 5.2, y: 3.4))
+            page.addLine(to: CGPoint(x: 13.8, y: 3.4))
+            page.addLine(to: CGPoint(x: 18.8, y: 8.4))
+            page.addLine(to: CGPoint(x: 18.8, y: 20.6))
+            page.addLine(to: CGPoint(x: 5.2, y: 20.6))
+            page.closeSubpath()
+            context.setFillColor(palette.panel.cgColor)
+            context.setStrokeColor(palette.ink.cgColor)
+            context.setLineWidth(1.5)
+            context.addPath(page)
+            context.drawPath(using: .fillStroke)
+            // Dog-ear fold crease
+            context.move(to: CGPoint(x: 13.8, y: 3.4))
+            context.addLine(to: CGPoint(x: 13.8, y: 8.4))
+            context.addLine(to: CGPoint(x: 18.8, y: 8.4))
+            context.strokePath()
+            // Subtle integral glyph ∫ in accent
+            let integral = CGMutablePath()
+            integral.move(to: CGPoint(x: 10.6, y: 10.6))
+            integral.addCurve(to: CGPoint(x: 9.3, y: 14.0), control1: CGPoint(x: 9.4, y: 10.6), control2: CGPoint(x: 9.5, y: 12.4))
+            integral.addCurve(to: CGPoint(x: 8.0, y: 17.4), control1: CGPoint(x: 9.1, y: 15.6), control2: CGPoint(x: 9.2, y: 17.4))
+            context.setStrokeColor(palette.accent.cgColor)
+            context.setLineWidth(1.45)
+            context.addPath(integral)
+            context.strokePath()
+            // Subtle equivalence triple bar ≡
+            context.setStrokeColor(palette.ink.withAlphaComponent(0.85).cgColor)
+            context.setLineWidth(1.25)
+            for y: CGFloat in [12.1, 14.1, 16.1] {
+                context.move(to: CGPoint(x: 12.2, y: y))
+                context.addLine(to: CGPoint(x: 16.0, y: y))
+            }
+            context.strokePath()
+            return true
+        }
+    }
     /// Monochrome menu-bar adapter of the canonical path. AppKit supplies its tint.
     static func statusImage(phase: Phase) -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rect in

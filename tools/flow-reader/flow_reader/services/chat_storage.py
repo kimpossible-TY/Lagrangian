@@ -5,7 +5,8 @@ import json
 import os
 from pathlib import Path
 import stat
-import tempfile
+
+from flow_reader.services.home_shared import atomic_write_json
 
 
 DEFAULT_CHAT_DATA = Path.home() / "Library/Application Support/Lagrangian/paragraph-chat"
@@ -78,12 +79,4 @@ def read_json(path, default):
 
 
 def write_json(path, data):
-    fd, temporary = tempfile.mkstemp(prefix=".chat-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, ensure_ascii=False)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    atomic_write_json(path, data, mode=0o600, prefix=".chat-", indent=None, trailing_newline=False)

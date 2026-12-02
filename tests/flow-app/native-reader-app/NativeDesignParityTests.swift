@@ -105,6 +105,23 @@ private final class ReviewFixtureCell: NSTextAttachmentCell {
             originalPages: { context in .init(publication: publication(context, bytes), data: bytes) }, show: false, avoidActivation: true, fixtureMode: true)
         defer { host.dispose() }
         let profile = Profile(id: "parity", name: "Parity", root: output.path, entry: "main.typ", fonts: [], packages: "", port: 23620, publicURL: "", label: "owned.parity")
+        if scenario == "graph-pdf-destination" {
+            _ = host.open(profile, originalPage: 1) { _ in }
+            try host.setMode(.originalPages)
+            try await until { host.visibleMode == .originalPages && host.originalPageView.isPreparedForPaint }
+            try check(host.originalPageView.store.pageIndex == 1, "PDF opens at the published page")
+            try host.originalPageView.jump(to: 0)
+            try await until { host.originalPageView.isPreparedForPaint }
+            let firstSnapshot = host.originalPageView.store.accepted?.id
+            host.refresh()
+            try await until {
+                host.session.state == .reading && host.originalPageView.isPreparedForPaint
+                    && host.originalPageView.store.accepted?.id != firstSnapshot
+            }
+            try check(host.originalPageView.store.pageIndex == 0, "the initial destination is consumed")
+            print("graph-pdf-destination: 2 assertions; offscreen AppKit only")
+            return
+        }
         _ = host.open(profile) { _ in }
         try await until { host.session.state == .reading && host.textView.renderKey != nil && host.textView.renderKey == host.textView.requestedRenderKey }
         let chrome = host.hostWindow, window = chrome.window!, root = window.contentView!

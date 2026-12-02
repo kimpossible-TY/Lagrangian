@@ -681,31 +681,34 @@ test("delivered render callback retries clamped boundary returns after section m
   }
 });
 
-test("Homepage delivered explicit-open handlers reset both records, including alternative menu items", async () => {
+test("Homepage delivered explicit-open handlers reset both records, including popover PDF launch", async () => {
   const source = readFileSync(new URL("../web/home/home.js", import.meta.url), "utf8");
-  // Execute the actual registration block for both emitted document destinations.
-  const helper = source.slice(source.indexOf('function resetCrossProjectReturn()'), source.indexOf('// Leave already ordered nodes'));
-  const block = source.slice(source.indexOf('      link.addEventListener("click"'), source.indexOf('      entry = { link, item };'));
-  const dropdownListener = source.match(/alternatives\.addEventListener\("wa-select", resetCrossProjectReturn\);/u)?.[0];
-  assert.ok(block.includes('item.addEventListener'));
-  assert.ok(dropdownListener);
+  const helperStart = source.indexOf("function resetCrossProjectReturn()");
+  const helperEnd = source.indexOf("function reconcileChildren", helperStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const helper = source.slice(helperStart, helperEnd);
+  assert.ok(source.includes('primaryLink.addEventListener("click", resetCrossProjectReturn);'));
+  const pdfBlockStart = source.indexOf('pdfRow.addEventListener("click"');
+  const pdfBlockEnd = source.indexOf("// Zone 3:", pdfBlockStart);
+  assert.ok(pdfBlockStart >= 0 && pdfBlockEnd > pdfBlockStart);
+  const pdfBlock = source.slice(pdfBlockStart, pdfBlockEnd);
+  assert.ok(pdfBlock.includes("resetCrossProjectReturn()"));
+  assert.ok(source.includes("onNavigate: resetCrossProjectReturn"));
   const f = setup();
-  const item = f.doc.createElement("wa-dropdown-item");
-  const alternatives = f.doc.createElement("wa-dropdown");
-  alternatives.append(item);
-  new Function("link", "item", "alternatives", "sessionStorage", `${helper}\n${block}\n${dropdownListener}`)(f.link, item, alternatives, f.storage);
-  for (const node of [f.link, item]) {
+  const pdfRow = f.doc.createElement("a");
+  new Function(
+    "primaryLink",
+    "pdfRow",
+    "closeOpenPopover",
+    "sessionStorage",
+    `${helper}\nprimaryLink.addEventListener("click", resetCrossProjectReturn);\n${pdfBlock}`,
+  )(f.link, pdfRow, () => {}, f.storage);
+  for (const target of [f.link, pdfRow]) {
     f.stack.push(origin);
     f.stack.savePending(origin, "r");
     assert.equal(f.values.size, 2);
-    await node.emit("click");
+    await target.emit("click");
     assert.equal(f.values.size, 0);
-  }
-  for (const key of ["Enter", " "]) {
-    f.stack.push(origin);
-    f.stack.savePending(origin, "r");
-    assert.equal(f.values.size, 2);
-    await alternatives.emit("wa-select", { detail: { item, sourceEvent: { key } } });
     assert.equal(f.storage.getItem(CROSS_PROJECT_RETURN_KEY), null);
     assert.equal(f.storage.getItem(CROSS_PROJECT_PENDING_KEY), null);
   }

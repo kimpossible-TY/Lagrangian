@@ -105,6 +105,8 @@ def _audit_artifact(artifact: bytes, diagnostic: str, work: Path, kernel, cancel
 def compile_project(project: Project, output: Path, *, geometry: dict | None = None,
                     canvases: dict | None = None, decorations: dict | None = None,
                     map_sources: bool = True, cancellation=None) -> dict:
+    if cancellation is not None:
+        cancellation.check()
     root = project.root.resolve()
     entry = project.relative_entry()
     started = time.monotonic()
@@ -132,6 +134,8 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
                 if not accepted:
                     pre_audited = None
                     result = retry(request)
+        if cancellation is not None:
+            cancellation.check()
         document_compile_seconds = round(time.monotonic() - compile_started, 3)
         (output / "compile.log").write_text(result.stderr)
         timings = {"documentCompileSeconds": document_compile_seconds}
@@ -188,9 +192,12 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
                 timings["sourceMapSeconds"] = round(time.monotonic() - sm_started, 3)
                 report.update(mapped)
             report["revision"] = revision
-            (work / "document.html").replace(output / "document.html")
         else:
             report["contentGatePassed"] = False
+        if cancellation is not None:
+            cancellation.check()
+        if result.returncode == 0:
+            (work / "document.html").replace(output / "document.html")
         report.update(elapsedSeconds=round(time.monotonic() - started, 3), compiledAt=time.time())
         (output / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
         return report

@@ -7,11 +7,15 @@ import signal
 import tempfile
 import time
 import threading
+from types import SimpleNamespace
 
 from test_homepage import FakeAuth, FakeManager, FakeProvider
+from flow_reader.document.sections import split_document
 from flow_reader.server.home import handler_for_home
 from flow_reader.services.homepage import HomeInventory
 from flow_reader.services.home_account import HomeAccount
+from flow_reader.services.home_graph import HomeGraphIndex
+from flow_reader.services.home_search import HomeSearchIndex
 
 
 def main():
@@ -23,7 +27,18 @@ def main():
         inventory.started = time.time()
         account = HomeAccount(auth, provider)
         token = secrets.token_hex(16)
-        base = handler_for_home(inventory, account, capability="fixture-host-proof")
+        bundle = split_document(
+            '<html><body><h1 id="heat">Heat Equation</h1>'
+            '<div data-flow-label="thm:energy" id="thm:energy"><p id="energy">'
+            'Energy decays under heat flow. Straße is a test term.</p></div></body></html>',
+            "browser-test",
+        )
+        documents = {"html1": SimpleNamespace(
+            lock=threading.RLock(), revision="browser-test", bundle=bundle,
+        )}
+        base = handler_for_home(inventory, account, capability="fixture-host-proof",
+                                search_index=HomeSearchIndex(inventory, documents),
+                                graph_index=HomeGraphIndex(inventory, documents))
         class Handler(base):
             def do_POST(self):
                 if self.path != "/fixture-control":
@@ -34,6 +49,8 @@ def main():
                 if "mode" in request:
                     manager.mode = request["mode"]
                     inventory.observe()
+                if "defaultViewer" in request:
+                    inventory.update_project("p1", default_viewer=request["defaultViewer"])
                 if request.get("signedIn"):
                     auth.signed_in, auth.pending = True, False
                 if request.get("interrupted"):

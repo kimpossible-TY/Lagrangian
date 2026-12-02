@@ -124,6 +124,9 @@ class ReadingUI(unittest.TestCase):
     def test_separated_project_settings_sheet_opens_saves_and_closes(self):
         self.scenario('separated-settings-sheet')
 
+    def test_home_ux_improvements_icons_popover_prose_search_and_graph(self):
+        self.scenario('home-ux-improvements')
+
 
 @unittest.skipUnless(sys.platform == 'darwin', 'AppKit tests require macOS')
 class NativeShell(unittest.TestCase):

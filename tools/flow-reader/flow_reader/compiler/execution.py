@@ -20,7 +20,7 @@ class CompileCancelled(Exception):
 
 
 class CompileCancellation:
-    """Own one recovery's subprocess group, including cancellation during start.
+    """Own a compile operation's subprocess group, including cancellation during start.
 
     Cancellation never needs the Reader publication lock. Creation, registration
     and teardown share a lock so cancel cannot return with an unowned process.
@@ -31,8 +31,12 @@ class CompileCancellation:
         self._lock = threading.Lock()
         self._process = None
 
+    @property
+    def cancelled(self):
+        return self._cancelled.is_set()
+
     def check(self):
-        if self._cancelled.is_set():
+        if self.cancelled:
             raise CompileCancelled()
 
     @staticmethod

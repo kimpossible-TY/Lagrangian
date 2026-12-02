@@ -315,7 +315,9 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(self.auth.calls, [])
 
     def test_static_root_is_independent_and_document_routes_stay_document(self):
-        self.assertIn("내 문서".encode(), self.request(path="/")[1])
+        root_html = self.request(path="/")[1]
+        self.assertIn(b"Lagrangian", root_html)
+        self.assertNotIn("내 문서".encode(), root_html)
         self.assertEqual(self.request(path="/index.html")[0], 200)
         for path in ("/document.html", "/service-worker.js", "/auth/callback?code=fake", "/api/offline"):
             self.assertEqual(self.request(path=path)[0], 404)
@@ -646,6 +648,163 @@ class HomeTests(unittest.TestCase):
         fresh = HomeAccount(self.auth, self.provider)
         with self.assertRaises(PermissionError):
             fresh.mutate(cookie.split("=")[1], proof["csrf"], "admin", "http://127.0.0.1", "logout")
+
+    def test_legacy_name_prefix_is_sanitized_without_altering_identity(self):
+        from flow_reader.services.homepage import sanitize_project_name
+        self.assertEqual(sanitize_project_name("Typst always preview · Partial Differential Equations"), "Partial Differential Equations")
+        self.assertEqual(sanitize_project_name("typst-always-preview: Ewald Summation"), "Ewald Summation")
+        self.assertEqual(sanitize_project_name("TYPST ALWAYS PREVIEW - Complex Analysis"), "Complex Analysis")
+        self.assertEqual(sanitize_project_name("Typst always preview – Smooth Manifolds"), "Smooth Manifolds")
+
+        original = self.inventory.manager.parent_profiles
+        self.inventory.manager.parent_profiles = lambda: [
+            {"id": "typst-pde", "name": "Typst always preview · Partial Differential Equations",
+             "port": 25001, "label": "io.legacy.pde", "publicURL": "https://paged.example"},
+        ]
+        self.addCleanup(lambda: setattr(self.inventory.manager, "parent_profiles", original))
+        self.inventory.observe()
+        docs = self.inventory.snapshot(local=True)["documents"]
+        self.assertEqual(docs[0]["id"], "typst-pde")
+        self.assertEqual(docs[0]["name"], "Partial Differential Equations")
+        self.assertEqual(docs[0]["defaultViewer"], "html")
+
+    def test_project_settings_is_local_and_never_grants_account_authority(self):
+        self.inventory.manager.data = Path(self.temp.name) / "reader"
+        self.inventory.manager.data.mkdir(parents=True, exist_ok=True)
+        profiles_path = self.inventory.manager.data.parent / "profiles.json"
+        profiles_path.write_text(json.dumps({
+            "schemaVersion": 1,
+            "selectedID": "p1",
+            "profiles": [{"id": "p1", "name": "편미분방정식", "port": 25001}],
+        }), encoding="utf-8")
+        self.inventory.observe()
+
+        status, raw, headers = self.request("POST", "/api/home/session", body={"purpose": "project-settings"})
+        self.assertEqual(status, 200)
+        proof = json.loads(raw)
+        self.assertFalse(proof["management"])
+        self.assertEqual(proof["purpose"], "project-settings")
+        self.assertEqual(len(proof["csrf"]), 43)
+        cookie = headers["Set-Cookie"].split(";")[0]
+        req_headers = {"Cookie": cookie, "X-Reader-CSRF": proof["csrf"]}
+
+        for operation in ("login", "logout", "cancel"):
+            self.assertEqual(self.request("POST", "/api/home/account", headers=req_headers,
+                                          body={"operation": operation})[0], 403)
+        self.assertEqual(self.auth.calls, [])
+
+        patch = {"name": "Partial Differential Equations", "defaultViewer": "pdf"}
+        code, updated_raw, _ = self.request("POST", "/api/home/projects/p1", headers=req_headers, body=patch)
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(updated_raw), {"id": "p1", **patch})
+        for ingress, forwarded in (("proxy", {}), ("admin", {"X-Forwarded-For": "192.0.2.1"})):
+            with self.subTest(ingress=ingress, forwarded=bool(forwarded)):
+                self.assertEqual(self.request("POST", "/api/home/session", ingress=ingress,
+                    headers=forwarded, body={"purpose": "project-settings"})[0], 403)
+                self.assertEqual(self.request("POST", "/api/home/projects/p1", ingress=ingress,
+                    headers={**req_headers, **forwarded}, body={"name": "Denied"})[0], 403)
+                inventory = json.loads(self.request("GET", "/api/home/documents", ingress=ingress,
+                                                    headers=forwarded)[1])
+                self.assertFalse(inventory["projectSettingsEditable"])
+                project = next(d for d in inventory["documents"] if d["id"] == "p1")
+                self.assertEqual(project["name"], patch["name"])
+                self.assertEqual(project["defaultViewer"], patch["defaultViewer"])
+
+        inventory = json.loads(self.request("GET", "/api/home/documents")[1])
+        self.assertTrue(inventory["projectSettingsEditable"])
+        prefs = json.loads((self.inventory.manager.data / "project-prefs.json").read_text(encoding="utf-8"))
+        self.assertEqual(prefs["projects"]["p1"]["name"], patch["name"])
+        self.assertEqual(prefs["projects"]["p1"]["defaultViewer"], patch["defaultViewer"])
+        synced = json.loads(profiles_path.read_text(encoding="utf-8"))
+        self.assertEqual(synced["profiles"][0]["name"], patch["name"])
+
+        # External canonical edit to profiles.json takes precedence over stale project-prefs.json.
+        original = self.inventory.manager.parent_profiles
+        self.inventory.manager.parent_profiles = lambda: [
+            {"id": "p1", "name": "Native App Renamed PDE", "defaultViewer": "pdf", "port": 25001,
+             "publicURL": "https://paged.example"},
+        ]
+        self.addCleanup(lambda: setattr(self.inventory.manager, "parent_profiles", original))
+        self.inventory.observe()
+        refreshed = self.inventory.snapshot(local=True)["documents"][0]
+        self.assertEqual(refreshed["name"], "Native App Renamed PDE")
+        self.assertEqual(refreshed["defaultViewer"], "pdf")
+        self.inventory.manager.parent_profiles = original
+        self.inventory.observe()
+
+        # Calling update_project on a fresh unobserved inventory must not deadlock.
+        fresh_inv = HomeInventory(FakeManager(), interval=30)
+        self.addCleanup(fresh_inv.close)
+        updated_fresh = fresh_inv.update_project("p1", name="No Deadlock")
+        self.assertEqual(updated_fresh["name"], "No Deadlock")
+
+        # Reject invalid names, invalid defaultViewer, missing CSRF, bad origin, unknown project.
+        status, raw, headers = self.request("POST", "/api/home/session", body={"purpose": "project-settings"})
+        cookie = headers["Set-Cookie"].split(";")[0]
+        csrf = json.loads(raw)["csrf"]
+        valid_headers = {"Cookie": cookie, "X-Reader-CSRF": csrf}
+        for bad_body in (
+            {},
+            {"name": ""},
+            {"name": "   "},
+            {"name": "bad\x00name"},
+            {"name": "x" * 201},
+            {"defaultViewer": "paged"},
+            {"unknown": "field"},
+        ):
+            self.assertEqual(self.request("POST", "/api/home/projects/p1", headers=valid_headers, body=bad_body)[0], 400)
+        self.assertEqual(self.request("POST", "/api/home/projects/unknown-id", headers=valid_headers, body={"name": "OK"})[0], 404)
+        self.assertEqual(self.request("POST", "/api/home/projects/p1", headers={"Cookie": cookie, "X-Reader-CSRF": "wrong"}, body={"name": "OK"})[0], 403)
+        self.assertEqual(self.request("POST", "/api/home/projects/p1", headers={**valid_headers, "Origin": "https://evil.invalid"}, body={"name": "OK"})[0], 403)
+
+        # Early 403 must fire before reading body (even with oversized Content-Length).
+        server = self.servers["admin"]
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+        conn.putrequest("POST", "/api/home/projects/p1", skip_host=True)
+        conn.putheader("Host", f"127.0.0.1:{server.server_port}")
+        conn.putheader("Origin", f"http://127.0.0.1:{server.server_port}")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", "999999")
+        conn.endheaders()
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        self.assertEqual(resp.status, 403)
+
+    def test_project_settings_csrf_mismatch_preserves_management_cookie_and_ignores_stale_capability(self):
+        mgmt_cookie, mgmt_proof = self.unlock()
+        # Stale X-Reader-Host-Capability must NOT fail project-settings session creation.
+        status, raw, headers = self.request(
+            "POST", "/api/home/session",
+            headers={"Cookie": mgmt_cookie, "X-Reader-Host-Capability": "stale-capability"},
+            body={"purpose": "project-settings"},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(raw)["csrf"])
+
+        # Project-settings CSRF mismatch must return 403 WITHOUT clearing the management cookie.
+        code, _, err_headers = self.request(
+            "POST", "/api/home/projects/p1",
+            headers={"Cookie": mgmt_cookie, "X-Reader-CSRF": "wrong-csrf"},
+            body={"name": "Should Fail"},
+        )
+        self.assertEqual(code, 403)
+        self.assertNotIn("Set-Cookie", err_headers)
+
+        # Management session remains intact and usable.
+        acct = json.loads(self.request(headers={"Cookie": mgmt_cookie, "X-Reader-Host-Capability": "host-proof"})[1])
+        self.assertTrue(acct["management"])
+
+    def test_sync_parent_profile_returns_false_when_unmatched_or_unwritable(self):
+        from flow_reader.services.homepage import _sync_parent_profile
+        reader_dir = Path(self.temp.name) / "sync-test" / "reader"
+        reader_dir.mkdir(parents=True)
+        self.assertFalse(_sync_parent_profile(reader_dir, "p1", name="Renamed"))
+        profiles_path = reader_dir.parent / "profiles.json"
+        profiles_path.write_text(json.dumps({"schemaVersion": 1, "profiles": [{"id": "other", "name": "Other"}]}))
+        self.assertFalse(_sync_parent_profile(reader_dir, "p1", name="Renamed"))
+        profiles_path.write_text(json.dumps({"schemaVersion": 1, "profiles": [{"id": "p1", "name": "Old"}]}))
+        self.assertTrue(_sync_parent_profile(reader_dir, "p1", name="Renamed"))
 
 
 if __name__ == "__main__":

@@ -46,14 +46,28 @@ class HomeAccount:
             return session
         return None
 
-    def create(self, handle, ingress, origin, *, manage=False, oauth=False):
+    def create(self, handle, ingress, origin, *, manage=False, oauth=False, project_settings=False):
         with self.lock:
             self.sync()
             # Read-only ingress has no browser authority to retain or rotate.
-            # An OAuth-only request also must not evict or replace a management session.
-            if not manage and not oauth:
+            # An OAuth-only or project-settings request also must not evict or replace a management session.
+            if not manage and not oauth and not project_settings:
                 return "", {"csrf": "", "management": False, **self.envelope()}
             existing = self.session(handle, ingress, origin)
+            if project_settings and not manage and not oauth:
+                if existing:
+                    csrf = existing.setdefault("project_settings_csrf", secrets.token_urlsafe(32))
+                    return handle, {"csrf": csrf, "management": False, "purpose": "project-settings", **self.envelope()}
+                if len(self.sessions) >= 256:
+                    victims = [key for key, value in self.sessions.items() if not value["manage"]]
+                    if not victims:
+                        raise PermissionError("브라우저 세션 한도에 도달했습니다.")
+                    del self.sessions[min(victims, key=lambda key: self.sessions[key]["seen"])]
+                handle, csrf, now = secrets.token_urlsafe(32), secrets.token_urlsafe(32), self.clock()
+                self.sessions[handle] = {"csrf": "", "project_settings_csrf": csrf,
+                                         "manage": False, "oauth": False, "project_settings": True,
+                                         "ingress": ingress, "origin": origin, "created": now, "seen": now}
+                return handle, {"csrf": csrf, "management": False, "purpose": "project-settings", **self.envelope()}
             if existing and existing["manage"] and not manage:
                 # A reload retains the HttpOnly cookie but loses module-memory
                 # proof. Supply only OAuth authority without revealing or rotating
@@ -73,6 +87,18 @@ class HomeAccount:
             self.sessions[handle] = {"csrf": csrf, "manage": manage, "oauth": oauth, "ingress": ingress,
                                      "origin": origin, "created": now, "seen": now}
             return handle, {"csrf": csrf, "management": manage, **self.envelope()}
+
+    def verify_project_settings(self, handle, csrf, ingress, origin):
+        with self.lock:
+            session = self.session(handle, ingress, origin)
+            if not session or not isinstance(csrf, str) or not csrf:
+                raise PermissionError("프로젝트 설정 세션이 만료되었습니다. 다시 시도하세요.")
+            expected = session.get("project_settings_csrf")
+            if expected and hmac.compare_digest(csrf, expected):
+                return True
+            if session["manage"] and session["csrf"] and hmac.compare_digest(csrf, session["csrf"]):
+                return True
+            raise PermissionError("프로젝트 설정 세션이 만료되었습니다. 다시 시도하세요.")
 
     def envelope(self):
         return {"version": self.version, "instance": self.instance}
@@ -108,9 +134,9 @@ class HomeAccount:
             self.sync()
             session = self.session(handle, ingress, origin)
             management = bool(session and isinstance(csrf, str) and session["manage"]
-                              and hmac.compare_digest(csrf, session["csrf"]))
+                              and session["csrf"] and hmac.compare_digest(csrf, session["csrf"]))
             oauth = bool(session and isinstance(csrf, str) and (
-                (session["oauth"] and hmac.compare_digest(csrf, session["csrf"]))
+                (session["oauth"] and session["csrf"] and hmac.compare_digest(csrf, session["csrf"]))
                 or (session.get("oauth_csrf") and hmac.compare_digest(csrf, session["oauth_csrf"]))))
             if (not (management or (oauth and operation in OAUTH_OPERATIONS))
                     or (operation == "login" and registration and not management)):

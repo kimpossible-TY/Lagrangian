@@ -24,6 +24,7 @@ from flow_reader.services.source_mapping import edit_location
 from flow_reader.services.accepted_snapshot import AcceptedSnapshot
 from flow_reader.services.cross_project_refs import CatalogAvailability, PreviewImportCache
 from flow_reader.services.html_kernel import resolve_kernel
+from flow_reader.services.home_shared import atomic_write_bytes
 from flow_reader.compiler.pool import BrowserCompilePool
 from flow_reader.compiler.diagnostics import CompilerDiagnostics
 from flow_reader.server.compiler_assets import CompilerAssets
@@ -264,9 +265,25 @@ class ReaderState:
             gzip.compress(manifest, compresslevel=6, mtime=0),
         )
 
-    def load_result(self, source_stamp):
+    def _snapshot_artifact_digest(self, dependencies):
+        """Bind persisted snapshots to full artifact_signature plus compiler/reader config."""
+        sig = artifact_signature(self.project, dependencies)
+        payload = {
+            "artifact": sig,
+            "semanticCanvases": bool(self.project.semantic_canvases),
+            "allowIncomplete": bool(self.allow_incomplete),
+            "compiler": str(self.project.compiler),
+            "packages": str(self.project.packages),
+            "fonts": list(map(str, self.project.fonts)),
+        }
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+    def load_result(self, source_stamp, *, dependencies=None, persisted=None):
+        active_deps = self.dependencies if dependencies is None else set(dependencies)
         report = json.loads((self.output / "report.json").read_text())
         accepted = report["exitCode"] == 0 and (report["contentGatePassed"] or self.allow_incomplete)
+        if persisted is not None and not accepted:
+            return False
         if accepted:
             # Dynamic CeTZ programs can change without changing placeholder HTML.
             # The served revision therefore includes the accepted input snapshot.
@@ -274,19 +291,28 @@ class ReaderState:
             report["revision"] = hashlib.sha256(
                 (report["revision"] + json.dumps(source_stamp)).encode()).hexdigest()
             document = (self.output / "document.html").read_bytes()
-            inputs = input_fingerprint(self.project, self.dependencies)
-            if source_stamp != source_signature(self.project, self.dependencies):
+            inputs = input_fingerprint(self.project, active_deps)
+            snapshot = {
+                "schemaVersion": 3,
+                "artifactDigest": self._snapshot_artifact_digest(active_deps),
+                "contentRevision": report["contentRevision"],
+                "documentSHA256": hashlib.sha256(document).hexdigest(),
+                "dependencies": sorted(active_deps),
+            }
+            if persisted is not None and snapshot != persisted:
+                return False
+            if source_stamp != source_signature(self.project, active_deps):
                 raise ValueError("Sources changed before Reader publication")
             if self.source_history:
-                sources = source_snapshots(self.project, self.dependencies)
-                if source_stamp != source_signature(self.project, self.dependencies):
+                sources = source_snapshots(self.project, active_deps)
+                if source_stamp != source_signature(self.project, active_deps):
                     raise ValueError("Sources changed before Reader history registration")
                 self.source_history.seed(sources)
             payload_started = time.monotonic()
             (bundle, edit_stamp, compressed, section_compressed, asset_compressed,
              manifest_json, manifest_compressed) = self._build_publication_payload(
                 document, report["revision"], report.get("sourceMap"),
-                report.get("sourceNavigationMap"), self.dependencies)
+                report.get("sourceNavigationMap"), active_deps)
             publish_seconds = round(time.monotonic() - payload_started, 3)
             publish_kernel = getattr(self, "_last_publish_kernel", "python")
             if isinstance(report.get("timings"), dict):
@@ -302,12 +328,13 @@ class ReaderState:
                     "htmlKernel": publish_kernel,
                     "publishHtmlKernel": publish_kernel,
                 }
-            if source_stamp != source_signature(self.project, self.dependencies):
+            if source_stamp != source_signature(self.project, active_deps):
                 raise ValueError("Sources changed before Reader navigation publication")
         with self.lock:
             cancellation = self._cancel_source_map_recovery()
             self.report = report
             if accepted:
+                self.dependencies = set(active_deps)
                 self.document = document
                 self.compressed = compressed
                 self.bundle = bundle
@@ -319,7 +346,7 @@ class ReaderState:
                 self.revision = report["revision"]
                 self.source_stamp = source_stamp
                 self.source_map_attempted.intersection_update({(self.revision, self.source_stamp)})
-                self.accepted_dependencies = set(self.dependencies)
+                self.accepted_dependencies = set(active_deps)
                 self.accepted_inputs = inputs
                 self.graphics = report.get("graphics", {})
                 self.canvases = report.get("canvases", [])
@@ -331,6 +358,38 @@ class ReaderState:
                 self._schedule_source_map_recovery()
         if cancellation is not None:
             cancellation.cancel()
+        if accepted and persisted is None:
+            try:
+                self._atomic_write_bytes(
+                    self.output / "snapshot-meta.json",
+                    (json.dumps(snapshot, ensure_ascii=False) + "\n").encode("utf-8"),
+                )
+            except OSError:
+                pass
+        return accepted
+
+    def try_restore_snapshot(self):
+        """Reuse unchanged persisted output/ snapshot bundle on startup without recompiling."""
+        meta_path = self.output / "snapshot-meta.json"
+        if not (meta_path.is_file() and (self.output / "report.json").is_file()
+                and (self.output / "document.html").is_file()):
+            return False
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if (not isinstance(meta, dict) or meta.get("schemaVersion") != 3
+                    or not isinstance(meta.get("dependencies"), list)
+                    or any(not isinstance(dep, str) for dep in meta["dependencies"])):
+                return False
+            deps = set(meta["dependencies"])
+            before = source_signature(self.project, deps)
+            if not self.load_result(before, dependencies=deps, persisted=meta):
+                return False
+            with self.lock:
+                self.watch_stamp = before
+                self.compiling = False
+            return True
+        except (OSError, ValueError, TypeError, KeyError):
+            return False
 
     def _cancel_source_map_recovery(self):
         """Revoke under self.lock; the caller waits for teardown outside it."""
@@ -450,11 +509,7 @@ class ReaderState:
 
     @staticmethod
     def _atomic_write_bytes(destination: Path, content: bytes):
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="stage-", dir=destination.parent) as temporary:
-            staged = Path(temporary) / destination.name
-            staged.write_bytes(content)
-            staged.replace(destination)
+        atomic_write_bytes(destination, content, mode=0o600, prefix=".stage-")
 
     def _can_reuse_staged_compile(self, staged, before_signature):
         if staged is None or not staged.report.get("contentGatePassed"):
@@ -472,22 +527,26 @@ class ReaderState:
             == staged.expected_artifact_signature
         )
 
-    def compile(self):
+    def compile(self, *, cancellation=None):
         with self.lock:
-            if self.closed:
+            if self.closed or (cancellation is not None and cancellation.cancelled):
                 return
-            cancellation = self._cancel_source_map_recovery()
+            recovery = self._cancel_source_map_recovery()
             staged = self._staged_compile
             self._staged_compile = None
             self.compiling = True
         try:
+            if recovery is not None:
+                recovery.cancel()
             if cancellation is not None:
-                cancellation.cancel()
+                cancellation.check()
             if self.source_history:
                 # Save chronology survives failed compilation and has no viewer lifetime.
                 self.source_history.observe()
             for attempt in range(3):
                 before = source_signature(self.project, self.dependencies)
+                if cancellation is not None:
+                    cancellation.check()
                 if attempt == 0 and self._can_reuse_staged_compile(staged, before):
                     report = dict(staged.report)
                     report["sourceMapStatus"] = "pending"
@@ -508,7 +567,9 @@ class ReaderState:
                     self.load_result(after)
                     self.watch_stamp = after
                     break
-                report = compile_project(self.project, self.output, map_sources=False)
+                report = compile_project(self.project, self.output, map_sources=False, cancellation=cancellation)
+                if cancellation is not None:
+                    cancellation.check()
                 discovered = set(report.get("dependencies", []))
                 if report["exitCode"] == 0 and discovered != self.dependencies:
                     # A successful compiler owns the complete dependency graph.
@@ -536,6 +597,8 @@ class ReaderState:
                 break
             else:
                 raise ValueError("The source dependency graph did not stabilize")
+        except CompileCancelled:
+            return
         except Exception as error:
             with self.lock:
                 self.report = {"exitCode": 1, "contentGatePassed": False, "error": str(error),
@@ -543,7 +606,10 @@ class ReaderState:
         finally:
             with self.lock:
                 self.compiling = False
-                self._schedule_source_map_recovery()
+                if cancellation is None or not cancellation.cancelled:
+                    self._schedule_source_map_recovery()
+        if cancellation is not None and cancellation.cancelled:
+            return
         if self.prewarm and self.revision and self.report.get("contentGatePassed") and not self.renderer.closed:
             threading.Thread(target=self.renderer.warm, daemon=True).start()
 

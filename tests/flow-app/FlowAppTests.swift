@@ -180,21 +180,19 @@ private func verifyMinimalHome(_ app: FlowApp, profile: Profile) {
   check(home.header.frame.height == 56 && home.header.frame.minY >= root.bounds.height - app.window.contentLayoutRect.height, "traffic-light-safe header")
   check(app.brandMark.frame.size == NSSize(width: 32, height: 30), "brand size")
   let headerButtons = allDescendants(of: home.header).compactMap { $0 as? NativeDesignButton }
-  check(headerButtons.map(\.title) == ["프로젝트 추가", ""], "header actions only")
-  check(headerButtons.allSatisfy { $0.designRole == .standard }, "standard header roles")
+  check(headerButtons.map { $0.identifier?.rawValue ?? "" } == ["home.addProject", "home.search", "home.graph", "home.settings"], "header icon actions only")
+  check(headerButtons.allSatisfy { $0.designRole == .ghost && $0.title.isEmpty && $0.imagePosition == .imageOnly }, "ghost icon header roles")
   check(!allDescendants(of: home.header).contains { $0.identifier?.rawValue.contains("appearance") == true }, "header theme toggle")
-  check(home.heading.stringValue == "내 문서" && home.heading.font?.pointSize == 22, "section typography")
-  check(home.documentCount.stringValue == String(app.settings.profiles.count), "document count")
-  check(home.searchField.placeholderString == "문서 제목으로 검색하기…" && home.searchField.frame.width <= 320, "search presentation")
-  check(app.window.firstResponder !== home.searchField && app.window.firstResponder !== home.searchField.currentEditor(), "search must not autofocus")
+  check(!views.contains { $0.identifier?.rawValue == "home.sectionHeading" || $0.identifier?.rawValue == "home.searchField" || $0.identifier?.rawValue == "home.refreshStatus" }, "legacy heading, inline search, and bottom refresh removed")
+  check(!home.searchOverlay.isOpen && home.searchOverlay.isHidden, "search overlay starts closed")
   check(home.cards.count == app.settings.profiles.count && home.visibleIDs == app.settings.profiles.map(\.id), "one card per profile")
   check(home.scrollView.frame.width == root.bounds.width, "scrollbar at trailing edge")
   let card = home.cards[profile.id]!
   check(card.openButton.superview === card && card.overflowButton.superview === card, "sibling card controls")
-  check(card.overflowButton.frame.size == NSSize(width: 40, height: 40) && card.overflowButton.radius == 8, "overflow target and concentric radius")
-  check(card.titleLabel.maximumNumberOfLines == 3 && card.openButton.toolTip == "\(profile.name)\n\(profile.path(profile.entry))", "wrapping card and tooltip")
-  check(card.openButton.accessibilityLabel() == "\(profile.name), 미리보기 중지됨, 열기", "unique open AX")
-  check(card.overflowButton.accessibilityLabel() == "\(profile.name) 작업 메뉴", "unique overflow AX")
+  check(card.overflowButton.frame.size == NSSize(width: 40, height: 40) && card.overflowButton.radius == 8 && card.overflowButton.image != nil, "vernier overflow target and concentric radius")
+  check(card.titleLabel.maximumNumberOfLines == 3 && card.openButton.toolTip == "\(profile.displayName)\n\(profile.path(profile.entry))", "wrapping card and tooltip")
+  check(card.openButton.accessibilityLabel() == "\(profile.displayName), 미리보기 중지됨, 열기", "unique open AX")
+  check(card.overflowButton.accessibilityLabel() == "\(profile.displayName) 작업 메뉴", "unique overflow AX")
   let labels = views.compactMap { $0 as? NSTextField }.filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
   check(!labels.contains { $0.contains(profile.root) || $0.contains(profile.url) || $0.contains("127.0.0.1") || $0.contains("https://") }, "raw Home path/address")
   check(!views.contains { $0 is NSTabView || $0 is NSPopUpButton }, "legacy tabs or picker in Home")
@@ -426,7 +424,7 @@ struct FlowAppTests {
         headingLevel: nil, math: nil, cell: nil, link: nil, assetID: nil, alt: nil)
       var link = NativeReaderNode(id: "link", sectionID: "section", kind: .link, canonicalText: text, displayText: text,
         rangeUTF16: [0, text.utf16.count], offsets: NativeTextOffsets(text), children: [leaf], anchors: ["origin", "target"],
-        annotationTargets: [], visible: true, mapping: .unmapped, passageKey: nil, direction: nil, language: nil,
+        annotationTargets: [], visible: true, mapping: .unmapped, passageKey: "published-block", direction: nil, language: nil,
         headingLevel: nil, math: nil, cell: nil, link: "https://example.test/other.pdf#page=1", assetID: nil, alt: nil)
       link.projectRef = NativeProjectRefMetadata(project: "other", label: "target", title: nil, page: nil, text: nil)
       let document = NativeReaderDocument(schemaVersion: 1, identity: identity, generation: 1,
@@ -479,6 +477,8 @@ struct FlowAppTests {
       let destination = delegate.nativeWindow!
       check(destination !== initial && delegate.crossProjectNavigationStack.peek() == returnEntry, "jump pushed origin")
       check(destination.textView.focusedNodeID == "link", "target anchor restored")
+      check(destination.textView.scrollToCrossProjectLocation(anchor: "published-block", blockID: nil, scrollOffset: nil),
+            "the native reader can also reach a published passage key")
       delegate.crossProjectNavigationStack.push(.init(profileID: "deleted-profile", documentTitle: "Deleted", anchor: nil, blockID: nil, scrollOffset: 0))
       check(destination.onReturnFromCrossProject?() == true, "back skips deleted profile and starts next entry")
       waitUntil("back committed") { delegate.nativeProfile?.id == origin.id }
@@ -1229,12 +1229,11 @@ struct FlowAppTests {
       let settings = allDescendants(of: home.header).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "home.settings" }!
       check(settings.frame.size == NSSize(width: 36, height: 36) && settings.title.isEmpty && settings.imagePosition == .imageOnly, "settings icon geometry")
       check(settings.accessibilityLabel() == "설정" && settings.toolTip == "설정" && settings.image?.size == NSSize(width: 20, height: 20), "settings icon accessibility")
-      check(abs(home.documentCount.frame.minX - home.heading.frame.maxX - 8) < 0.1, "heading count gap")
       let card = home.cards[profile.id]!
       let shortHeight = card.preferredHeight(width: 300)
       var longProfile = profile; longProfile.name = String(repeating: "긴 문서 이름 ", count: 12)
       card.update(profile: longProfile, state: .stopped, active: false, disambiguate: false, enabled: true)
-      check(shortHeight < 94 && card.preferredHeight(width: 300) > shortHeight, "card measured height")
+      check(shortHeight < 68 && card.preferredHeight(width: 300) > shortHeight, "slim card measured height")
       card.update(profile: profile, state: .stopped, active: false, disambiguate: true, enabled: true)
       check(card.preferredHeight(width: 300) > shortHeight, "duplicate subtitle height")
       var duplicate = profile; duplicate.id = "duplicate"; duplicate.root = root.appendingPathComponent("duplicate").path
@@ -1242,14 +1241,10 @@ struct FlowAppTests {
       home.reconcile([profile, duplicate, other, fourth], activeID: profile.id, states: [:], busy: false)
       home.layoutSubtreeIfNeeded()
       let viewport = home.scrollView.contentView.bounds
-      check(home.visibleIDs.count == 4 && home.refreshButton.frame.maxY <= viewport.maxY &&
-        home.refreshButton.frame.minX == home.documentList.frame.minX, "four cards and refresh fit initial viewport")
+      check(home.visibleIDs.count == 4 && home.documentList.frame.maxY <= viewport.maxY, "four slim cards fit initial viewport")
       home.reconcile([profile, other], activeID: profile.id, states: [:], busy: false)
       home.frame.size.width = 520; home.layout()
-      check(abs(home.searchField.frame.width - home.documentList.frame.width) < 0.1, "compact search width")
-      check(home.refreshButton.frame.minX == home.documentList.frame.minX && home.refreshButton.designRole == .accentGhost, "refresh alignment")
-      home.searchField.stringValue = "no matching document"
-      home.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+      delegate.render(.init(profileID: other.id, phase: .failed, message: "err", detail: "detail", pid: nil, isBusy: false))
       home.layout(); home.banner.layoutSubtreeIfNeeded()
       let banner = home.banner
       check(!banner.isHidden && banner.frame.height == banner.preferredHeight(width: banner.frame.width), "banner measured height")
@@ -1269,8 +1264,14 @@ struct FlowAppTests {
       let light = NativeAppDesign.Preferences(theme: .light), dark = NativeAppDesign.Preferences(theme: .dark)
       home.preferencesOverride = light
       let lightImage = settings.image!.tiffRepresentation!
+      let lightSearch = home.searchButton.image!.tiffRepresentation!
+      let lightGraph = home.graphButton.image!.tiffRepresentation!
+      let lightVernier = card.overflowButton.image!.tiffRepresentation!
       home.preferencesOverride = dark
       check(settings.image!.tiffRepresentation! != lightImage, "orbital image retints")
+      check(home.searchButton.image!.tiffRepresentation! != lightSearch, "search loupe retints")
+      check(home.graphButton.image!.tiffRepresentation! != lightGraph, "constellation graph retints")
+      check(card.overflowButton.image!.tiffRepresentation! != lightVernier, "vernier slider retints")
       home.preferencesOverride = NativeAppDesign.Preferences(theme: .dark, increasedContrast: true)
       check(settings.image!.tiffRepresentation! != NativeBrandMark.orbitalDialImage(preferences: dark).tiffRepresentation!, "orbital high contrast retints")
       check(!delegate.window.isVisible, "offscreen visual review")
@@ -1278,37 +1279,34 @@ struct FlowAppTests {
       let home = delegate.homeView!
       waitUntil("initial inventory") { !delegate.refreshingStatus }
       verifyMinimalHome(delegate, profile: profile)
-      var announcements: [String] = []
-      home.announce = { _, text in announcements.append(text) }
       let card = home.cards[profile.id]!
-      home.searchField.stringValue = "OTHER"
-      home.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
-      check(home.visibleIDs == [other.id] && home.documentCount.stringValue == "1 / 2", "live case-insensitive search")
-      check(home.cards[profile.id] === card && card.isHidden, "search must retain cards")
-      home.searchField.stringValue = "일치하지 않는 검색어"
-      home.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
-      check(delegate.status.stringValue == "검색 결과가 없습니다." && home.documentCount.stringValue == "0 / 2", "search empty state")
-      let emptyAdd = home.banner.subviews.first { $0.identifier?.rawValue == "home.emptyAdd" }!
-      let clear = home.banner.subviews.first { $0.identifier?.rawValue == "home.clearSearch" } as! NSButton
-      check(emptyAdd.isHidden && !clear.isHidden, "search empty actions")
-      clear.performClick(nil)
-      check(home.query.isEmpty && home.visibleIDs.count == 2 && home.banner.isHidden, "clear search restores library")
-      check(announcements.count == 3 && announcements[0].contains("1 / 2"), "search announcement payload")
+      home.focusSearchField()
+      check(home.searchOverlay.isOpen && !home.searchOverlay.isHidden, "search overlay opens")
+      home.searchOverlay.searchField.stringValue = "OTHER"
+      home.searchOverlay.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+      check(home.searchOverlay.results.contains { $0.profile.id == other.id && $0.kind == .title }, "overlay live case-insensitive title search")
+      home.searchOverlay.searchField.stringValue = "일치하지 않는 검색어"
+      home.searchOverlay.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+      check(home.searchOverlay.results.isEmpty, "overlay search empty state")
       let editor = NSTextView()
-      home.searchField.stringValue = "Other"
-      check(home.control(home.searchField, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))), "Escape handles search")
-      check(home.query.isEmpty && delegate.window.firstResponder === card.openButton, "Escape clears and focuses list")
+      check(home.searchOverlay.control(home.searchOverlay.searchField, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))), "first Escape clears query")
+      check(home.query.isEmpty && home.searchOverlay.isOpen, "first Escape keeps overlay open")
+      check(home.searchOverlay.control(home.searchOverlay.searchField, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))), "second Escape closes overlay")
+      check(!home.searchOverlay.isOpen && delegate.window.firstResponder === card.openButton, "second Escape focuses list")
       delegate.buildMenu()
-      let find = NSApp.mainMenu?.items[1].submenu?.items.first { $0.title == "Find" }?.submenu?.items.first
-      check(find?.keyEquivalent == "f" && find?.keyEquivalentModifierMask == .command, "Command-F menu binding")
-      check(find?.action == #selector(FlowApp.focusHomeSearch) && find?.target === delegate, "Command-F target")
+      let findMenu = NSApp.mainMenu?.items[1].submenu?.items.first { $0.title == "Find" }?.submenu
+      let find = findMenu?.items.first { $0.keyEquivalent == "f" }
+      let quick = findMenu?.items.first { $0.keyEquivalent == "k" }
+      check(find?.keyEquivalentModifierMask == .command && find?.action == #selector(FlowApp.focusHomeSearch) && find?.target === delegate, "Command-F menu binding")
+      check(quick?.keyEquivalentModifierMask == .command && quick?.action == #selector(FlowApp.focusHomeSearch) && quick?.target === delegate, "Command-K menu binding")
       check(NSApp.sendAction(#selector(FlowApp.focusHomeSearch), to: find?.target, from: find), "Command-F dispatch")
-      check(delegate.window.firstResponder === home.searchField || (home.searchField.currentEditor() != nil && delegate.window.firstResponder === home.searchField.currentEditor()), "Command-F search focus")
-      check(home.control(home.searchField, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))), "empty Escape")
-      check(delegate.window.firstResponder === card.openButton, "empty Escape focuses list")
+      check(home.searchOverlay.isOpen, "Command-F opens search overlay")
+      home.clearSearch()
+      check(!home.searchOverlay.isOpen && delegate.window.firstResponder === card.openButton, "clearSearch closes overlay and focuses list")
       delegate.settings = Settings(); delegate.populate()
-      check(home.documentCount.stringValue == "0" && delegate.status.stringValue.contains("아직 등록된 문서"), "library empty differs from search empty")
-      check(!emptyAdd.isHidden && clear.isHidden && (emptyAdd as! NativeDesignButton).designRole == .primary, "library empty primary CTA")
+      let emptyAdd = home.banner.subviews.first { $0.identifier?.rawValue == "home.emptyAdd" }!
+      check(home.cards.isEmpty && delegate.status.stringValue.contains("아직 등록된 문서"), "library empty state")
+      check(!emptyAdd.isHidden && (emptyAdd as! NativeDesignButton).designRole == .primary, "library empty primary CTA")
       check(!delegate.window.isVisible, "offscreen search")
     case "library-cards":
       let home = delegate.homeView!
@@ -1372,8 +1370,9 @@ struct FlowAppTests {
       home.scrollView.contentView.scroll(to: NSPoint(x: 0, y: 150))
       let offset = home.scrollView.contentView.bounds.origin
       delegate.refreshHomeStatus()
-      check(!home.refreshButton.isEnabled && home.refreshButton.attributedTitle.string == "상태 확인 중…", "refresh pending feedback")
+      check(home.isRefreshing && home.pullIndicator.isRefreshing && !home.pullIndicator.isHidden, "pull-to-refresh orbital pending feedback")
       waitUntil("refresh complete") { !delegate.refreshingStatus }
+      check(!home.isRefreshing && !home.pullIndicator.isRefreshing, "pull-to-refresh orbital clears on completion")
       check(home.cards[other.id] === card && delegate.window.firstResponder === card.overflowButton, "refresh preserves keyed focus")
       check(home.scrollView.contentView.bounds.origin == offset && delegate.lastStatusCheck != nil, "refresh preserves scroll")
       for width: CGFloat in [520, 1200] {
@@ -1952,6 +1951,299 @@ struct FlowAppTests {
       check(appCard.needsDisplay, "app settings card did not refresh appearance")
       check(delegate.fields.values.allSatisfy { !$0.isEnabled }, "empty project fields disabled")
       delegate.closeSettings()
+    case "home-ux-improvements":
+      let home = delegate.homeView!
+      waitUntil("initial inventory") { !delegate.refreshingStatus }
+      // 1. Bespoke CGContext icons render and retint
+      let lightPref = NativeAppDesign.Preferences(theme: .light)
+      let darkPref = NativeAppDesign.Preferences(theme: .dark)
+      check(NativeBrandMark.searchLoupeImage(preferences: lightPref).tiffRepresentation!
+        != NativeBrandMark.searchLoupeImage(preferences: darkPref).tiffRepresentation!, "search loupe retints")
+      check(NativeBrandMark.constellationGraphImage(preferences: lightPref).tiffRepresentation!
+        != NativeBrandMark.constellationGraphImage(preferences: darkPref).tiffRepresentation!, "constellation graph retints")
+      check(NativeBrandMark.vernierSliderImage(preferences: lightPref).tiffRepresentation!
+        != NativeBrandMark.vernierSliderImage(preferences: darkPref).tiffRepresentation!, "vernier slider retints")
+      check(NativeBrandMark.pdfFolioImage(preferences: lightPref).tiffRepresentation!
+        != NativeBrandMark.pdfFolioImage(preferences: darkPref).tiffRepresentation!, "pdf folio retints")
+
+      // 2. Prose-only Typst scanner skips directives, comments, and code blocks
+      let typstSample = """
+      #let hidden_macro = 42
+      #let multiline_fn(x) = {
+        let hidden_multiline_let = x + 1
+        hidden_multiline_let
+      }
+      #set page(margin: 2cm)
+      #show heading: it => it
+      #canvas({
+        draw.line((0, 0), (1, 1), name: "hidden_canvas_draw")
+      })
+      // hidden_line_comment
+      /* hidden_block_comment */
+      ```typ
+      let hidden_code_block = true
+      ```
+      = Sobolev Spaces <sec:sobolev>
+      Weak derivatives define Sobolev regularity in L2 theory.
+      """
+      let passages = NativeTypstProseScanner.extractProse(from: typstSample)
+      let combinedProse = passages.map(\.text).joined(separator: " ")
+      check(combinedProse.contains("Sobolev Spaces") && combinedProse.contains("Weak derivatives"), "prose scanner keeps headings and body")
+      check(!combinedProse.contains("hidden_macro") && !combinedProse.contains("hidden_multiline_let")
+        && !combinedProse.contains("hidden_canvas_draw") && !combinedProse.contains("draw.line")
+        && !combinedProse.contains("hidden_line_comment")
+        && !combinedProse.contains("hidden_block_comment") && !combinedProse.contains("hidden_code_block"),
+        "prose scanner excludes directives, multiline code blocks, nested calls, comments, and raw blocks")
+      let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+      let codeFixture = repo.appendingPathComponent("tools/flow-reader/tests/fixtures/home-search-code.typ")
+      let codeSource = try String(contentsOf: codeFixture, encoding: .utf8)
+      let codeProse = NativeTypstProseScanner.extractProse(from: codeSource).map(\.text).joined(separator: " ")
+      check(codeProse.contains("Ordinary paragraph outside the code.")
+        && codeProse.contains("followed by visible prose.") && codeProse.contains("Prose after both raw delimiters."),
+        "source search keeps ordinary prose")
+      check(!["range", "condition_probe", "loop_condition", "hidden_raw_double", "hidden_raw_fence"].contains(where: codeProse.contains),
+        "source search omits Typst code and both kinds of raw span")
+
+      // 3. Math-Block Area Graph builder extracts areas, exportable nodes, internal + cross-project edges
+      let p1Typ = root.appendingPathComponent("graph1")
+      let p2Typ = root.appendingPathComponent("graph2")
+      try FileManager.default.createDirectory(at: p1Typ, withIntermediateDirectories: true)
+      try FileManager.default.createDirectory(at: p2Typ, withIntermediateDirectories: true)
+      try codeSource.write(to: p1Typ.appendingPathComponent("raw-delimiters.typ"), atomically: true, encoding: .utf8)
+      let wide = root.appendingPathComponent("wide-typst-tree")
+      for index in 0..<6 {
+        let child = wide.appendingPathComponent(String(index))
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        try "Bounded scan".write(to: child.appendingPathComponent("doc.typ"), atomically: true, encoding: .utf8)
+      }
+      check(NativeTypstScannerSupport.collectTypstFiles(in: wide.path, maxEntries: 2).isEmpty,
+          "candidate budget stops discovery before descending into wide trees")
+      check(NativeTypstScannerSupport.collectTypstFiles(in: wide.path).count == 6,
+          "the default scan discovers normal project subdirectories")
+      let oversized = "Oversized fixture <thm:oversized>\n" + String(repeating: "x", count: 256 * 1024)
+      try oversized.write(to: p1Typ.appendingPathComponent("oversized.typ"), atomically: true, encoding: .utf8)
+      try """
+      = PDE <pde-heading>
+      $ Delta u = 0 $ <eq:laplace>
+      $ u_t = Delta u $ <eq:heat>
+      $ x = 0 $ <eq:fake>
+      $ y = 0 $ <eq:commented>
+      $ z = 0 $ <eq:blockcommented>
+      #theorem[
+        Using @eq:heat and "quoted @eq:fake" // @eq:commented
+        /* @eq:blockcommented */
+      ] <thm:energy>
+      By @eq:laplace and #project-ref("other-key", <thm:fourier>). <thm:harmonic>
+      <flow-native-annotation-1>
+      <mannot-scope-9>
+      """.write(to: p1Typ.appendingPathComponent("main.typ"), atomically: true, encoding: .utf8)
+      try """
+      = Fourier
+      Fourier inversion holds. <thm:fourier>
+      """.write(to: p2Typ.appendingPathComponent("main.typ"), atomically: true, encoding: .utf8)
+      var g1 = profile; g1.root = p1Typ.path; g1.entry = "main.typ"; g1.projectRefKey = "pde-key"
+      var g2 = other; g2.root = p2Typ.path; g2.entry = "main.typ"; g2.projectRefKey = "other-key"
+      let graphConfig = root.appendingPathComponent("graph-reader-config.json")
+      try #"{"shared":{"port":28411}}"#.write(to: graphConfig, atomically: true, encoding: .utf8)
+      let graphEndpoint = try NativeHomeGraphIndex.publishedEndpoint(configuration: graphConfig)
+      check(graphEndpoint?.absoluteString == "http://127.0.0.1:28411/api/home/graph",
+            "native graph uses the configured local Reader")
+      let publishedData = Data("""
+      {"nodes":[{"id":"\(g1.id)::eq:published","areaId":"\(g1.id)","label":"eq:published",
+                 "title":"Published equation","kind":"equation","preview":"Verified content","inDegree":0,
+                 "url":"/doc/fixture/view#published%3A%EB%B8%94%EB%A1%9D","pdfUrl":"/doc/fixture/pdf#page=12"}],
+       "edges":[]}
+      """.utf8)
+      let publishedGraph = try NativeHomeGraphIndex.decodePublishedGraph(publishedData, profiles: [g1, g2])
+      check(publishedGraph.nodes.map(\.label) == ["eq:published"],
+            "published graph keeps accepted labels without merging local source nodes")
+      check(publishedGraph.nodes.first?.preview == "Verified content", "published graph keeps its accepted preview")
+      let graph = NativeHomeGraphIndex.build(profiles: [g1, g2], catalog: nil)
+      check(graph.areas.count == 2, "two project areas")
+      check(graph.nodes.contains { $0.label == "eq:laplace" && $0.kind == .equation }, "equation node extracted")
+      check(graph.nodes.contains { $0.label == "thm:fourier" && $0.kind == .theorem && $0.inDegree == 1 }, "cross-project target inDegree")
+      check(!graph.nodes.contains { $0.label.hasPrefix("flow-native-annotation-") || $0.label.hasPrefix("mannot-scope-") }, "mannot tags excluded")
+      check(!graph.nodes.contains { $0.label == "pde-heading" }, "section headings are not math nodes")
+      check(!graph.nodes.contains { $0.label.hasPrefix("eq:raw-") }, "raw span labels are not math nodes")
+      check(!graph.nodes.contains { $0.label == "thm:oversized" }, "graph skips sources above the read limit")
+      check(!NativeTypstProseScanner.scanProject(root: p1Typ.path).contains { $0.text.contains("Oversized fixture") },
+            "search skips sources above the read limit")
+      check(!NativeHomeGraphIndex.isExportableLabel("local-scope-1")
+        && !NativeHomeGraphIndex.isExportableLabel("_mannot-2")
+        && !NativeHomeGraphIndex.isExportableLabel("loc-123")
+        && !NativeHomeGraphIndex.isExportableLabel("reader-block")
+        && !NativeHomeGraphIndex.isExportableLabel("flow-svg-1")
+        && !NativeHomeGraphIndex.isExportableLabel("canvas-0")
+        && !NativeHomeGraphIndex.isExportableLabel("graphic-2")
+        && !NativeHomeGraphIndex.isExportableLabel("decoration-7"),
+        "aligned internal and generated-ID label prefixes excluded")
+      check(NativeHomeGraphIndex.isExportableLabel(String(repeating: "x", count: 200))
+        && !NativeHomeGraphIndex.isExportableLabel(String(repeating: "e\u{0301}", count: 101)),
+        "graph labels match the backend scalar limit")
+      check(graph.edges.contains { $0.crossProject && $0.targetID == "\(g2.id)::thm:fourier" }, "cross-project edge extracted")
+      check(graph.edges.contains { !$0.crossProject && $0.targetID == "\(g1.id)::eq:laplace" }, "internal @label edge extracted")
+      check(graph.edges.contains { !$0.crossProject && $0.sourceID == "\(g1.id)::thm:energy" && $0.targetID == "\(g1.id)::eq:heat" }, "multiline block trailing label attributes internal mention")
+      check(!graph.edges.contains { $0.targetID == "\(g1.id)::eq:fake" }, "quoted string literal @mention must be ignored")
+      check(!graph.edges.contains { $0.targetID == "\(g1.id)::eq:commented" }, "line comment @mention must be ignored")
+      check(!graph.edges.contains { $0.targetID == "\(g1.id)::eq:blockcommented" }, "block comment @mention must be ignored")
+
+      // 3b. CrossProjectCatalog.matchProfile delegation: no profile ID aliasing and fail closed on duplicate projectRefKey
+      let aliasDir = root.appendingPathComponent("graph-alias")
+      try FileManager.default.createDirectory(at: aliasDir, withIntermediateDirectories: true)
+      try """
+      = Alias Test
+      Ref by raw id #project-ref("\(g2.id)", <thm:fourier>). <thm:alias>
+      """.write(to: aliasDir.appendingPathComponent("main.typ"), atomically: true, encoding: .utf8)
+      var gAlias = g1; gAlias.root = aliasDir.path; gAlias.entry = "main.typ"
+      let aliasGraph = NativeHomeGraphIndex.build(profiles: [gAlias, g2], catalog: nil)
+      check(!aliasGraph.edges.contains { $0.crossProject }, "raw profile ID must not alias projectRefKey")
+      var g2Dup = g2; g2Dup.id = "other-dup"; g2Dup.port = 24999; g2Dup.label = "test.other.dup"
+      let dupGraph = NativeHomeGraphIndex.build(profiles: [g1, g2, g2Dup], catalog: nil)
+      check(!dupGraph.edges.contains { $0.crossProject }, "duplicate projectRefKey must fail closed")
+
+      // 4. Graph view toggle via header button, back button, Quadtree hit-test, and node anchor deep-link propagation
+      home.toggleGraphMode()
+      check(home.isGraphMode && !home.graphView.isHidden && home.scrollView.isHidden, "graph mode opens")
+      home.graphView.setGraphDataForTesting(graph, profiles: [g1, g2])
+      home.graphView.layoutSubtreeIfNeeded()
+      let laplaceNode = graph.nodes.first { $0.label == "eq:laplace" }!
+      let laplaceViewPt = home.graphView.canvas.worldToView(laplaceNode.position)
+      check(home.graphView.canvas.spatialIndex.maxNodeRadius >= laplaceNode.radius, "quadtree tracks maxNodeRadius")
+      check(home.graphView.canvas.hitTestNode(at: laplaceViewPt)?.id == laplaceNode.id, "quadtree hit-test finds node")
+      var openedAnchor: (String, Bool, String)?
+      let originalAnchorHandler = home.onOpenAnchor
+      home.onOpenAnchor = { p, anchor, isPDF in
+        openedAnchor = (p.id, isPDF, anchor)
+        originalAnchorHandler?(p, anchor, isPDF)
+      }
+      home.graphView.selectNodeForTesting(laplaceNode)
+      home.graphView.openSelectedDocumentForTesting(openPDF: false)
+      check(openedAnchor?.0 == g1.id && openedAnchor?.1 == false && openedAnchor?.2 == "eq:laplace", "graph node deep-link propagates exact label anchor")
+      check(!home.isGraphMode && home.graphView.isHidden && !home.scrollView.isHidden, "opening graph node returns to library")
+      home.toggleGraphMode()
+      home.graphView.setGraphDataForTesting(publishedGraph, profiles: [g1, g2])
+      home.graphView.selectNodeForTesting(publishedGraph.nodes.first)
+      home.graphView.openSelectedDocumentForTesting()
+      check(openedAnchor?.0 == g1.id && openedAnchor?.1 == false && openedAnchor?.2 == "published:블록",
+            "the native graph routes the decoded published fragment to the intended project")
+      home.onOpenAnchor = originalAnchorHandler
+      let originalPDFPageHandler = home.onOpenPDFAtPage
+      var openedPDF: (String, Int)?
+      home.onOpenPDFAtPage = { p, page in openedPDF = (p.id, page) }
+      home.toggleGraphMode()
+      home.graphView.setGraphDataForTesting(publishedGraph, profiles: [g1, g2])
+      home.graphView.selectNodeForTesting(publishedGraph.nodes.first)
+      home.graphView.openSelectedDocumentForTesting(openPDF: true)
+      check(openedPDF?.0 == g1.id && openedPDF?.1 == 11,
+            "the native graph resolves the published one-based PDF page for the intended project")
+      home.onOpenPDFAtPage = originalPDFPageHandler
+      home.toggleGraphMode()
+      home.graphView.backButton.performClick(nil)
+      check(!home.isGraphMode && home.graphView.isHidden && !home.scrollView.isHidden, "back button returns to library")
+
+      // 4b. Search overlay proseCache invalidation & body-hit anchor deep-link
+      let cacheDir = root.appendingPathComponent("search-cache-test")
+      try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+      let cacheFile = cacheDir.appendingPathComponent("main.typ")
+      try "= Intro <sec:intro>\nInitial alphaSearchToken prose.".write(to: cacheFile, atomically: true, encoding: .utf8)
+      var cacheProfile = profile; cacheProfile.root = cacheDir.path; cacheProfile.entry = "main.typ"
+      home.searchOverlay.open(profiles: [cacheProfile], initialQuery: "alphaSearchToken")
+      waitUntil("initial prose scan completes") {
+        home.searchOverlay.results.contains { $0.kind == .body && $0.snippet.contains("alphaSearchToken") }
+      }
+      let bodyIdx = home.searchOverlay.results.firstIndex { $0.kind == .body && $0.anchor == "sec:intro" }
+      check(bodyIdx != nil, "body hit records heading label anchor")
+      var searchBodyAnchor: String?
+      let savedAnchor = home.onOpenAnchor
+      home.onOpenAnchor = { _, anchor, _ in searchBodyAnchor = anchor }
+      home.searchOverlay.activateResultForTesting(at: bodyIdx!)
+      check(searchBodyAnchor == "sec:intro", "body hit activation dispatches anchor deep-link")
+      home.onOpenAnchor = savedAnchor
+
+      try "= Intro <sec:intro>\nUpdated betaSearchTokenLonger prose content.".write(to: cacheFile, atomically: true, encoding: .utf8)
+      home.searchOverlay.open(profiles: [cacheProfile], initialQuery: "betaSearchTokenLonger")
+      waitUntil("invalidated prose cache rescans updated file") {
+        home.searchOverlay.results.contains { $0.kind == .body && $0.snippet.contains("betaSearchTokenLonger") }
+      }
+      home.searchOverlay.searchField.stringValue = "alphaSearchToken"
+      home.searchOverlay.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+      check(!home.searchOverlay.results.contains { $0.kind == .body }, "stale prose token removed after invalidation")
+      home.searchOverlay.close()
+
+      // 4c. Card status glyph orbital animation vs Reduced Motion dashed ring
+      let testCard = home.cards[profile.id]!
+      testCard.preferencesOverride = NativeAppDesign.Preferences(theme: .light, reduceMotion: false)
+      testCard.update(profile: profile, state: .preparing, active: false, disambiguate: false, enabled: true)
+      testCard.layoutSubtreeIfNeeded()
+      check(testCard.statusGlyph.isAnimatingOrbital && !testCard.statusGlyph.isDashedOrbitalRing, "preparing glyph animates orbital arc")
+      testCard.preferencesOverride = NativeAppDesign.Preferences(theme: .light, reduceMotion: true)
+      check(!testCard.statusGlyph.isAnimatingOrbital && testCard.statusGlyph.isDashedOrbitalRing, "reduced motion preparing glyph uses static dashed ring")
+      testCard.preferencesOverride = nil
+      testCard.update(profile: profile, state: .stopped, active: false, disambiguate: false, enabled: true)
+
+      // 4d. Pull-to-refresh orbital visibility and strokeEnd during pull
+      let baseListY = home.documentList.frame.minY
+      let originalTrigger = home.scrollView.onPullTrigger
+      var refreshTriggers = 0
+      home.scrollView.onPullTrigger = { refreshTriggers += 1 }
+      home.scrollView.updatePull(delta: 32, phase: .began, atTop: true)
+      check(!home.pullIndicator.isHidden && abs(home.pullIndicator.arcLayer.strokeEnd - 0.5) < 0.01 && home.documentList.frame.minY > baseListY, "pull progress reveals orbital arc and shifts list")
+      home.scrollView.updatePull(delta: 32, phase: .changed, atTop: true)
+      home.scrollView.updatePull(delta: 0, phase: .cancelled, atTop: true)
+      check(refreshTriggers == 0 && home.pullIndicator.isHidden && abs(home.pullIndicator.arcLayer.strokeEnd) < 0.01,
+          "cancelled pull hides orbital arc without refreshing")
+      home.scrollView.updatePull(delta: 63, phase: .began, atTop: true)
+      home.scrollView.updatePull(delta: 0, phase: .ended, atTop: true)
+      check(refreshTriggers == 0, "release below 64 points does not refresh")
+      home.scrollView.updatePull(delta: 64, phase: .began, atTop: true)
+      home.scrollView.updatePull(delta: 0, phase: .ended, atTop: true)
+      check(refreshTriggers == 1, "release at 64 points refreshes")
+      home.scrollView.onPullTrigger = originalTrigger
+      home.scrollView.onPullProgress?(0)
+
+      // 4e. Unknown profile open and failed session must not leak pendingOpenAnchor
+      var unknown = profile; unknown.id = "nonexistent-profile"
+      delegate.openProfileAtAnchor(unknown, anchor: "leaked-anchor", openPDF: true)
+      check(delegate.pendingOpenAnchor != "leaked-anchor", "unknown profile open must not store pendingOpenAnchor")
+      delegate.render(.init(profileID: profile.id, phase: .failed, message: "err", detail: "err", pid: nil, isBusy: false))
+      check(delegate.pendingOpenAnchor == nil, "failed session must clear pendingOpenAnchor")
+
+      // 5. 3-zone project popover: PDF row text, inline rename, and defaultViewer persist without service restart
+      let beforeActions = services.actions.count
+      services.setRunningExternally(profile, running: true)
+      let popover = NativeProjectSettingsPopover(profile: profile, preferences: lightPref)
+      let popoverRoot = popover.popover.contentViewController!.view
+      let popoverTexts = allDescendants(of: popoverRoot).compactMap { ($0 as? NSTextField)?.stringValue }
+      check(popoverTexts.contains("PDF") && !popoverTexts.contains { $0.contains("Paged") }, "PDF label never says Paged")
+      for subview in popover.pdfRowButton.subviews {
+        let centerInParent = popover.pdfRowButton.convert(NSPoint(x: subview.frame.midX, y: subview.frame.midY), to: popoverRoot)
+        check(popover.pdfRowButton.hitTest(centerInParent) === popover.pdfRowButton, "pdfRowButton hitTest must intercept clicks on child \(type(of: subview))")
+      }
+      var savedName: String?
+      var savedViewer: String?
+      popover.onSaveName = { _, name in savedName = name }
+      popover.onChangeDefaultViewer = { _, viewer in savedViewer = viewer }
+      let nameEditor = NSTextView()
+      nameEditor.string = "Typst always preview · Renamed PDE"
+      check(popover.control(popover.nameField, textView: nameEditor, doCommandBy: #selector(NSResponder.insertNewline(_:))), "Enter commits inline rename")
+      check(savedName == "Renamed PDE", "inline rename sanitizes legacy prefix")
+      var renamed = profile
+      renamed.name = "Renamed PDE"
+      popover.update(profile: renamed, busy: false)
+      check(popover.nameField.stringValue == renamed.name, "open popover adopts the persisted name")
+      nameEditor.string = profile.displayName
+      check(popover.control(popover.nameField, textView: nameEditor, doCommandBy: #selector(NSResponder.insertNewline(_:))), "Enter commits a second inline rename")
+      check(savedName == profile.displayName, "rename can restore the original name without closing the popover")
+      popover.defaultViewerControl.selectedSegment = 1
+      _ = popover.defaultViewerControl.sendAction(popover.defaultViewerControl.action, to: popover.defaultViewerControl.target)
+      check(savedViewer == "pdf", "defaultViewer segmented control emits pdf")
+
+      // Persist metadata via FlowApp without restarting running LaunchAgents
+      delegate.updateProjectMetadata(profile: profile, name: "Renamed PDE", defaultViewer: "pdf")
+      waitUntil("metadata saved") { !delegate.mutating && delegate.settings.profiles.first(where: { $0.id == profile.id })?.name == "Renamed PDE" }
+      check(delegate.settings.profiles.first(where: { $0.id == profile.id })?.defaultViewer == "pdf", "defaultViewer persisted in settings")
+      check(services.actions.count == beforeActions, "metadata update must not stop or restart LaunchAgents (got \(services.actions))")
     case "render":
       delegate.session.reportFailure(
         FlowError(

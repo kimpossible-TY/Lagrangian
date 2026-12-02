@@ -171,6 +171,7 @@ struct NativeReaderOfflineProvider: NativeReaderDocumentProviding {
   private var retainedChatPresentations = [ChatPresentation]()
   private var retainedChatConversations = [UUID: ChatConversationPresentation]()
   private var editorRequest: NativeReaderSourceRequest?
+  private var pendingOriginalPage: Int?
   private var editorBusy = false
   private let revokeEditorConsent: () async -> Void
   func returnUnattachedEditorConsent() -> Bool {
@@ -414,7 +415,7 @@ struct NativeReaderOfflineProvider: NativeReaderDocumentProviding {
     observeScrollClips()
   }
 
-  func open(_ profile: Profile, refresh: Bool = true, progress: @escaping (NativeReadProgress) -> Void) -> () -> Void {
+  func open(_ profile: Profile, refresh: Bool = true, originalPage: Int? = nil, progress: @escaping (NativeReadProgress) -> Void) -> () -> Void {
     guard !disposed else { progress(.failed("Reader disposed")); return {} }
     guard self.profile == nil || self.profile == profile else {
       progress(.failed("Create a new view for another profile")); return {}
@@ -435,6 +436,7 @@ struct NativeReaderOfflineProvider: NativeReaderDocumentProviding {
     retainedChatPresentations.removeAll()
     retainedChatConversations.removeAll()
     self.profile = profile; self.progress = progress
+    pendingOriginalPage = originalPage
     let ticket = ReadingOperationTicket(); requestTicket = ticket
     acceptedPaintKey = nil; paintedKey = nil; diagnostic = nil
     acceptedPageDelivery = nil
@@ -712,7 +714,10 @@ struct NativeReaderOfflineProvider: NativeReaderDocumentProviding {
     hostWindow.requestMode(mode)
     guard !session.hasSelection else { throw NativeOriginalPageError.heldSelection }
     guard self.mode != mode else { return }
-    if mode == .nativeReflow { try hostWindow.resolveSelectedAppearance() }
+    if mode == .nativeReflow {
+      try hostWindow.resolveSelectedAppearance()
+      pendingOriginalPage = nil
+    }
     reflowTask?.cancel(); reflowTask = nil
     textView.cancelLazyPreparation()
     self.mode = mode; session.refresh()
@@ -744,7 +749,8 @@ struct NativeReaderOfflineProvider: NativeReaderDocumentProviding {
     let prepared = try await pagePreparer.prepare(supplement, expected: supplement.binding, limits: limits)
     try Task.checkCancellation()
     guard !disposed, !request.isCancelled, mode == intent, originalPageView.store.viewGeneration == generation else { throw NativeOriginalPageError.stale }
-    let initialPage = recovery?.viewport.page ?? min(originalPageView.store.pageIndex, prepared.binding.pages.count - 1)
+    let requestedPage = pendingOriginalPage.flatMap { prepared.binding.pages.indices.contains($0) ? $0 : nil }
+    let initialPage = recovery?.viewport.page ?? requestedPage ?? min(originalPageView.store.pageIndex, prepared.binding.pages.count - 1)
     guard prepared.binding.pages.indices.contains(initialPage) else { throw NativeOriginalPageError.geometry }
     let recoveryScale = recovery?.viewport.scale
     let fit = recovery != nil ? recoveryScale == nil : originalPageView.store.fitsWidth
@@ -759,11 +765,12 @@ struct NativeReaderOfflineProvider: NativeReaderDocumentProviding {
     }, adopt: { [weak self] in
       guard let self, !self.disposed, !request.isCancelled, self.mode == intent,
             self.store.generation == context.generation, self.store.selection == nil else { throw NativeOriginalPageError.stale }
-      try self.originalPageView.store.validateAdoption(prepared, for: ticket)
+      try self.originalPageView.store.validateAdoption(prepared, for: ticket, pageIndex: initialPage)
       // All fallible page checks precede canonical publication. Synchronous,
       // same-actor installation cannot interleave a new request/selection here.
       try self.store.adopt(document, for: context)
-      try self.originalPageView.store.adopt(prepared, for: ticket)
+      try self.originalPageView.store.adopt(prepared, for: ticket, pageIndex: initialPage)
+      self.pendingOriginalPage = nil
       self.dismissCrossProjectPreview()
       self.localReview.clear()
       self.acceptedPageDelivery = delivery; self.acceptedAssets = (document, descriptors)

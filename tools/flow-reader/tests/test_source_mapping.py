@@ -546,6 +546,27 @@ class RecoveryCancellationTests(unittest.TestCase):
         self.assertEqual(self.spawn.call_count, 0)
         self.assert_single_attempt(state, requests)
 
+    def test_source_map_attempted_stays_bounded_across_repeated_publications(self):
+        from flow_reader.compiler.inputs import source_signature
+        project = Project(self.root, Path("main.typ"), self.packages, (), "typst", False)
+        out = self.work / "bounded-attempted"
+        out.mkdir()
+        state = ReaderState(project, out, "https://paged.example/", False)
+        self.addCleanup(state.close)
+        (out / "document.html").write_text("<!doctype html><html><body><p>Hello</p></body></html>", encoding="utf-8")
+        for index in range(5):
+            (self.root / "main.typ").write_text(f"Edit {index}\n", encoding="utf-8")
+            (out / "report.json").write_text(json.dumps({
+                "exitCode": 0, "contentGatePassed": True, "revision": f"rev-{index}", "dependencies": [],
+            }), encoding="utf-8")
+            stamp = source_signature(project, set())
+            state.load_result(stamp)
+            state.source_map_attempted.add((state.revision, state.source_stamp))
+            self.assertLessEqual(len(state.source_map_attempted), 1)
+        # Re-publishing the exact same (revision, source_stamp) retains its attempt marker.
+        state.load_result(state.source_stamp)
+        self.assertEqual(state.source_map_attempted, {(state.revision, state.source_stamp)})
+
     def cancel_running(self, owner):
         state, timer, ready, release, requests = self.deferred_state()
         self.poll(ready.exists, "Recovery child/grandchild never became ready")

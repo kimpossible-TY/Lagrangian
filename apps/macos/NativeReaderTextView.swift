@@ -1475,7 +1475,9 @@ extension NativeReaderTextView {
     @discardableResult func scrollToCrossProjectLocation(anchor: String?, blockID: String?, scrollOffset: Double?) -> Bool {
         guard !isDisposed, renderKey != nil, renderKey == requestedRenderKey else { return false }
         if let anchor, !anchor.isEmpty {
-            guard let node = store.document?.blocks.flatMap(\.orderedNodes).first(where: { $0.anchors.contains(anchor) }) else { return false }
+            let nodes = store.document?.blocks.flatMap(\.orderedNodes) ?? []
+            guard let node = nodes.first(where: { $0.anchors.contains(anchor) })
+                ?? nodes.first(where: { $0.passageKey == anchor }) else { return false }
             return scrollToNode(id: node.id, recordReturn: false, topAlign: true)
         }
         if let blockID, !blockID.isEmpty {

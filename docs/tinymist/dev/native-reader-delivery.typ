@@ -1044,3 +1044,79 @@ The Rust HTML kernel and reader pipeline optimization owner correction registers
 `tools/flow-reader/tests/test_html_kernel_parity.py`,
 `tools/flow-reader/tests/test_server_transport_perf.py`.
 Hashes are Git-derived.
+
+The Homepage redesign registers 60 paths from
+`18d1e98d9f2324f7e5e078bfc3a43c7dfcc2ecbd` →
+`3611e9f1c372e99f7bd9e5ab74c5e325d57439f6`.
+The Git-derived inventory in `backend-delivery.json` covers Homepage search,
+graph, project settings, Web and PDF provisioning, snapshot restoration, and
+the matching native app, web frontend, specifications, and tests.
+
+The Homepage follow-up registers 17 paths from
+`cdd0141d8d6674646a94c76b31e6079e4460d326` →
+`73c64b5f879a41e83a46a9ab32df0a814d8f2b04`.
+It preserves read-only proxy access, binds the configured pull distance to
+the refresh gesture, and bounds Typst source reads in native search and graph.
+
+The Homepage gesture and source discovery correction registers 12 paths from
+`393665d68925d478b7722ddd5775a7fff1e4ae20` →
+`e1ab55264aadc43cb9ed1df2cd54ea49017c93b7`.
+The web and native gestures share the threshold and cancellation behavior.
+Fallback discovery limits directory entries and individual Typst source reads.
+
+The Homepage warmup correction registers 5 paths from
+`c28cf60875fecb1ee0ebf9ecd599380a848312fc` →
+`22f67f238bd7779d83ced871682647b7f2bcd377`.
+It bounds directory discovery in native search and graph. Web searches use
+in-memory results while the background job indexes the fallback sources.
+
+The Homepage native and web parity correction registers 6 paths from
+`43da80ad1feb9f136b94c7cc3ac719ee66706a9e` →
+`c20497219493a9468314fd4cf3d1a5a21be541c1`.
+Mounted projects observe current native display names and viewer preferences.
+The shared search fixture covers the Typst loop and conditional code exclusions.
+
+The Homepage synchronization and navigation correction registers 17 paths from
+`99b2029e53d93c3d2ce21e312952eeeee7b54b1e` →
+`2063669474fe42a1bb27ef2e0e0ccc742359d390`.
+The app and Reader serialize profile updates, both reader formats remain
+reachable, and the graph follows the published revision.
+
+The Homepage graph correction registers 8 paths from
+`1b4555c12b32f6422e1c25bbd416c65852c6f973` →
+`0d47532781c2e08d9de8dddc83eb3e1550ad42e4`.
+The macOS graph uses the shared published index and the Web graph
+clears cancelled pointer gestures without changing selection.
+
+The Homepage navigation correction registers 4 paths from
+`b7a3d2cc9e966ea3f3f2439166bcd93841a59a5b` →
+`30a733992dbbfe13ee0085f364af0da10768fc7c`.
+The native graph opens the published target and the native reader
+resolves document passage keys as well as explicit anchors.
+
+The Homepage PDF navigation and worker correction registers 13 paths from
+`59cea1805141e28a1932463185950c8c1772b0fb` →
+`24332ccfd33bcfbd600eb7a028530dc11166a114`.
+The native PDF reader adopts published graph destinations. The Reader
+refreshes fallback searches in the background and drains workers before
+disposing their resources.
+
+The Homepage raw-span correction registers 5 paths from
+`970398b9560a16f700bf95b414078c74d064e19a` →
+`eddba3bde41c67659c60915cfdca71c5d83c24b9`.
+The shared search fixture confirms that both implementations exclude code and raw blocks.
+
+The Homepage graph entry correction registers 5 paths from
+`db955f24e9139155990caeb928d933bcc2fe9b49` →
+`a97a9e1a03d4b213031572ec4af5a6edb9afd7d5`.
+Graph links keep navigation queries and both implementations cap labels at 200 Unicode scalars.
+
+The Homepage search highlight correction registers 4 paths from
+`689a6b55ff4b603f057bdf190e8cc0ccbdab717f` →
+`7a8f8c15c9d27f44d02552d2e0739f72f15e1a96`.
+Web uses the accepted UTF-16 span for casefolded matches, including multi-character expansions.
+
+The Homepage prewarm cancellation correction registers 6 paths from
+`f59a55f61986a01379f0f06ad40b839880643697` →
+`fd070877be29a13ef8facf67ad95aeb8494c7738`.
+Managed Reader workers cancel their compiler processes before shutdown disposes the associated state.
