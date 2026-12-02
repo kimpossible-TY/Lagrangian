@@ -8,7 +8,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from flow_reader.services.home_shared import atomic_write_json
+from flow_reader.services.home_shared import ROUTE_ID_RE, atomic_write_json
 
 
 LOOPBACK_HOST = "127.0.0.1"
@@ -97,7 +97,7 @@ def _sync_parent_profile(data_dir, project_id, *, name=None, default_viewer=None
 
 def document_prefix(identifier):
     """Stable configured Reader IDs, never titles or filesystem paths."""
-    if not isinstance(identifier, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", identifier):
+    if not isinstance(identifier, str) or not ROUTE_ID_RE.fullmatch(identifier):
         raise ValueError("Invalid Reader route ID")
     return f"/d/{identifier}/"
 
@@ -249,7 +249,7 @@ class HomeInventory:
 
     def update_project(self, project_id, *, name=None, default_viewer=None):
         """Atomically persist project display name / defaultViewer without restarting services."""
-        if not isinstance(project_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", project_id):
+        if not isinstance(project_id, str) or not ROUTE_ID_RE.fullmatch(project_id):
             raise ValueError("Invalid project ID")
         if name is None and default_viewer is None:
             raise ValueError("Expected name or defaultViewer")

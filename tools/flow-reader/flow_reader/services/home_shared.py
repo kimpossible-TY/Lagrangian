@@ -1,4 +1,4 @@
-"""Shared atomic persistence, bounded .typ walker, and profile-key matcher."""
+"""Shared atomic persistence, bounded .typ walker, profile-key matcher, and Typst helpers."""
 import json
 import os
 from pathlib import Path
@@ -8,6 +8,97 @@ import unicodedata
 
 MAX_TYP_FILES = 128
 MAX_TYP_BYTES = 512 * 1024
+
+ROUTE_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+
+EXCLUDED_LABEL_PREFIXES = (
+    "flow-native-annotation-",
+    "mannot-scope-",
+    "mannot-",
+    "local-scope-",
+    "_mannot-",
+)
+GENERATED_ID_RE = re.compile(
+    r"^(?:loc|reader|flow-svg|canvas|graphic|decoration)-",
+    re.IGNORECASE,
+)
+
+
+def nfc(value):
+    return unicodedata.normalize("NFC", value)
+
+
+def is_exportable_label(label):
+    if not isinstance(label, str):
+        return False
+    cleaned = label.strip()
+    if not cleaned or len(cleaned) > 200:
+        return False
+    lowered = cleaned.lower()
+    if any(lowered.startswith(prefix) for prefix in EXCLUDED_LABEL_PREFIXES):
+        return False
+    if GENERATED_ID_RE.match(cleaned):
+        return False
+    return True
+
+
+def strip_typst_comments_and_raw(source):
+    """Replace // comments, /* */ comments, and raw backtick spans with spaces.
+
+    Tracks quoted string literals ("..." with \\" escapes) and preserves '://'
+    so URLs such as #link("https://example.com") are never truncated as comments.
+    """
+    n = len(source)
+    out = []
+    i = 0
+    while i < n:
+        ch = source[i]
+        if ch == "\\" and i + 1 < n:
+            out.append(source[i:i + 2])
+            i += 2
+        elif ch == '"':
+            start = i
+            i += 1
+            while i < n:
+                if source[i] == "\\" and i + 1 < n:
+                    i += 2
+                elif source[i] == '"':
+                    i += 1
+                    break
+                else:
+                    i += 1
+            out.append(source[start:i])
+        elif source.startswith("//", i) and not (i > 0 and source[i - 1] == ":"):
+            end = source.find("\n", i)
+            end = n if end < 0 else end
+            out.append(" " * (end - i))
+            i = end
+        elif source.startswith("/*", i):
+            start = i
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if source.startswith("/*", i):
+                    depth += 1
+                    i += 2
+                elif source.startswith("*/", i):
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            out.append(" " * (i - start))
+        elif ch == "`":
+            start = i
+            count = 0
+            while i < n and source[i] == "`":
+                count += 1
+                i += 1
+            end = source.find("`" * count, i)
+            i = n if end < 0 else end + count
+            out.append(" " * (i - start))
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
 
 
 def atomic_write_bytes(path, content, *, mode=0o600, prefix=".tmp-"):
@@ -71,10 +162,38 @@ def documents_map(inventory, explicit_documents=None):
     return {}
 
 
+def capture_bundle_revision(state):
+    """Safely read (bundle, revision) under state.lock when present."""
+    lock = getattr(state, "lock", None)
+    if lock is not None:
+        with lock:
+            return getattr(state, "bundle", None), getattr(state, "revision", None)
+    return getattr(state, "bundle", None), getattr(state, "revision", None)
+
+
+def service_state_for_document(doc_id, service_ids, docs_map):
+    """Resolve (state_key, ReaderState) for a project's mounted service."""
+    for sid in service_ids:
+        if sid in docs_map:
+            return sid, docs_map[sid]
+    if doc_id in docs_map:
+        return doc_id, docs_map[doc_id]
+    return None, None
+
+
+def extract_variant_urls(variants, default_viewer="html"):
+    """Return (html_url, pdf_url, title_url, body_base_url) from document variants."""
+    html_url = next((v["url"] for v in variants if v["kind"] == "html" and v.get("url")), None)
+    pdf_url = next((v["url"] for v in variants if v["kind"] == "paged" and v.get("url")), None)
+    title_url = (pdf_url or html_url) if default_viewer == "pdf" else (html_url or pdf_url)
+    body_base_url = html_url or pdf_url
+    return html_url, pdf_url, title_url, body_base_url
+
+
 def normalize_profile_key(value):
     if not isinstance(value, str):
         return ""
-    value = unicodedata.normalize("NFC", value)
+    value = nfc(value)
     return "-".join(filter(None, re.split(r"[\s_-]+", value.strip().lower())))
 
 
@@ -88,11 +207,11 @@ def match_profile_key(key, entries):
     normalized_key = normalize_profile_key(key)
     if not normalized_key:
         return None
-    nfc_key = unicodedata.normalize("NFC", key)
+    nfc_key = nfc(key)
     matches = [
         entry[0]
         for entry in entries
-        if entry[1] and unicodedata.normalize("NFC", entry[1]) == nfc_key
+        if entry[1] and nfc(entry[1]) == nfc_key
     ]
     if not matches:
         matches = [

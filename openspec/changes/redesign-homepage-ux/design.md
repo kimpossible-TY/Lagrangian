@@ -81,7 +81,7 @@ Currently:
   - **Tier 1 (Primary)**: Index `AcceptedSnapshot.bundle.passages` (`flow_reader/document/passages.py`), which contains only rendered prose paragraphs, heading titles, section breadcrumbs, and stable paragraph keys — zero Typst syntax or function names can appear.
   - **Tier 2 (Pre-compile Fallback)**: For documents not yet compiled after startup, extract prose spans via `source_map.py`'s `markup_ranges` parser, stripping comments (`//`, `/* */`), code keywords (`let`, `set`, `show`, `import`, `include`, etc.), `#func(...)` identifiers, and graphic frames. Replaced atomically by Tier 1 as soon as the first `AcceptedSnapshot` lands.
 - **Performance (`< 5ms` target)**:
-  - Maintain an in-memory Unicode NFC + casefold normalized token/trigram inverted index per project, updated incrementally only when a document's revision changes (zero disk I/O during query execution).
+  - Maintain a revision-cached normalized Unicode NFC + casefold in-memory passage index per project, updated incrementally only when a document's revision changes (zero disk I/O during query execution).
   - Endpoint `GET /api/home/search?q=<query>&scope=all|title|body&limit=<n>` returns project-grouped hits with section breadcrumbs, match offsets, and deep-link anchor URLs (`/d/<id>/#<anchor>`).
 - **Command Palette UI**:
   - Client filters project titles synchronously (`0ms`) and merges `80ms`-debounced `AbortController`-managed `/api/home/search` body results.

@@ -17,6 +17,7 @@ from flow_reader.services.chat_auth import ChatProviderError
 from flow_reader.services.home_account import OAUTH_OPERATIONS
 from flow_reader.services.home_search import DEFAULT_LIMIT, HomeSearchIndex
 from flow_reader.services.home_graph import HomeGraphIndex
+from flow_reader.services.home_shared import ROUTE_ID_RE
 from flow_reader.services.chat_storage import private_file
 
 
@@ -45,7 +46,7 @@ def home_assets():
     return result
 
 
-PROJECT_ROUTE_PATTERN = re.compile(r"/api/home/projects/([a-z0-9][a-z0-9-]{0,63})")
+PROJECT_ROUTE_PATTERN = re.compile(rf"/api/home/projects/({ROUTE_ID_RE.pattern})")
 
 
 def handler_for_home(inventory, account, *, ingress="admin", public_origin=None, capability="",

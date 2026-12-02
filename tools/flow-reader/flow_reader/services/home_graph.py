@@ -8,19 +8,19 @@ from urllib.parse import quote
 
 from flow_reader.services.cross_project_refs import CrossProjectCatalog
 from flow_reader.services.home_shared import (
+    EXCLUDED_LABEL_PREFIXES,
+    capture_bundle_revision,
     documents_map as _shared_documents_map,
+    extract_variant_urls,
+    is_exportable_label,
     iter_typ_files as _iter_typ_files,
     match_profile_key,
+    nfc as _nfc,
     normalize_profile_key,
+    service_state_for_document,
+    strip_typst_comments_and_raw as _strip_typst_comments_and_raw,
 )
 
-EXCLUDED_LABEL_PREFIXES = (
-    "flow-native-annotation-",
-    "mannot-scope-",
-    "local-scope-",
-    "_mannot-",
-)
-_GENERATED_ID_RE = re.compile(r"^(?:loc|reader|flow-svg|canvas|graphic|decoration)-[0-9a-f-]+$")
 _LABEL_RE = re.compile(r"<([A-Za-z0-9_.:-]+)>")
 _REF_RE = re.compile(r"@([A-Za-z0-9_.:-]+)")
 _PROJECT_REF_RE = re.compile(
@@ -29,23 +29,6 @@ _PROJECT_REF_RE = re.compile(
 _TAG_ARG_RE = re.compile(r"\btag\s*:\s*#?$")
 
 MAX_PREVIEW_CHARS = 180
-
-
-def _nfc(value):
-    return unicodedata.normalize("NFC", value)
-
-
-def is_exportable_label(label):
-    if not isinstance(label, str):
-        return False
-    cleaned = label.strip()
-    if not cleaned or len(cleaned) > 200:
-        return False
-    if any(cleaned.startswith(prefix) for prefix in EXCLUDED_LABEL_PREFIXES):
-        return False
-    if _GENERATED_ID_RE.match(cleaned):
-        return False
-    return True
 
 
 def infer_node_kind(label, title="", hint=""):
@@ -211,46 +194,6 @@ class _HtmlGraphParser(HTMLParser):
             for entry in self._label_stack:
                 if sum(map(len, entry[1])) < MAX_PREVIEW_CHARS * 2:
                     entry[1].append(data)
-
-
-def _strip_typst_comments_and_raw(source):
-    """Replace comments and raw code blocks with spaces, preserving offsets."""
-    n = len(source)
-    out = []
-    i = 0
-    while i < n:
-        ch = source[i]
-        if source.startswith("//", i):
-            end = source.find("\n", i)
-            end = n if end < 0 else end
-            out.append(" " * (end - i))
-            i = end
-        elif source.startswith("/*", i):
-            start = i
-            depth, i = 1, i + 2
-            while i < n and depth:
-                if source.startswith("/*", i):
-                    depth += 1
-                    i += 2
-                elif source.startswith("*/", i):
-                    depth -= 1
-                    i += 2
-                else:
-                    i += 1
-            out.append(" " * (i - start))
-        elif ch == "`":
-            start = i
-            count = 0
-            while i < n and source[i] == "`":
-                count += 1
-                i += 1
-            end = source.find("`" * count, i)
-            i = n if end < 0 else end + count
-            out.append(" " * (i - start))
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
 
 
 def _mask_quoted_strings(source):
@@ -430,15 +373,7 @@ class HomeGraphIndex:
         return _shared_documents_map(self.inventory, self._explicit_documents)
 
     def _extract_html(self, doc_key, state):
-        bundle, revision = None, None
-        lock = getattr(state, "lock", None)
-        if lock is not None:
-            with lock:
-                bundle = getattr(state, "bundle", None)
-                revision = getattr(state, "revision", None)
-        else:
-            bundle = getattr(state, "bundle", None)
-            revision = getattr(state, "revision", None)
+        bundle, revision = capture_bundle_revision(state)
         if bundle is None or not revision:
             return {}, [], []
         with self._lock:
@@ -529,17 +464,9 @@ class HomeGraphIndex:
             parent = parents_by_id.get(area_id, {})
             project_ref_key = meta.get("projectRefKey") or parent.get("projectRefKey")
             variants = doc.get("variants", [])
-            html_url = next((v["url"] for v in variants if v["kind"] == "html" and v.get("url")), None)
-            pdf_url = next((v["url"] for v in variants if v["kind"] == "paged" and v.get("url")), None)
-            base_url = html_url or pdf_url
+            _, pdf_url, _, base_url = extract_variant_urls(variants)
 
-            state_key, state = None, None
-            for sid in meta.get("services", []):
-                if sid in docs_map:
-                    state_key, state = sid, docs_map[sid]
-                    break
-            if state is None and area_id in docs_map:
-                state_key, state = area_id, docs_map[area_id]
+            state_key, state = service_state_for_document(area_id, meta.get("services", []), docs_map)
 
             project = getattr(state, "project", None)
             root = parent.get("root") or getattr(project, "root", None)

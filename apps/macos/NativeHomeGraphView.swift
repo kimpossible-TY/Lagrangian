@@ -47,6 +47,14 @@ enum NativeHomeGraphIndex {
     "flow-native-annotation-",
     "mannot-scope-",
     "mannot-",
+    "local-scope-",
+    "_mannot-",
+    "loc-",
+    "reader-",
+    "flow-svg-",
+    "canvas-",
+    "graphic-",
+    "decoration-",
   ]
 
   static func isExportableLabel(_ label: String) -> Bool {

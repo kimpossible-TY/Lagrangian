@@ -37,7 +37,7 @@ try {
     });
   });
   await page.goto(url);
-  const preview = page.getByRole("link", { name: "Fixture preview · Paged Reader", exact: true });
+  const preview = page.getByRole("link", { name: "Fixture preview · 열기", exact: true });
   await preview.waitFor();
   assert.equal(await preview.getAttribute("href"), url + "p/alpha/");
   await preview.click();

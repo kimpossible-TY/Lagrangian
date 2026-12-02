@@ -7,11 +7,8 @@ import { fileURLToPath } from "node:url";
 const web = fileURLToPath(new URL("../web/", import.meta.url));
 const routes = JSON.parse(readFileSync(path.join(web, "home-assets.json"), "utf8"));
 
-test("Homepage component imports resolve through the explicit local manifest", () => {
-  const roots = [
-    "vendor/webawesome-3.14.0/components/dropdown/dropdown.js",
-    "vendor/webawesome-3.14.0/components/dropdown-item/dropdown-item.js",
-  ];
+test("Homepage module imports resolve through the explicit local manifest without unused vendor routes", () => {
+  const roots = ["home/home.js"];
   const seen = new Set();
   while (roots.length) {
     const route = roots.pop();
@@ -24,17 +21,6 @@ test("Homepage component imports resolve through the explicit local manifest", (
       roots.push(path.posix.normalize(path.posix.join(path.posix.dirname(route), match[1])));
     }
     assert.doesNotMatch(source, /\bimport\s*\(/, `Dynamic import in ${route}`);
-  }
-  const styles = ["vendor/webawesome-3.14.0/styles/themes/default.css"];
-  while (styles.length) {
-    const route = styles.pop();
-    assert.equal(routes[route], route, route);
-    const source = readFileSync(path.join(web, route), "utf8");
-    for (const match of source.matchAll(/@import\s+url\(["']?([^"')]+)["']?\)/g)) {
-      assert.ok(!/^(?:[a-z]+:|\/\/|\/)/i.test(match[1]), `Non-local CSS import in ${route}`);
-      styles.push(path.posix.normalize(path.posix.join(path.posix.dirname(route), match[1])));
-    }
-    assert.doesNotMatch(source, /url\(["']?https?:/i);
   }
   const css = "vendor/basecoat-1.1.0/basecoat.cdn.min.css";
   assert.equal(routes[css], css);
@@ -50,5 +36,8 @@ test("Homepage component imports resolve through the explicit local manifest", (
     "home/graph.js",
   ]) {
     assert.equal(routes[homeFile], homeFile, `Missing home asset manifest entry: ${homeFile}`);
+  }
+  for (const key of Object.keys(routes)) {
+    assert.ok(!key.startsWith("vendor/webawesome-"), `Unused WebAwesome route in manifest: ${key}`);
   }
 });

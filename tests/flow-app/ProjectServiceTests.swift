@@ -826,6 +826,8 @@ enum ProjectServiceTests {
       legacyProfile.name = "Typst always preview · Classical Mechanics"
       let rawSettings = Settings(schemaVersion: 1, selectedID: legacyProfile.id, profiles: [legacyProfile])
       try realStore.save(rawSettings)
+      let savedJSON = try String(contentsOf: realStore.file, encoding: .utf8)
+      try require(!savedJSON.contains("Typst always preview"), "SettingsStore.save must normalize legacy prefix on disk")
       let reloaded = try realStore.load()
       try require(reloaded.profiles[0].name == "Classical Mechanics"
                     && reloaded.profiles[0].id == profile.id

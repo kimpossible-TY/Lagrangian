@@ -38,11 +38,18 @@ struct SettingsStore: SettingsPersisting {
   }
 
   func save(_ settings: Settings) throws {
-    try settings.validate()
+    var normalized = settings
+    for index in normalized.profiles.indices {
+      let sanitized = Profile.sanitizedDisplayName(normalized.profiles[index].name)
+      if !sanitized.isEmpty {
+        normalized.profiles[index].name = sanitized
+      }
+    }
+    try normalized.validate()
     try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-    let data = try encoder.encode(settings)
+    let data = try encoder.encode(normalized)
     if localReplacement {
       // Fixture writes cannot ask Foundation for a volume/platform replacement
       // directory. Keep the private temporary file beside its owned destination.

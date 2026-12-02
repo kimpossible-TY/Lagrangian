@@ -114,16 +114,19 @@ struct ProjectService {
   func updateProfile(_ updated: Profile, in settings: Settings) throws -> Settings {
     let old = try settings.profile(updated.id)
     let index = settings.profiles.firstIndex(where: { $0.id == updated.id })!
-    try updated.validate(checkFiles: true)
+    var sanitized = updated
+    let cleanName = Profile.sanitizedDisplayName(sanitized.name)
+    if !cleanName.isEmpty { sanitized.name = cleanName }
+    try sanitized.validate(checkFiles: true)
     var next = settings
-    next.profiles[index] = updated
+    next.profiles[index] = sanitized
     try next.validate()
 
     let running = launchAgents.jobPID(old.label) != nil
     if running { try launchAgents.control("stop", old) }
     do {
       try store.save(next)
-      if running { try launchAgents.control("start", updated) }
+      if running { try launchAgents.control("start", sanitized) }
     } catch {
       try? store.save(settings)
       if running { try? launchAgents.control("start", old) }

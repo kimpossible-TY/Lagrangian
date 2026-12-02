@@ -855,7 +855,7 @@ final class NativeProjectSettingsPopover: NSObject, NSPopoverDelegate, NSTextFie
   let popover = NSPopover()
   let nameField = NSTextField()
   let editButton = NativeDesignButton(title: "✎", target: nil, action: nil)
-  let pdfRowButton = NSButton()
+  let pdfRowButton = NativeHomeCardButton()
   let defaultViewerControl = NSSegmentedControl(labels: ["Web", "PDF"], trackingMode: .selectOne, target: nil, action: nil)
   let advancedButton = NativeDesignButton(title: "고급 설정…", target: nil, action: nil)
   let logsButton = NativeDesignButton(title: "로그 보기", target: nil, action: nil)
@@ -920,6 +920,7 @@ final class NativeProjectSettingsPopover: NSObject, NSPopoverDelegate, NSTextFie
 
     // Zone 2: Full-width [∫≡]  PDF  ↗ row
     pdfRowButton.identifier = .init("projectPopover.openPDF")
+    pdfRowButton.radius = 10
     pdfRowButton.isBordered = false
     pdfRowButton.title = ""
     pdfRowButton.target = self; pdfRowButton.action = #selector(handleOpenPDF)

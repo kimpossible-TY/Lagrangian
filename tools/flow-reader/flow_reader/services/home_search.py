@@ -11,8 +11,12 @@ from flow_reader.compiler.source_map import markup_ranges
 from flow_reader.services.home_shared import (
     MAX_TYP_BYTES as MAX_FALLBACK_BYTES,
     MAX_TYP_FILES as MAX_FALLBACK_FILES,
+    capture_bundle_revision,
     documents_map as _shared_documents_map,
+    extract_variant_urls,
     iter_typ_files as _iter_typ_files,
+    nfc as _nfc,
+    service_state_for_document,
 )
 
 VALID_SCOPES = frozenset({"all", "title", "body"})
@@ -23,10 +27,6 @@ MAX_HITS_PER_GROUP = 8
 
 _HEADING_RE = re.compile(r"(?m)^[ \t]*(=+)[ \t]+(.+?)[ \t]*$")
 _TRAILING_LABEL_RE = re.compile(r"\s*<[^<>\s]+>\s*$")
-
-
-def _nfc(text):
-    return unicodedata.normalize("NFC", text)
 
 
 def _normalize_prose(text):
@@ -219,15 +219,7 @@ class HomeSearchIndex:
         threading.Thread(target=self.refresh_fallback, daemon=True, name="home-search-warm").start()
 
     def _entries_for_state(self, doc_key, state):
-        bundle, revision = None, None
-        lock = getattr(state, "lock", None)
-        if lock is not None:
-            with lock:
-                bundle = getattr(state, "bundle", None)
-                revision = getattr(state, "revision", None)
-        else:
-            bundle = getattr(state, "bundle", None)
-            revision = getattr(state, "revision", None)
+        bundle, revision = capture_bundle_revision(state)
 
         if bundle is not None and revision:
             with self._lock:
@@ -251,12 +243,7 @@ class HomeSearchIndex:
             return cached[1] if cached is not None else []
 
     def _resolve_state(self, project_id, service_ids, docs_map):
-        for sid in service_ids:
-            if sid in docs_map:
-                return sid, docs_map[sid]
-        if project_id in docs_map:
-            return project_id, docs_map[project_id]
-        return None, None
+        return service_state_for_document(project_id, service_ids, docs_map)
 
     def search(self, query, *, scope="all", limit=DEFAULT_LIMIT, local=False):
         started = time.perf_counter()
@@ -286,10 +273,7 @@ class HomeSearchIndex:
             name = doc.get("name", "")
             variants = doc.get("variants", [])
             default_viewer = doc.get("defaultViewer", "html")
-            html_url = next((v["url"] for v in variants if v["kind"] == "html" and v.get("url")), None)
-            pdf_url = next((v["url"] for v in variants if v["kind"] == "paged" and v.get("url")), None)
-            title_url = (pdf_url or html_url) if default_viewer == "pdf" else (html_url or pdf_url)
-            body_base_url = html_url or pdf_url
+            _, pdf_url, title_url, body_base_url = extract_variant_urls(variants, default_viewer)
             title_match = scope in {"all", "title"} and query_folded in _nfc(name).casefold()
 
             hits = []

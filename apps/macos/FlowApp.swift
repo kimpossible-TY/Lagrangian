@@ -64,7 +64,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
   private var activeNativeReadCancel: (() -> Void)?
   private var nativeReadSessionToken = 0
   private var nativeSessionOriginProfileID: String?
-  private var pendingOpenInPDF = false
+  private var pendingOpenInPDF: Bool? = nil
   private(set) var pendingOpenAnchor: String?
   var offlineWindow: NativeReaderWindowController?
   var nativeReadOverride: ReadingSessionController.NativeRead?
@@ -262,9 +262,9 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
   }
 
   @MainActor func readNative(_ profile: Profile, progress: @escaping (NativeReadProgress) -> Void) -> () -> Void {
-    let openInPDF = pendingOpenInPDF || profile.normalizedDefaultViewer == "pdf"
-    let anchor = pendingOpenAnchor
-    pendingOpenInPDF = false
+    let openInPDF = pendingOpenInPDF ?? (profile.normalizedDefaultViewer == "pdf")
+    let anchor = openInPDF ? nil : pendingOpenAnchor
+    pendingOpenInPDF = nil
     pendingOpenAnchor = nil
     cancelPendingCrossProjectTransition()
     crossProjectNavigationStack = CrossProjectNavigationStack()
@@ -287,13 +287,17 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     nativeReadSessionToken += 1
     let token = nativeReadSessionToken
     nativeSessionOriginProfileID = profile.id
-    if let anchor, !anchor.isEmpty {
+    if !openInPDF, let anchor, !anchor.isEmpty {
       window.pendingCrossProjectTarget = CrossProjectNavigationEntry(
         profileID: profile.id, documentTitle: profile.displayName,
         anchor: anchor, blockID: nil, scrollOffset: 0)
     }
     let openCancel = window.open(profile, progress: progress)
-    if openInPDF { try? window.setMode(.originalPages) }
+    if openInPDF {
+      try? window.setMode(.originalPages)
+    } else if window.mode != .nativeReflow {
+      try? window.setMode(.nativeReflow)
+    }
     activeNativeReadCancel = bindNativeReaderClose(window, cancel: openCancel)
     return { [weak self] in
       guard let self, self.nativeReadSessionToken == token else { return }
@@ -1039,7 +1043,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     guard item.isEnabled, let command = item.representedObject as? CardCommand else { return }
     performCardAction(command.action, profile: command.profile)
   }
-  func performCardAction(_ action: CardAction, profile: Profile, anchor: String? = nil) {
+  func performCardAction(_ action: CardAction, profile: Profile, anchor: String? = nil, forceReflow: Bool = false) {
     guard let current = settings.profiles.first(where: { $0.id == profile.id }) else { return }
     // Nonmutating operations bind directly to the card without changing selection.
     if action == .copy { copyProjectAddress(for: current); return }
@@ -1059,12 +1063,12 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
       MainActor.assumeIsolated {
       switch action {
       case .native:
-        self.pendingOpenInPDF = false
+        self.pendingOpenInPDF = forceReflow ? false : nil
         self.pendingOpenAnchor = anchor
         self.openSelectedPreview()
       case .pdf:
         self.pendingOpenInPDF = true
-        self.pendingOpenAnchor = anchor
+        self.pendingOpenAnchor = nil
         self.openSelectedPreview()
       case .start: self.start()
       case .stop: self.stop()
@@ -1090,7 +1094,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     })
   }
   func openProfileAtAnchor(_ profile: Profile, anchor: String, openPDF: Bool = false) {
-    performCardAction(openPDF ? .pdf : .native, profile: profile, anchor: anchor)
+    performCardAction(openPDF ? .pdf : .native, profile: profile, anchor: openPDF ? nil : anchor, forceReflow: !openPDF)
   }
   func updateProjectMetadata(profile: Profile, name: String?, defaultViewer: String?) {
     guard !mutating else { return }
@@ -1190,7 +1194,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     }
     if snapshot.isBusy && !mutating && !selectingProfile { clearFailureDisplay() }
     if snapshot.phase == .failed && !preserveForeignFailure {
-      pendingOpenInPDF = false
+      pendingOpenInPDF = nil
       pendingOpenAnchor = nil
       setFailureDisplay(for: settings.profiles.first { $0.id == snapshot.profileID }, detail: snapshot.detail)
     }
@@ -1530,7 +1534,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
   }
   func saveProfile(readAfterSaving: Bool, external: Bool = false) {
     guard !(fixtureMode && external), !mutating else {
-      pendingOpenInPDF = false
+      pendingOpenInPDF = nil
       pendingOpenAnchor = nil
       return
     }
@@ -1572,7 +1576,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
           }
         })
     } catch {
-      pendingOpenInPDF = false
+      pendingOpenInPDF = nil
       pendingOpenAnchor = nil
       if readAfterSaving {
         session.reportFailure(error)
@@ -1600,7 +1604,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
   }
   private func openSelectedPreview() {
     guard enabled(#selector(openPreview)) else {
-      pendingOpenInPDF = false
+      pendingOpenInPDF = nil
       pendingOpenAnchor = nil
       return
     }

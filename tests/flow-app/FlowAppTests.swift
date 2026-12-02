@@ -2015,6 +2015,15 @@ struct FlowAppTests {
       check(graph.nodes.contains { $0.label == "eq:laplace" && $0.kind == .equation }, "equation node extracted")
       check(graph.nodes.contains { $0.label == "thm:fourier" && $0.kind == .theorem && $0.inDegree == 1 }, "cross-project target inDegree")
       check(!graph.nodes.contains { $0.label.hasPrefix("flow-native-annotation-") || $0.label.hasPrefix("mannot-scope-") }, "mannot tags excluded")
+      check(!NativeHomeGraphIndex.isExportableLabel("local-scope-1")
+        && !NativeHomeGraphIndex.isExportableLabel("_mannot-2")
+        && !NativeHomeGraphIndex.isExportableLabel("loc-123")
+        && !NativeHomeGraphIndex.isExportableLabel("reader-block")
+        && !NativeHomeGraphIndex.isExportableLabel("flow-svg-1")
+        && !NativeHomeGraphIndex.isExportableLabel("canvas-0")
+        && !NativeHomeGraphIndex.isExportableLabel("graphic-2")
+        && !NativeHomeGraphIndex.isExportableLabel("decoration-7"),
+        "aligned internal and generated-ID label prefixes excluded")
       check(graph.edges.contains { $0.crossProject && $0.targetID == "\(g2.id)::thm:fourier" }, "cross-project edge extracted")
       check(graph.edges.contains { !$0.crossProject && $0.targetID == "\(g1.id)::eq:laplace" }, "internal @label edge extracted")
       check(graph.edges.contains { !$0.crossProject && $0.sourceID == "\(g1.id)::thm:energy" && $0.targetID == "\(g1.id)::eq:heat" }, "multiline block trailing label attributes internal mention")
@@ -2118,8 +2127,13 @@ struct FlowAppTests {
       let beforeActions = services.actions.count
       services.setRunningExternally(profile, running: true)
       let popover = NativeProjectSettingsPopover(profile: profile, preferences: lightPref)
-      let popoverTexts = allDescendants(of: popover.popover.contentViewController!.view).compactMap { ($0 as? NSTextField)?.stringValue }
+      let popoverRoot = popover.popover.contentViewController!.view
+      let popoverTexts = allDescendants(of: popoverRoot).compactMap { ($0 as? NSTextField)?.stringValue }
       check(popoverTexts.contains("PDF") && !popoverTexts.contains { $0.contains("Paged") }, "PDF label never says Paged")
+      for subview in popover.pdfRowButton.subviews {
+        let centerInParent = popover.pdfRowButton.convert(NSPoint(x: subview.frame.midX, y: subview.frame.midY), to: popoverRoot)
+        check(popover.pdfRowButton.hitTest(centerInParent) === popover.pdfRowButton, "pdfRowButton hitTest must intercept clicks on child \(type(of: subview))")
+      }
       var savedName: String?
       var savedViewer: String?
       popover.onSaveName = { _, name in savedName = name }

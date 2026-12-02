@@ -242,6 +242,22 @@ class HomeGraphTests(unittest.TestCase):
         # Duplicate explicit keys fail closed.
         self.assertIsNone(match_profile_key("dup-key", entries))
 
+    def test_url_scheme_in_string_preserves_following_labels_and_case_insensitive_exclusions(self):
+        labels, internal, _ = scan_typst_graph(
+            '#link("https://example.com")[See reference] $ a = b $ <eq:a>\n'
+            '#theorem[See #link("https://example.org/docs") and @eq:a.] <thm:b>\n'
+        )
+        self.assertIn("eq:a", labels)
+        self.assertIn("thm:b", labels)
+        self.assertIn(("thm:b", "eq:a"), internal)
+
+        for excluded in (
+            "mannot-1", "MANNOT-99", "Mannot-Scope-2", "Flow-Native-Annotation-3",
+            "Local-Scope-4", "_Mannot-5", "LOC-12", "Reader-xyz",
+            "flow-svg-1", "canvas-2", "graphic-3", "decoration-4",
+        ):
+            self.assertFalse(is_exportable_label(excluded), excluded)
+
 
 if __name__ == "__main__":
     unittest.main()

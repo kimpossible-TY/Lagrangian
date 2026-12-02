@@ -22,7 +22,7 @@ from urllib.request import Request, HTTPRedirectHandler, build_opener
 from flow_reader.resources import READER_ROOT as HERE
 from flow_reader.compiler.project import document_identity
 from flow_reader.services.editor_sync import EditorAttachments, NativeEditorOperation
-from flow_reader.services.home_shared import atomic_write_bytes
+from flow_reader.services.home_shared import ROUTE_ID_RE, atomic_write_bytes
 DEFAULT_DATA = Path.home() / "Library/Application Support/Lagrangian/reader"
 LABEL_PREFIX = "io.github.kimpossible-ty.lagrangian.reader."
 LEGACY_LABEL_PREFIX = "io.github.kimpossible-ty.tinymist-flow.reader."
@@ -209,7 +209,7 @@ class ReaderManager:
         change_files = {}
         for service in config["services"]:
             identifier, parent_id = service.get("id"), service.get("parentID")
-            if not isinstance(identifier, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", identifier) or identifier in ids:
+            if not isinstance(identifier, str) or not ROUTE_ID_RE.fullmatch(identifier) or identifier in ids:
                 raise ValueError("Invalid or duplicate reader ID")
             if parent_id not in by_id:
                 raise ValueError(f"Missing Flow parent profile: {parent_id}")
