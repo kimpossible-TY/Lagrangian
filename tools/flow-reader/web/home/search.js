@@ -89,56 +89,39 @@ export function mergeSearchResults(titleGroups, remoteGroups, scope, documents =
   });
 }
 
-function sliceByBounds(units, start, length, joiner) {
+function sliceByBounds(text, start, length) {
   const out = [];
-  if (start > 0) out.push({ text: joiner(units.slice(0, start)), mark: false });
-  out.push({ text: joiner(units.slice(start, start + length)), mark: true });
-  if (start + length < units.length) {
-    out.push({ text: joiner(units.slice(start + length)), mark: false });
+  if (start > 0) out.push({ text: text.slice(0, start), mark: false });
+  out.push({ text: text.slice(start, start + length), mark: true });
+  if (start + length < text.length) {
+    out.push({ text: text.slice(start + length), mark: false });
   }
   return out;
+}
+
+function isUtf16Boundary(text, offset) {
+  const code = text.charCodeAt(offset);
+  return !(code >= 0xdc00 && code <= 0xdfff);
 }
 
 export function highlightSegments(text, query, matchStart, matchLength) {
   const source = String(text || "");
   if (!source) return [];
-  const needle = normalizeQuery(query);
-  const hasOffsets =
-    typeof matchStart === "number" &&
-    typeof matchLength === "number" &&
-    matchStart >= 0 &&
-    matchLength > 0;
 
-  if (hasOffsets) {
-    const chars = Array.from(source);
-    const cpInBounds = matchStart + matchLength <= chars.length;
-    const u16InBounds = matchStart + matchLength <= source.length;
-    if (needle) {
-      if (cpInBounds) {
-        const cpSlice = chars.slice(matchStart, matchStart + matchLength).join("");
-        if (normalizeQuery(cpSlice) === needle) {
-          return sliceByBounds(chars, matchStart, matchLength, (arr) => arr.join(""));
-        }
-      }
-      if (u16InBounds) {
-        const u16Slice = source.slice(matchStart, matchStart + matchLength);
-        if (normalizeQuery(u16Slice) === needle) {
-          return sliceByBounds(source, matchStart, matchLength, (str) => str);
-        }
-      }
-    } else if (cpInBounds) {
-      return sliceByBounds(chars, matchStart, matchLength, (arr) => arr.join(""));
-    } else if (u16InBounds) {
-      return sliceByBounds(source, matchStart, matchLength, (str) => str);
-    }
+  // The search API returns the exact span in UTF-16 units. Its Unicode folding
+  // can match a different number of characters from the typed query.
+  if (Number.isInteger(matchStart) && Number.isInteger(matchLength) &&
+      matchStart >= 0 && matchLength > 0 && matchStart + matchLength <= source.length &&
+      isUtf16Boundary(source, matchStart) && isUtf16Boundary(source, matchStart + matchLength)) {
+    return sliceByBounds(source, matchStart, matchLength);
   }
 
+  const needle = normalizeQuery(query);
   if (!needle) return [{ text: source, mark: false }];
-  const lower = source.normalize("NFC").toLocaleLowerCase();
-  const idx = lower.indexOf(needle);
-  if (idx < 0) return [{ text: source, mark: false }];
   const normalized = source.normalize("NFC");
-  return sliceByBounds(normalized, idx, needle.length, (str) => str);
+  const idx = normalized.toLocaleLowerCase().indexOf(needle);
+  if (idx < 0) return [{ text: source, mark: false }];
+  return sliceByBounds(normalized, idx, needle.length);
 }
 
 function appendHighlighted(parent, text, query, matchStart, matchLength) {

@@ -198,26 +198,21 @@ test("search merge preserves defaultViewer pdf title URL while body hits keep HT
   assert.equal(mergedBody[0].hits[0].url, "https://example.test/d/pde/#p-1");
 });
 
-test("highlightSegments slices accurately with emoji surrogate pairs (codepoint & UTF-16)", () => {
+test("highlightSegments uses the API's UTF-16 offsets and falls back for titles", () => {
   const text = "😀 alpha query omega";
-  // Python codepoint index: 😀(0) (1) alpha(2..6) (7) query(8..12)
-  assert.deepEqual(highlightSegments(text, "query", 8, 5), [
+  const expected = [
     { text: "😀 alpha ", mark: false },
     { text: "query", mark: true },
     { text: " omega", mark: false },
+  ];
+  assert.deepEqual(highlightSegments(text, "query", 9, 5), expected);
+  assert.deepEqual(highlightSegments(text, "query"), expected);
+  assert.deepEqual(highlightSegments(text, "query", 1, 1), expected);
+  assert.deepEqual(highlightSegments("😀 Straße", "STRASSE", 3, 6), [
+    { text: "😀 ", mark: false },
+    { text: "Straße", mark: true },
   ]);
-  // UTF-16 index: 😀(0..1) (2) alpha(3..7) (8) query(9..13)
-  assert.deepEqual(highlightSegments(text, "query", 9, 5), [
-    { text: "😀 alpha ", mark: false },
-    { text: "query", mark: true },
-    { text: " omega", mark: false },
-  ]);
-  // Fallback without offsets
-  assert.deepEqual(highlightSegments(text, "query"), [
-    { text: "😀 alpha ", mark: false },
-    { text: "query", mark: true },
-    { text: " omega", mark: false },
-  ]);
+  assert.deepEqual(highlightSegments("ß", "ss", 0, 1), [{ text: "ß", mark: true }]);
 });
 
 test("search overlay immediately clears stale remote hits on input change during debounce", async (t) => {

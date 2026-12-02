@@ -30,7 +30,7 @@ def main():
         bundle = split_document(
             '<html><body><h1 id="heat">Heat Equation</h1>'
             '<div data-flow-label="thm:energy" id="thm:energy"><p id="energy">'
-            'Energy decays under heat flow.</p></div></body></html>',
+            'Energy decays under heat flow. Straße is a test term.</p></div></body></html>',
             "browser-test",
         )
         documents = {"html1": SimpleNamespace(

@@ -149,6 +149,10 @@ try {
   await prose.waitFor();
   check("body search deep-links to the matching passage",
     (await prose.locator("xpath=ancestor::a").getAttribute("href")).endsWith("#energy"));
+  await page.locator("#search-input").fill("STRASSE");
+  const foldedMatch = page.locator("#search-results mark").filter({ hasText: /^Straße$/ });
+  await foldedMatch.waitFor();
+  check("server Unicode casefold span remains highlighted", await foldedMatch.isVisible());
   await page.locator("#search-input").fill("missing");
   const emptySearch = page.locator("#search-status").filter({ hasText: "일치하는 결과가 없습니다" });
   await emptySearch.waitFor();
