@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -166,32 +167,37 @@ class HtmlKernelClient:
         """Run normalize_content + ContentAudit (+ compiler diagnostic gate)."""
         html_path = Path(html_path)
         output_path = Path(output_path)
-        arguments = ["normalize-audit", "--input", str(html_path), "--output", str(output_path)]
-        if validate_only:
-            arguments.append("--validate-only")
-        if diagnostic_text:
-            with tempfile.TemporaryDirectory(prefix="reader-html-audit-", dir=output_path.parent) as temporary:
-                diag_path = Path(temporary) / "diagnostic.log"
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".html-kernel-", dir=output_path.parent) as temporary:
+            temp_path = Path(temporary)
+            staged = temp_path / "normalized.html"
+            arguments = ["normalize-audit", "--input", str(html_path), "--output", str(staged)]
+            if validate_only:
+                arguments.append("--validate-only")
+            if diagnostic_text:
+                diag_path = temp_path / "diagnostic.log"
                 diag_path.write_text(diagnostic_text, encoding="utf-8")
-                payload = self._run_json(
-                    [*arguments, "--diagnostic-file", str(diag_path)],
-                    timeout=timeout,
-                    cancellation=cancellation,
-                )
-        else:
+                arguments.extend(["--diagnostic-file", str(diag_path)])
             payload = self._run_json(arguments, timeout=timeout, cancellation=cancellation)
 
-        revision = payload.get("revision")
-        report = payload.get("report")
-        if (
-            not isinstance(revision, str)
-            or not revision
-            or not isinstance(report, dict)
-            or not isinstance(report.get("contentGatePassed"), bool)
-        ):
-            raise HtmlKernelError("Rust HTML kernel `normalize-audit` returned invalid schema")
-        if not output_path.is_file():
-            raise HtmlKernelError("Rust HTML kernel `normalize-audit` did not write output file")
+            revision = payload.get("revision")
+            report = payload.get("report")
+            if (
+                not isinstance(revision, str)
+                or not revision
+                or not isinstance(report, dict)
+                or not isinstance(report.get("contentGatePassed"), bool)
+            ):
+                raise HtmlKernelError("Rust HTML kernel `normalize-audit` returned invalid schema")
+            if not staged.is_file():
+                raise HtmlKernelError("Rust HTML kernel `normalize-audit` did not write output file")
+            try:
+                staged_bytes = staged.read_bytes()
+            except OSError as error:
+                raise HtmlKernelError("Rust HTML kernel `normalize-audit` produced unreadable output") from error
+            if hashlib.sha256(staged_bytes).hexdigest() != revision:
+                raise HtmlKernelError("Rust HTML kernel `normalize-audit` output hash mismatch")
+            os.replace(staged, output_path)
         return revision, report
 
     def split_document_kernel(
@@ -239,7 +245,10 @@ class HtmlKernelClient:
             payload = self._run_json(arguments, timeout=timeout, cancellation=cancellation)
             if payload.get("ok") is not True or not isinstance(payload.get("metaPath"), str):
                 raise HtmlKernelError("Rust HTML kernel `split-document` returned invalid status")
-            meta_path = Path(payload["metaPath"])
+            out_root = out_dir.resolve()
+            meta_path = Path(payload["metaPath"]).resolve()
+            if not meta_path.is_relative_to(out_root) or not meta_path.is_file():
+                raise HtmlKernelError("Rust HTML kernel `split-document` metaPath outside output directory")
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
             except (OSError, ValueError) as error:
@@ -256,7 +265,12 @@ class HtmlKernelClient:
             documents: dict[str, bytes] = {}
             section_gz: dict[str, bytes] = {}
             for section_id in meta["sectionIds"]:
-                if not isinstance(section_id, str):
+                if (
+                    not isinstance(section_id, str)
+                    or not section_id
+                    or section_id in {".", ".."}
+                    or Path(section_id).name != section_id
+                ):
                     raise HtmlKernelError("Invalid section ID in split-document output")
                 try:
                     documents[section_id] = (out_dir / "sections" / f"{section_id}.html").read_bytes()
@@ -268,7 +282,12 @@ class HtmlKernelClient:
             assets: dict[str, bytes] = {}
             asset_gz: dict[str, bytes] = {}
             for asset_id in meta["assetIds"]:
-                if not isinstance(asset_id, str):
+                if (
+                    not isinstance(asset_id, str)
+                    or not asset_id
+                    or asset_id in {".", ".."}
+                    or Path(asset_id).name != asset_id
+                ):
                     raise HtmlKernelError("Invalid asset ID in split-document output")
                 try:
                     assets[asset_id] = (out_dir / "assets" / asset_id).read_bytes()

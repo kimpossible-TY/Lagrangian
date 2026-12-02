@@ -449,6 +449,110 @@ else:
                 with self.assertRaises(HtmlKernelError):
                     kernel.passage_texts_kernel(sample)
 
+    def test_file_output_staging_rejects_stale_or_mismatched_outputs(self):
+        stale_bytes = b"<html><body><p>STALE PRIOR OUTPUT</p></body></html>"
+        stale_rev = hashlib.sha256(stale_bytes).hexdigest()
+        input_path = self.root / "input.html"
+        input_path.write_text("<html><body><p>Fresh input</p></body></html>", encoding="utf-8")
+        output_path = self.root / "document.normalized.html"
+        output_path.write_bytes(stale_bytes)
+
+        # 1. Engine exits 0 with valid JSON (even matching the stale file's hash)
+        # without writing --output: staged temp file is absent -> MUST raise HtmlKernelError.
+        omit_engine = _write_fake_engine(
+            self.root,
+            "omit-output-engine",
+            f"""
+import json, sys
+if sys.argv[1:3] == ["reader-html", "--help"]:
+    print("{PROTOCOL_VERSION}")
+    sys.exit(0)
+print(json.dumps({{"revision": {stale_rev!r}, "report": {{"contentGatePassed": True}}}}))
+""",
+        )
+        omit_kernel = resolve_kernel(str(omit_engine))
+        self.assertIsNotNone(omit_kernel)
+        with self.assertRaises(HtmlKernelError):
+            omit_kernel.normalize_and_audit(input_path, output_path, validate_only=True)
+        self.assertEqual(output_path.read_bytes(), stale_bytes)
+
+        # 2. Engine writes --output with bytes whose SHA-256 disagrees with JSON revision:
+        # MUST raise HtmlKernelError and must not replace output_path.
+        mismatch_engine = _write_fake_engine(
+            self.root,
+            "mismatch-hash-engine",
+            f"""
+import json, sys
+from pathlib import Path
+if sys.argv[1:3] == ["reader-html", "--help"]:
+    print("{PROTOCOL_VERSION}")
+    sys.exit(0)
+args = sys.argv[3:]
+out_file = Path(args[args.index("--output") + 1])
+out_file.write_text("<html><body><p>Different bytes</p></body></html>", encoding="utf-8")
+print(json.dumps({{"revision": "0" * 64, "report": {{"contentGatePassed": True}}}}))
+""",
+        )
+        mismatch_kernel = resolve_kernel(str(mismatch_engine))
+        self.assertIsNotNone(mismatch_kernel)
+        with self.assertRaises(HtmlKernelError):
+            mismatch_kernel.normalize_and_audit(input_path, output_path)
+        self.assertEqual(output_path.read_bytes(), stale_bytes)
+
+        # 3. In-place normalize_and_audit (html_path == output_path) succeeds atomically
+        # when staged output matches revision.
+        fresh_html = "<html><body><p>Normalized in place</p></body></html>"
+        fresh_rev = hashlib.sha256(fresh_html.encode("utf-8")).hexdigest()
+        inplace_engine = _write_fake_engine(
+            self.root,
+            "inplace-engine",
+            f"""
+import json, sys
+from pathlib import Path
+if sys.argv[1:3] == ["reader-html", "--help"]:
+    print("{PROTOCOL_VERSION}")
+    sys.exit(0)
+args = sys.argv[3:]
+out_file = Path(args[args.index("--output") + 1])
+out_file.write_text({fresh_html!r}, encoding="utf-8")
+print(json.dumps({{"revision": {fresh_rev!r}, "report": {{"contentGatePassed": True}}}}))
+""",
+        )
+        inplace_kernel = resolve_kernel(str(inplace_engine))
+        self.assertIsNotNone(inplace_kernel)
+        rev, rep = inplace_kernel.normalize_and_audit(output_path, output_path)
+        self.assertEqual(rev, fresh_rev)
+        self.assertTrue(rep["contentGatePassed"])
+        self.assertEqual(output_path.read_text(encoding="utf-8"), fresh_html)
+
+        # 4. split_document_kernel rejects metaPath pointing outside its fresh out_dir.
+        stale_meta = self.root / "stale-meta.json"
+        stale_meta.write_text(
+            json.dumps({
+                "manifest": {},
+                "passages": [],
+                "navigationRanges": [],
+                "sectionIds": [],
+                "assetIds": [],
+            }),
+            encoding="utf-8",
+        )
+        stale_split_engine = _write_fake_engine(
+            self.root,
+            "stale-split-engine",
+            f"""
+import json, sys
+if sys.argv[1:3] == ["reader-html", "--help"]:
+    print("{PROTOCOL_VERSION}")
+    sys.exit(0)
+print(json.dumps({{"ok": True, "metaPath": {str(stale_meta)!r}}}))
+""",
+        )
+        stale_split_kernel = resolve_kernel(str(stale_split_engine))
+        self.assertIsNotNone(stale_split_kernel)
+        with self.assertRaises(HtmlKernelError):
+            stale_split_kernel.split_document_kernel(input_path, fresh_rev)
+
     def test_cancellation_aborts_running_kernel_process(self):
         engine = _write_fake_engine(
             self.root,
