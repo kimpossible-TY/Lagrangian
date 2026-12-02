@@ -16,7 +16,7 @@ enum NativeTypstProseScanner {
   private static let labelRegex = try? NSRegularExpression(pattern: "<([A-Za-z][A-Za-z0-9_:\\-\\.]*)>")
 
   static func extractProse(from source: String) -> [Passage] {
-    let cleaned = NativeTypstScannerSupport.stripCommentsAndRawBlocks(source)
+    let cleaned = stripTypstCodeDirectivesAndCalls(NativeTypstScannerSupport.stripCommentsAndRawBlocks(source))
     var passages: [Passage] = []
     var currentSection: String?
     var currentSectionAnchor: String?
@@ -104,6 +104,97 @@ enum NativeTypstProseScanner {
     return text.isEmpty ? nil : (text, anchor)
   }
 
+  private static func isIdentChar(_ ch: Character) -> Bool {
+    ch.isLetter || ch.isNumber || ch == "_" || ch == "-" || ch == "."
+  }
+
+  /// Skips multiline `#let`/`#set`/`#show`/`#import`/`#include`/`#context` directives
+  /// and nested `#ident(...)` calls using balanced delimiter scanning, preserving newlines.
+  private static func stripTypstCodeDirectivesAndCalls(_ input: String) -> String {
+    let keywords: Set<String> = ["let", "set", "show", "import", "include", "context"]
+    let chars = Array(input)
+    var output = ""
+    output.reserveCapacity(input.count)
+    var i = 0
+
+    func skipBalanced(from start: Int, open: Character, close: Character) -> Int {
+      var idx = start + 1
+      var depth = 1
+      var inString = false
+      while idx < chars.count && depth > 0 {
+        let ch = chars[idx]
+        if inString {
+          if ch == "\\" && idx + 1 < chars.count { idx += 2; continue }
+          if ch == "\"" { inString = false }
+          if ch == "\n" { output.append("\n") }
+          idx += 1
+          continue
+        }
+        if ch == "\"" { inString = true; idx += 1; continue }
+        if ch == "\n" { output.append("\n") }
+        if ch == open { depth += 1 }
+        else if ch == close { depth -= 1 }
+        idx += 1
+      }
+      return idx
+    }
+
+    while i < chars.count {
+      if chars[i] == "#" && i + 1 < chars.count && (chars[i + 1].isLetter || chars[i + 1] == "_") {
+        var j = i + 1
+        while j < chars.count && isIdentChar(chars[j]) { j += 1 }
+        let ident = String(chars[(i + 1)..<j]).lowercased()
+
+        if keywords.contains(ident) {
+          // Skip directive line and any balanced (), {}, [] blocks opened on it
+          var k = j
+          var paren = 0, brace = 0, bracket = 0
+          var inString = false
+          while k < chars.count {
+            let ch = chars[k]
+            if inString {
+              if ch == "\\" && k + 1 < chars.count { k += 2; continue }
+              if ch == "\"" { inString = false }
+              if ch == "\n" { output.append("\n") }
+              k += 1
+              continue
+            }
+            if ch == "\"" { inString = true; k += 1; continue }
+            if ch == "(" { paren += 1 }
+            else if ch == ")" { paren = max(0, paren - 1) }
+            else if ch == "{" { brace += 1 }
+            else if ch == "}" { brace = max(0, brace - 1) }
+            else if ch == "[" { bracket += 1 }
+            else if ch == "]" { bracket = max(0, bracket - 1) }
+            else if ch == "\n" && paren == 0 && brace == 0 && bracket == 0 {
+              output.append("\n")
+              k += 1
+              break
+            }
+            if ch == "\n" { output.append("\n") }
+            k += 1
+          }
+          i = k
+          continue
+        }
+
+        // Function call `#ident(...)`: skip the identifier and balanced `(...)` argument list
+        if j < chars.count && chars[j] == "(" {
+          output.append(" ")
+          i = skipBalanced(from: j, open: "(", close: ")")
+          continue
+        }
+        // Bare `#ident` (possibly followed by `[prose]`): drop the identifier, keep any `[prose]`
+        output.append(" ")
+        i = j
+        continue
+      }
+      output.append(chars[i])
+      i += 1
+    }
+    return output
+  }
+
   private static func isDirectiveLine(_ trimmed: String) -> Bool {
     let lower = trimmed.lowercased()
     for prefix in directivePrefixes where lower.hasPrefix(prefix) {
@@ -179,7 +270,6 @@ final class NativeHomeSearchOverlayView: NSView, NSTextFieldDelegate {
   private var selectedIndex: Int = 0
   private var profiles: [Profile] = []
   private var proseCache: [String: CachedProseEntry] = [:]
-  private var activeScanSignatures: [String: String] = [:]
   private var activeScanGenerations: [String: UInt64] = [:]
   private var scanGeneration: UInt64 = 0
   private let scanQueue = DispatchQueue(label: "lagrangian.home.search.scan", qos: .userInitiated)
@@ -284,6 +374,7 @@ final class NativeHomeSearchOverlayView: NSView, NSTextFieldDelegate {
   }
 
   func updateProfiles(_ profiles: [Profile]) {
+    guard profiles != self.profiles else { return }
     self.profiles = profiles
     pruneRemovedProfiles()
     if isOpen {
@@ -296,32 +387,32 @@ final class NativeHomeSearchOverlayView: NSView, NSTextFieldDelegate {
     let validIDs = Set(profiles.map(\.id))
     for id in proseCache.keys where !validIDs.contains(id) {
       proseCache.removeValue(forKey: id)
-      activeScanSignatures.removeValue(forKey: id)
       activeScanGenerations.removeValue(forKey: id)
     }
   }
 
   private func warmProseCacheIfNeeded() {
     for profile in profiles {
-      let signature = NativeTypstProseScanner.projectSignature(root: profile.root, entry: profile.entry)
-      if proseCache[profile.id]?.signature == signature { continue }
-      if proseCache[profile.id] != nil {
-        proseCache.removeValue(forKey: profile.id)
-      }
-      if activeScanSignatures[profile.id] == signature { continue }
       scanGeneration &+= 1
       let generation = scanGeneration
       let id = profile.id
       let root = profile.root
-      activeScanSignatures[id] = signature
+      let entry = profile.entry
+      let cachedSignature = proseCache[id]?.signature
       activeScanGenerations[id] = generation
       scanQueue.async { [weak self] in
+        let signature = NativeTypstProseScanner.projectSignature(root: root, entry: entry)
+        if signature == cachedSignature {
+          DispatchQueue.main.async {
+            guard let self, self.activeScanGenerations[id] == generation else { return }
+            self.activeScanGenerations.removeValue(forKey: id)
+          }
+          return
+        }
         let passages = NativeTypstProseScanner.scanProject(root: root)
         DispatchQueue.main.async {
-          guard let self else { return }
-          guard self.activeScanGenerations[id] == generation, self.activeScanSignatures[id] == signature else { return }
+          guard let self, self.activeScanGenerations[id] == generation else { return }
           self.activeScanGenerations.removeValue(forKey: id)
-          self.activeScanSignatures.removeValue(forKey: id)
           self.proseCache[id] = CachedProseEntry(signature: signature, passages: passages)
           if self.isOpen && !self.query.isEmpty {
             self.recomputeResults()

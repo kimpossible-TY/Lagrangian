@@ -1967,8 +1967,15 @@ struct FlowAppTests {
       // 2. Prose-only Typst scanner skips directives, comments, and code blocks
       let typstSample = """
       #let hidden_macro = 42
+      #let multiline_fn(x) = {
+        let hidden_multiline_let = x + 1
+        hidden_multiline_let
+      }
       #set page(margin: 2cm)
       #show heading: it => it
+      #canvas({
+        draw.line((0, 0), (1, 1), name: "hidden_canvas_draw")
+      })
       // hidden_line_comment
       /* hidden_block_comment */
       ```typ
@@ -1980,9 +1987,11 @@ struct FlowAppTests {
       let passages = NativeTypstProseScanner.extractProse(from: typstSample)
       let combinedProse = passages.map(\.text).joined(separator: " ")
       check(combinedProse.contains("Sobolev Spaces") && combinedProse.contains("Weak derivatives"), "prose scanner keeps headings and body")
-      check(!combinedProse.contains("hidden_macro") && !combinedProse.contains("hidden_line_comment")
+      check(!combinedProse.contains("hidden_macro") && !combinedProse.contains("hidden_multiline_let")
+        && !combinedProse.contains("hidden_canvas_draw") && !combinedProse.contains("draw.line")
+        && !combinedProse.contains("hidden_line_comment")
         && !combinedProse.contains("hidden_block_comment") && !combinedProse.contains("hidden_code_block"),
-        "prose scanner excludes directives, comments, and code blocks")
+        "prose scanner excludes directives, multiline code blocks, nested calls, comments, and raw blocks")
 
       // 3. Math-Block Area Graph builder extracts areas, exportable nodes, internal + cross-project edges
       let p1Typ = root.appendingPathComponent("graph1")

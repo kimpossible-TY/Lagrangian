@@ -285,6 +285,7 @@ class ReaderState:
                 self.cache_assets(report["revision"], bundle.assets, asset_compressed)
                 self.revision = report["revision"]
                 self.source_stamp = source_stamp
+                self.source_map_attempted.intersection_update({(self.revision, self.source_stamp)})
                 self.accepted_dependencies = set(active_deps)
                 self.accepted_inputs = inputs
                 self.graphics = report.get("graphics", {})

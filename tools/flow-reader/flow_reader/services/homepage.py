@@ -1,7 +1,6 @@
 """Read-only projection of configured ReaderManager inventory and observations."""
 from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from pathlib import Path
 import threading
 import re

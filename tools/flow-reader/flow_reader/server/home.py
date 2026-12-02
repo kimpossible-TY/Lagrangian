@@ -237,7 +237,8 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
             except PermissionError:
                 return self.respond({"error": "Mac 확인 세션이 만료되었습니다. 다시 확인하세요."}, 403, cookie="")
             except (ValueError, TypeError, UnicodeError):
-                return self.respond({"error": "Invalid account request"}, 400)
+                message = "Invalid project settings request" if project_match else "Invalid account request"
+                return self.respond({"error": message}, 400)
             except (OSError, ChatProviderError):
                 return self.respond({"error": "계정 작업을 완료하지 못했습니다. 연결을 확인하고 다시 시도하세요."}, 503)
 

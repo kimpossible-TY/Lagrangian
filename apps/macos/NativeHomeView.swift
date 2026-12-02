@@ -41,7 +41,6 @@ final class NativeHomeView: NSView {
       userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
   }
 
-  var onSearch: (() -> Void)?
   var onOpen: ((Profile) -> Void)?
   var onOpenPDF: ((Profile) -> Void)?
   var onOpenAnchor: ((Profile, String, Bool) -> Void)?
@@ -183,9 +182,6 @@ final class NativeHomeView: NSView {
     }
     searchOverlay.onClose = { [weak self] in
       self?.focusList()
-    }
-    searchOverlay.onQueryChanged = { [weak self] _ in
-      self?.onSearch?()
     }
     addSubview(searchOverlay)
   }

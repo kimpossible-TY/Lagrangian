@@ -705,7 +705,6 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     homeView = NativeHomeView(brandMark: brandMark, add: add, settings: settingsButton, status: status,
       activity: activity, logs: logs, emptyAdd: emptyAdd, clearSearch: clearSearch)
     window.contentView = homeView
-    homeView.onSearch = { [weak self] in self?.updateLibrary() }
     homeView.onOpen = { [weak self] profile in self?.performCardAction(.native, profile: profile) }
     homeView.onOpenPDF = { [weak self] profile in self?.performCardAction(.pdf, profile: profile) }
     homeView.onOpenAnchor = { [weak self] profile, anchor, openPDF in

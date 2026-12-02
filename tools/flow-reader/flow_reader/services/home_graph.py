@@ -3,7 +3,6 @@ from html.parser import HTMLParser
 from pathlib import Path
 import re
 import threading
-import unicodedata
 from urllib.parse import quote
 
 from flow_reader.services.cross_project_refs import CrossProjectCatalog

@@ -1,10 +1,8 @@
 """Fast in-memory prose-only search across mounted Reader documents."""
 from bisect import bisect_right
-from pathlib import Path
 import re
 import threading
 import time
-import unicodedata
 from urllib.parse import quote
 
 from flow_reader.compiler.source_map import markup_ranges

@@ -1,8 +1,6 @@
 """One-origin composition of existing Homepage and document HTTP handlers."""
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-import re
-import unicodedata
 from urllib.parse import unquote, urlsplit
 
 from flow_reader.server.home import handler_for_home
