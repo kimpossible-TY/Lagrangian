@@ -354,13 +354,25 @@ pub fn normalize_math_html(source: &str) -> Result<String> {
 /// Unwrap label-only `<div data-flow-label="...">` wrappers in a single O(N) bottom-up pass.
 ///
 /// Produces byte-for-byte identical output to Python's iterative fixed-point `unwrap_label_wrappers`,
-/// including innermost-wins precedence on nested wrappers.
+/// including innermost-wins precedence on nested wrappers and cascading through intermediate
+/// `<div>` / `<div id="...">` wrappers that become eligible once an outer label propagates inward.
 pub fn unwrap_label_wrappers(source: &str) -> Result<String> {
+    struct LatentWrapper {
+        open_start: usize,
+        open_end: usize,
+        close_start: usize,
+        close_end: usize,
+        id_val: Option<String>,
+    }
+
     struct TargetInfo {
         insert_pos: usize,
         has_label: bool,
         has_id: bool,
         additions: String,
+        /// Intermediate single-child `<div>` / `<div id="...">` wrappers (innermost-first)
+        /// that cascade-unwrap if an ancestor `<div data-flow-label="...">` propagates inward.
+        latent: Vec<LatentWrapper>,
     }
 
     struct WrapperFrame {
@@ -368,7 +380,7 @@ pub fn unwrap_label_wrappers(source: &str) -> Result<String> {
         open_start: usize,
         open_end: usize,
         insert_pos: usize,
-        is_label_div: bool,
+        is_pure_div: bool,
         has_label: bool,
         has_id: bool,
         label_val: Option<String>,
@@ -424,24 +436,24 @@ pub fn unwrap_label_wrappers(source: &str) -> Result<String> {
                     has_label,
                     has_id,
                     additions: String::new(),
+                    latent: Vec::new(),
                 });
                 return Ok(());
             }
 
-            let is_label_div = tag.name.as_ref() == "div"
-                && has_label
+            let is_pure_div = tag.name.as_ref() == "div"
                 && tag
                     .attrs
                     .iter()
                     .all(|a| matches!(a.name.as_ref(), "data-flow-label" | "id"));
 
-            let label_val = if is_label_div {
+            let label_val = if is_pure_div && has_label {
                 tag.attr_entry("data-flow-label")
                     .map(|v| v.unwrap_or("").to_owned())
             } else {
                 None
             };
-            let id_val = if is_label_div {
+            let id_val = if is_pure_div && has_id {
                 tag.attr_entry("id").map(|v| v.unwrap_or("").to_owned())
             } else {
                 None
@@ -452,7 +464,7 @@ pub fn unwrap_label_wrappers(source: &str) -> Result<String> {
                 open_start: tag.start,
                 open_end: tag.end,
                 insert_pos,
-                is_label_div,
+                is_pure_div,
                 has_label,
                 has_id,
                 label_val,
@@ -469,30 +481,61 @@ pub fn unwrap_label_wrappers(source: &str) -> Result<String> {
                 return Ok(());
             }
             let mut frame = self.stack.pop().expect("checked non-empty");
-            if frame.is_label_div
+            if frame.is_pure_div
                 && !frame.has_text
                 && frame.children_count == 1
                 && let Some(mut target) = frame.only_child.take()
             {
-                if let Some(ref val) = frame.label_val
-                    && !target.has_label
-                {
-                    let escaped = escape_html_attr(val);
-                    target
-                        .additions
-                        .push_str(&format!(r#" data-flow-label="{escaped}""#));
-                    target.has_label = true;
+                if frame.has_label {
+                    // Activate this wrapper and cascade through any buffered latent pure-id/empty
+                    // `<div>` wrappers between this node and `target` (innermost-first).
+                    if let Some(ref val) = frame.label_val
+                        && !target.has_label
+                    {
+                        let escaped = escape_html_attr(val);
+                        target
+                            .additions
+                            .push_str(&format!(r#" data-flow-label="{escaped}""#));
+                        target.has_label = true;
+                    }
+                    let mut chosen_id: Option<String> = None;
+                    for latent in target.latent.drain(..) {
+                        if chosen_id.is_none()
+                            && let Some(id_v) = latent.id_val
+                        {
+                            chosen_id = Some(id_v);
+                        }
+                        self.edits
+                            .push((latent.open_start, latent.open_end, String::new()));
+                        self.edits
+                            .push((latent.close_start, latent.close_end, String::new()));
+                    }
+                    if chosen_id.is_none() {
+                        chosen_id = frame.id_val.take();
+                    }
+                    if let Some(ref val) = chosen_id
+                        && !target.has_id
+                    {
+                        let escaped = escape_html_attr(val);
+                        target.additions.push_str(&format!(r#" id="{escaped}""#));
+                        target.has_id = true;
+                    }
+                    self.edits
+                        .push((frame.open_start, frame.open_end, String::new()));
+                    self.edits.push((start, end, String::new()));
+                    self.register_child(target);
+                    return Ok(());
                 }
-                if let Some(ref val) = frame.id_val
-                    && !target.has_id
-                {
-                    let escaped = escape_html_attr(val);
-                    target.additions.push_str(&format!(r#" id="{escaped}""#));
-                    target.has_id = true;
-                }
-                self.edits
-                    .push((frame.open_start, frame.open_end, String::new()));
-                self.edits.push((start, end, String::new()));
+
+                // Pure `<div>` or `<div id="...">` without `data-flow-label` yet: buffer it so an
+                // enclosing `<div data-flow-label="...">` can cascade through it in one pass.
+                target.latent.push(LatentWrapper {
+                    open_start: frame.open_start,
+                    open_end: frame.open_end,
+                    close_start: start,
+                    close_end: end,
+                    id_val: frame.id_val,
+                });
                 self.register_child(target);
                 return Ok(());
             }
@@ -505,6 +548,7 @@ pub fn unwrap_label_wrappers(source: &str) -> Result<String> {
                 has_label: frame.has_label,
                 has_id: frame.has_id,
                 additions: String::new(),
+                latent: Vec::new(),
             });
             Ok(())
         }

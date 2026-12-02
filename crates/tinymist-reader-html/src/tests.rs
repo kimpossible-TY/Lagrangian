@@ -100,6 +100,52 @@ fn single_pass_label_wrapper_unwrapping_matches_python_precedence() {
         unwrap_label_wrappers(r#"<div data-flow-label="a'b"><hr/></div>"#).unwrap(),
         r#"<hr data-flow-label="a&#x27;b"/>"#
     );
+    // Cascading through intermediate pure `<div>` / `<div id="...">` wrappers.
+    assert_eq!(
+        unwrap_label_wrappers(
+            r#"<div data-flow-label="cascade-lbl"><div id="mid-id"><h3>Cascade Heading</h3></div></div>"#
+        )
+        .unwrap(),
+        r#"<h3 data-flow-label="cascade-lbl" id="mid-id">Cascade Heading</h3>"#
+    );
+    assert_eq!(
+        unwrap_label_wrappers(
+            r#"<div id="outer-id" data-flow-label="a"><div id="mid-1"><div id="mid-2"><h3>X</h3></div></div></div>"#
+        )
+        .unwrap(),
+        r#"<h3 data-flow-label="a" id="mid-2">X</h3>"#
+    );
+    assert_eq!(
+        unwrap_label_wrappers(
+            r#"<div data-flow-label="a"><div id="mid-id"><div data-flow-label="b"><h3>X</h3></div></div></div>"#
+        )
+        .unwrap(),
+        r#"<h3 data-flow-label="b" id="mid-id">X</h3>"#
+    );
+    assert_eq!(
+        unwrap_label_wrappers(r#"<div data-flow-label="a"><div><h3>X</h3></div></div>"#).unwrap(),
+        r#"<h3 data-flow-label="a">X</h3>"#
+    );
+    // Standalone `<div id="...">` with no outer label wrapper stays intact (while inner label still unwraps).
+    assert_eq!(
+        unwrap_label_wrappers(r#"<div id="solo-id"><h3>X</h3></div>"#).unwrap(),
+        r#"<div id="solo-id"><h3>X</h3></div>"#
+    );
+    assert_eq!(
+        unwrap_label_wrappers(
+            r#"<div id="solo-id"><div data-flow-label="b"><h3>X</h3></div></div>"#
+        )
+        .unwrap(),
+        r#"<div id="solo-id"><h3 data-flow-label="b">X</h3></div>"#
+    );
+    // Intermediate `<div id="...">` with >1 children receives outer label and stops cascading.
+    assert_eq!(
+        unwrap_label_wrappers(
+            r#"<div data-flow-label="a"><div id="mid-id"><p>1</p><p>2</p></div></div>"#
+        )
+        .unwrap(),
+        r#"<div id="mid-id" data-flow-label="a"><p>1</p><p>2</p></div>"#
+    );
     // Non-eligible wrappers remain untouched.
     for untouched in [
         r#"<div class="flow-equation" data-flow-label="x"><p>X</p></div>"#,
