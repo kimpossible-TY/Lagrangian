@@ -116,7 +116,9 @@ class HomeSearchTests(unittest.TestCase):
         fixture = Path(__file__).parent / "fixtures" / "home-search-code.typ"
         prose = " ".join(row["text"] for row in extract_typst_prose(fixture.read_text(encoding="utf-8")))
         self.assertIn("Ordinary paragraph outside the code.", prose)
-        for name in ("range", "condition_probe", "loop_condition"):
+        self.assertIn("followed by visible prose.", prose)
+        self.assertIn("Prose after both raw delimiters.", prose)
+        for name in ("range", "condition_probe", "loop_condition", "hidden_raw_double", "hidden_raw_fence"):
             self.assertNotIn(name, prose)
 
     def test_compiled_bundle_and_fallback_search_with_offsets_and_cache(self):

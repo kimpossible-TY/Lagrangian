@@ -56,7 +56,7 @@ enum NativeTypstScannerSupport {
   }
 
   /// Strips nested `/* ... */` block comments, `// ...` line comments (preserving `://`),
-  /// fenced ```` ```...``` ```` blocks, and inline `` `...` `` spans while respecting `"..."` string literals.
+  /// and raw spans of any delimiter length, while respecting quoted strings.
   static func stripCommentsAndRawBlocks(_ input: String) -> String {
     var output = ""
     output.reserveCapacity(input.count)
@@ -103,21 +103,28 @@ enum NativeTypstScannerSupport {
           continue
         }
       }
-      if i + 2 < chars.count && chars[i] == "`" && chars[i + 1] == "`" && chars[i + 2] == "`" {
-        i += 3
-        while i < chars.count {
-          if i + 2 < chars.count && chars[i] == "`" && chars[i + 1] == "`" && chars[i + 2] == "`" {
-            i += 3; break
-          }
-          if chars[i] == "\n" { output.append("\n") }
-          i += 1
-        }
+      if chars[i] == "\\", i + 1 < chars.count,
+         chars[i + 1] == "`" || chars[i + 1] == "\\" {
+        output.append(chars[i])
+        output.append(chars[i + 1])
+        i += 2
         continue
       }
       if chars[i] == "`" {
-        i += 1
-        while i < chars.count && chars[i] != "`" && chars[i] != "\n" { i += 1 }
-        if i < chars.count && chars[i] == "`" { i += 1 }
+        let start = i
+        while i < chars.count && chars[i] == "`" { i += 1 }
+        let delimiterLength = i - start
+        output.append(" ")
+        while i < chars.count {
+          if chars[i] == "`" {
+            let runStart = i
+            while i < chars.count && chars[i] == "`" && i - runStart < delimiterLength { i += 1 }
+            if i - runStart == delimiterLength { break }
+          } else {
+            if chars[i] == "\n" { output.append("\n") }
+            i += 1
+          }
+        }
         continue
       }
       output.append(chars[i])

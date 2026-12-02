@@ -12,3 +12,13 @@
 ]
 
 Ordinary paragraph outside the code.
+
+Escaped delimiter \` followed by visible prose.
+
+``hidden_raw_double ` $x$ <eq:raw-double> @eq:raw-fence``
+
+````text
+hidden_raw_fence ``` $x$ <eq:raw-fence> @eq:raw-double
+````
+
+Prose after both raw delimiters.

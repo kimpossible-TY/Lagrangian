@@ -256,6 +256,11 @@ class HomeGraphTests(unittest.TestCase):
         # Duplicate explicit keys fail closed.
         self.assertIsNone(match_profile_key("dup-key", entries))
 
+    def test_raw_delimiters_hide_graph_labels_and_mentions(self):
+        fixture = Path(__file__).parent / "fixtures" / "home-search-code.typ"
+        labels, internal, cross = scan_typst_graph(fixture.read_text(encoding="utf-8"))
+        self.assertEqual((labels, internal, cross), ({}, [], []))
+
     def test_url_scheme_in_string_preserves_following_labels_and_case_insensitive_exclusions(self):
         labels, internal, _ = scan_typst_graph(
             '#link("https://example.com")[See reference] $ a = b $ <eq:a>\n'

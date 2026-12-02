@@ -1997,17 +1997,20 @@ struct FlowAppTests {
       let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
       let codeFixture = repo.appendingPathComponent("tools/flow-reader/tests/fixtures/home-search-code.typ")
-      let codeProse = NativeTypstProseScanner.extractProse(from: try String(contentsOf: codeFixture, encoding: .utf8))
-        .map(\.text).joined(separator: " ")
-      check(codeProse.contains("Ordinary paragraph outside the code."), "source search keeps ordinary prose")
-      check(!["range", "condition_probe", "loop_condition"].contains(where: codeProse.contains),
-        "source search omits Typst loop and conditional function names")
+      let codeSource = try String(contentsOf: codeFixture, encoding: .utf8)
+      let codeProse = NativeTypstProseScanner.extractProse(from: codeSource).map(\.text).joined(separator: " ")
+      check(codeProse.contains("Ordinary paragraph outside the code.")
+        && codeProse.contains("followed by visible prose.") && codeProse.contains("Prose after both raw delimiters."),
+        "source search keeps ordinary prose")
+      check(!["range", "condition_probe", "loop_condition", "hidden_raw_double", "hidden_raw_fence"].contains(where: codeProse.contains),
+        "source search omits Typst code and both kinds of raw span")
 
       // 3. Math-Block Area Graph builder extracts areas, exportable nodes, internal + cross-project edges
       let p1Typ = root.appendingPathComponent("graph1")
       let p2Typ = root.appendingPathComponent("graph2")
       try FileManager.default.createDirectory(at: p1Typ, withIntermediateDirectories: true)
       try FileManager.default.createDirectory(at: p2Typ, withIntermediateDirectories: true)
+      try codeSource.write(to: p1Typ.appendingPathComponent("raw-delimiters.typ"), atomically: true, encoding: .utf8)
       let wide = root.appendingPathComponent("wide-typst-tree")
       for index in 0..<6 {
         let child = wide.appendingPathComponent(String(index))
@@ -2062,6 +2065,7 @@ struct FlowAppTests {
       check(graph.nodes.contains { $0.label == "thm:fourier" && $0.kind == .theorem && $0.inDegree == 1 }, "cross-project target inDegree")
       check(!graph.nodes.contains { $0.label.hasPrefix("flow-native-annotation-") || $0.label.hasPrefix("mannot-scope-") }, "mannot tags excluded")
       check(!graph.nodes.contains { $0.label == "pde-heading" }, "section headings are not math nodes")
+      check(!graph.nodes.contains { $0.label.hasPrefix("eq:raw-") }, "raw span labels are not math nodes")
       check(!graph.nodes.contains { $0.label == "thm:oversized" }, "graph skips sources above the read limit")
       check(!NativeTypstProseScanner.scanProject(root: p1Typ.path).contains { $0.text.contains("Oversized fixture") },
             "search skips sources above the read limit")
