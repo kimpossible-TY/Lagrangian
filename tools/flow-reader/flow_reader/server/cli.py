@@ -1,6 +1,7 @@
 """Shared Reader service entrypoint: Homepage and independent document states."""
 import argparse
 from contextlib import ExitStack
+from dataclasses import replace
 from http.server import ThreadingHTTPServer as _ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -66,9 +67,12 @@ def argument_parser():
 
 def create_state(args, provider, directory):
     project = Project(args.root.resolve(), args.entry, args.package_path.resolve(),
-                      tuple(args.font_path), args.compiler, args.semantic_canvases)
+                      tuple(args.font_path), args.compiler, args.semantic_canvases,
+                      engine=args.engine)
     project.relative_entry()
     source_history = SourceHistoryClient(project, engine=args.engine, change_file=args.change_file)
+    if project.engine is None:
+        project = replace(project, engine=source_history.engine)
     try:
         state = ReaderState(project, args.output.resolve(), args.original_url, args.allow_incomplete,
                             focus_file=args.focus_file, editor_server=args.editor_server, nvim=args.nvim,

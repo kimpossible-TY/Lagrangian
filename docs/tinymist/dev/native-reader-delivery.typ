@@ -1003,3 +1003,44 @@ The async source-map publication and source-highlight verification owner correct
 `tools/flow-reader/web/features/source-highlight/controller.js`,
 `tools/flow-reader/web/reader.js`.
 Hashes are Git-derived.
+
+The Rust HTML kernel and reader pipeline optimization owner correction registers the following 36 paths from
+`b2dd9ddd1715615e176a810afad32effa563bbab` →
+`52b3dec37ba6cf60f0ed655de872a7fead415568`:
+`Cargo.lock`,
+`Cargo.toml`,
+`crates/tinymist-cli/Cargo.toml`,
+`crates/tinymist-cli/src/cmd/reader_html.rs`,
+`crates/tinymist-cli/src/main.rs`,
+`crates/tinymist-reader-html/Cargo.toml`,
+`crates/tinymist-reader-html/src/audit.rs`,
+`crates/tinymist-reader-html/src/lexer.rs`,
+`crates/tinymist-reader-html/src/lib.rs`,
+`crates/tinymist-reader-html/src/normalize.rs`,
+`crates/tinymist-reader-html/src/passages.rs`,
+`crates/tinymist-reader-html/src/sections.rs`,
+`crates/tinymist-reader-html/src/source_map.rs`,
+`crates/tinymist-reader-html/src/svg.rs`,
+`crates/tinymist-reader-html/src/tests.rs`,
+`crates/tinymist-reader-html/src/text.rs`,
+`docs/tinymist/dev/reader-architecture.typ`,
+`openspec/changes/accelerate-reader-html-kernel/.openspec.yaml`,
+`openspec/changes/accelerate-reader-html-kernel/design.md`,
+`openspec/changes/accelerate-reader-html-kernel/proposal.md`,
+`openspec/changes/accelerate-reader-html-kernel/specs/reader-html-kernel/spec.md`,
+`openspec/changes/accelerate-reader-html-kernel/tasks.md`,
+`tools/flow-reader/AGENTS.md`,
+`tools/flow-reader/flow_reader/compiler/build.py`,
+`tools/flow-reader/flow_reader/compiler/dynamic.py`,
+`tools/flow-reader/flow_reader/compiler/project.py`,
+`tools/flow-reader/flow_reader/compiler/source_map.py`,
+`tools/flow-reader/flow_reader/document/content.py`,
+`tools/flow-reader/flow_reader/document/passages.py`,
+`tools/flow-reader/flow_reader/document/sections.py`,
+`tools/flow-reader/flow_reader/server/cli.py`,
+`tools/flow-reader/flow_reader/server/state.py`,
+`tools/flow-reader/flow_reader/services/html_kernel.py`,
+`tools/flow-reader/flow_reader/services/source_highlight.py`,
+`tools/flow-reader/tests/test_html_kernel_parity.py`,
+`tools/flow-reader/tests/test_server_transport_perf.py`.
+Hashes are Git-derived.

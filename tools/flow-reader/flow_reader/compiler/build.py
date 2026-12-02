@@ -16,6 +16,7 @@ from flow_reader.compiler.execution import CompileRequest
 from flow_reader.compiler.packages import prepare_packages
 from flow_reader.compiler.source_map import compile_source_map
 from flow_reader.resources import READER_ROOT as HERE
+from flow_reader.services.html_kernel import HtmlKernelError, resolve_kernel
 
 
 @contextmanager
@@ -53,9 +54,10 @@ def document_request(project: Project, output: Path, *, geometry=None, canvases=
         yield request, work
 
 
-def compile_document_source_map(project: Project, output: Path, dependencies, baseline: str, *,
+def compile_document_source_map(project: Project, output: Path, dependencies, baseline: str | None, *,
                                 request=None, work=None, timestamp=None, system_fonts=None,
-                                cancellation=None) -> dict:
+                                cancellation=None, baseline_path: Path | None = None,
+                                baseline_passages=None) -> dict:
     """Compile optional correspondence with the same inputs as an ordinary document."""
     try:
         if cancellation is not None:
@@ -65,14 +67,39 @@ def compile_document_source_map(project: Project, output: Path, dependencies, ba
                 raise ValueError("A prepared request needs its live work directory")
             if cancellation is not None:
                 request = replace(request, cancellation=cancellation)
-            return compile_source_map(project, dependencies, request, baseline, work)
+            return compile_source_map(
+                project, dependencies, request, baseline, work,
+                baseline_path=baseline_path, baseline_passages=baseline_passages,
+            )
         with document_request(project, output, timestamp=timestamp,
                               system_fonts=system_fonts) as (request, work):
             if cancellation is not None:
                 request = replace(request, cancellation=cancellation)
-            return compile_source_map(project, dependencies, request, baseline, work)
+            return compile_source_map(
+                project, dependencies, request, baseline, work,
+                baseline_path=baseline_path, baseline_passages=baseline_passages,
+            )
+    except HtmlKernelError:
+        raise
     except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
         return {"sourceMap": {}, "sourceMapStatus": "unavailable"}
+
+
+def _audit_artifact(artifact: bytes, diagnostic: str, work: Path, kernel, cancellation):
+    """Run normalization and content audit once, via Rust kernel (fail-closed) or Python."""
+    started = time.monotonic()
+    document_path = work / "document.html"
+    if kernel is not None:
+        raw_path = work / "raw-document.html"
+        raw_path.write_bytes(artifact)
+        revision, audit = kernel.normalize_and_audit(
+            raw_path, document_path, diagnostic, cancellation=cancellation,
+        )
+        return "rust", None, revision, audit, round(time.monotonic() - started, 3)
+    content, audit = audit_compiled_html(artifact.decode("utf-8"), diagnostic)
+    document_path.write_text(content, encoding="utf-8")
+    revision = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    return "python", content, revision, audit, round(time.monotonic() - started, 3)
 
 
 def compile_project(project: Project, output: Path, *, geometry: dict | None = None,
@@ -81,21 +108,29 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
     root = project.root.resolve()
     entry = project.relative_entry()
     started = time.monotonic()
+    kernel = resolve_kernel(project.engine)
     with document_request(project, output, geometry=geometry, canvases=canvases,
                           decorations=decorations) as (request, work):
         if cancellation is not None:
             request = replace(request, cancellation=cancellation)
         compile_started = time.monotonic()
         result = project.execute(request)
+        pre_audited = None
         if result.returncode == 0 and result.executor == "browser":
             retry = getattr(project.execute, "fallback_after_rejection", None)
             if callable(retry):
                 try:
-                    _, candidate = audit_compiled_html(result.artifact.decode("utf-8"), result.stderr)
-                    accepted = candidate["contentGatePassed"]
+                    pre_audited = _audit_artifact(
+                        result.artifact, result.stderr, work, kernel, cancellation,
+                    )
+                    accepted = pre_audited[3]["contentGatePassed"]
+                except HtmlKernelError:
+                    raise
                 except (AttributeError, UnicodeDecodeError, ValueError, RecursionError):
+                    pre_audited = None
                     accepted = False
                 if not accepted:
+                    pre_audited = None
                     result = retry(request)
         document_compile_seconds = round(time.monotonic() - compile_started, 3)
         (output / "compile.log").write_text(result.stderr)
@@ -131,23 +166,28 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
             dependencies.add(str(path.resolve()))
         report["dependencies"] = sorted(dependencies)
         if result.returncode == 0:
-            audit_started = time.monotonic()
-            content, audit = audit_compiled_html(result.artifact.decode("utf-8"), result.stderr)
-            timings["auditSeconds"] = round(time.monotonic() - audit_started, 3)
-            (work / "document.html").write_text(content)
+            if pre_audited is not None:
+                kernel_kind, content, revision, audit, audit_seconds = pre_audited
+            else:
+                kernel_kind, content, revision, audit, audit_seconds = _audit_artifact(
+                    result.artifact, result.stderr, work, kernel, cancellation,
+                )
+            timings["auditSeconds"] = audit_seconds
+            timings["htmlKernel"] = kernel_kind
             report.update(audit)
             if map_sources and report["contentGatePassed"] and all(
                     value is None for value in (geometry, canvases, decorations)):
                 sm_started = time.monotonic()
                 mapped = compile_document_source_map(project, output, dependencies, content,
                                                      request=request, work=work,
-                                                     cancellation=cancellation)
+                                                     cancellation=cancellation,
+                                                     baseline_path=work / "document.html")
                 sm_timings = mapped.pop("sourceMapTimings", None)
                 if sm_timings:
                     timings["sourceMap"] = sm_timings
                 timings["sourceMapSeconds"] = round(time.monotonic() - sm_started, 3)
                 report.update(mapped)
-            report["revision"] = hashlib.sha256(content.encode()).hexdigest()
+            report["revision"] = revision
             (work / "document.html").replace(output / "document.html")
         else:
             report["contentGatePassed"] = False
@@ -163,12 +203,18 @@ def main() -> int:
     parser.add_argument("--package-path", type=Path, required=True)
     parser.add_argument("--font-path", type=Path, action="append", default=[])
     parser.add_argument("--compiler", default="typst")
+    parser.add_argument("--engine", help="Flow engine executable for Rust HTML kernel acceleration")
     parser.add_argument("--semantic-canvases", action="store_true",
                         help="Evaluate native figure labels independently of vector geometry")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    engine = args.engine
+    if engine is None:
+        default_kernel = resolve_kernel(None, allow_default=True)
+        if default_kernel is not None:
+            engine = default_kernel.executable
     project = Project(args.root, args.entry, args.package_path, tuple(args.font_path), args.compiler,
-                      args.semantic_canvases)
+                      args.semantic_canvases, engine=engine)
     report = compile_project(project, args.output.resolve())
     print(json.dumps(report, ensure_ascii=False, indent=2))
     # Compiling alone is not proof of faithful output; callers must check the gate.

@@ -5,7 +5,7 @@ must carry each range into a corresponding accepted block with the same identity
 and canonical text. Carriers are discarded before publication.
 """
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import replace
 from html.parser import HTMLParser
 import hashlib
@@ -14,17 +14,20 @@ import re
 import time
 import uuid
 
-from flow_reader.compiler.audit import diagnostic_warnings, normalize_content, unhandled_warnings
+from flow_reader.compiler.audit import diagnostic_warnings, unhandled_warnings
 from flow_reader.compiler.inputs import shadow_sources, source_paths
-from flow_reader.document.content import MathHtmlEmbedding
-from flow_reader.document.passages import PassageIndex, normalized_offsets
-from flow_reader.document.sections import assign_block_ids, separate_assets, split_document
+from flow_reader.document.content import MathHtmlEmbedding, namespace_svg_ids, unwrap_label_wrappers
+from flow_reader.document.figures import stamp_canvas_identities
+from flow_reader.document.passages import PassageIndex, map_raw_range
+from flow_reader.document.sections import assign_block_ids, separate_assets
+from flow_reader.services.html_kernel import resolve_kernel
 
 MAX_RANGES = 100000
 SOURCE_MAP_TIMEOUT = 180
 
 
-def compile_source_map(project, dependencies, request, baseline, work):
+def compile_source_map(project, dependencies, request, baseline, work, *,
+                       baseline_path=None, baseline_passages=None):
     """Build optional correspondence without making carrier failure a compile failure."""
     started = time.monotonic()
     carriers = SourceCarriers()
@@ -48,8 +51,36 @@ def compile_source_map(project, dependencies, request, baseline, work):
             },
         }
     extract_started = time.monotonic()
+    kernel = resolve_kernel(getattr(project, "engine", None))
+    if kernel is not None:
+        annotated_path = work / "source-map-annotated.raw.html"
+        annotated_path.write_bytes(result.artifact)
+        if baseline_path is None:
+            baseline_path = work / "source-map-baseline.html"
+            baseline_path.write_text(baseline, encoding="utf-8")
+        extracted = kernel.extract_source_map_kernel(
+            baseline_path,
+            annotated_path,
+            carriers,
+            annotated_normalized=False,
+            work_dir=work,
+            cancellation=request.cancellation,
+        )
+        extract_seconds = round(time.monotonic() - extract_started, 3)
+        return {
+            "sourceMap": extracted["sourceMap"],
+            "sourceNavigationMap": extracted["sourceNavigationMap"],
+            "sourceMapStatus": extracted["sourceMapStatus"],
+            "sourceMapTimings": {
+                "compileSeconds": compile_seconds,
+                "extractSeconds": extract_seconds,
+                "totalSeconds": round(time.monotonic() - started, 3),
+                "htmlKernel": "rust",
+            },
+        }
+    baseline_text = baseline if baseline is not None else baseline_path.read_text(encoding="utf-8")
     annotated = carriers.normalize(result.artifact.decode("utf-8"))
-    mapping = carriers.extract(baseline, annotated)
+    mapping = carriers.extract(baseline_text, annotated, baseline_passages=baseline_passages)
     extract_seconds = round(time.monotonic() - extract_started, 3)
     return {"sourceMap": mapping, "sourceNavigationMap": carriers.navigation,
             "sourceMapStatus": "verified" if carriers.complete else "partial" if mapping else "unmapped",
@@ -57,6 +88,7 @@ def compile_source_map(project, dependencies, request, baseline, work):
                 "compileSeconds": compile_seconds,
                 "extractSeconds": extract_seconds,
                 "totalSeconds": round(time.monotonic() - started, 3),
+                "htmlKernel": "python",
             }}
 
 
@@ -379,9 +411,9 @@ class SourceCarriers:
         """Keep compile-only empty markers native to their exported namespace."""
         parser = CarrierMathHtml(self.attribute)
         parser.feed(content)
-        return normalize_content("".join(parser.output))
+        return stamp_canvas_identities(unwrap_label_wrappers(namespace_svg_ids("".join(parser.output))))
 
-    def extract(self, baseline, annotated):
+    def extract(self, baseline, annotated, *, baseline_passages=None):
         """Keep only uniquely corresponding accepted block identities and text.
 
         Empty carriers can change Typst's paragraph/whitespace scaffolding. The
@@ -390,12 +422,21 @@ class SourceCarriers:
         to agree so an earlier change cannot shift their occurrence numbers.
         """
         self.verified = self.complete = False
-        self.navigation = navigation_mapping(baseline, annotated, self)
-        bundle = split_document(annotated, "source-map")
-        index = CarrierPassages(assign_block_ids(annotated), bundle.manifest["blocks"], self)
+        base_keyed = assign_block_ids(separate_assets(baseline)[0])
+        ann_keyed = assign_block_ids(separate_assets(annotated)[0])
+        self.navigation = navigation_mapping(
+            baseline, annotated, self,
+            baseline_prepared=base_keyed, annotated_prepared=ann_keyed,
+        )
+        dummy_blocks = defaultdict(lambda: "")
+        index = CarrierPassages(ann_keyed, dummy_blocks, self)
         if not index.valid or index.carrier_stack:
             return {}
-        accepted = split_document(baseline, "source-map").passages
+        accepted = (
+            baseline_passages
+            if baseline_passages is not None
+            else PassageIndex(base_keyed, dummy_blocks).passages
+        )
         original = {part["key"]: part["text"] for part in accepted}
         def signature(part):
             return part["key"].rsplit("-", 1)[0], part["text"]
@@ -410,17 +451,25 @@ class SourceCarriers:
         return result
 
 
+_NAV_EXCLUDED_TAGS = frozenset({"nav", "svg", "math"})
+_NAV_PAINT_TAGS = frozenset({"svg", "img", "hr", "canvas"})
+
+
 class NavigationContainers(HTMLParser):
     """Index complete compiler-bracketed containers without selection ranges."""
 
-    def __init__(self, source, carriers):
+    def __init__(self, source, carriers, *, prepared=False):
         super().__init__(convert_charrefs=True)
         self.carriers = carriers
         self.stack, self.scopes, self.containers = [], [], []
         self.container_scopes, self.coverage = {}, {}
         self.content_containers = set()
         self.valid = True
-        self.feed(assign_block_ids(separate_assets(source)[0]))
+        self._body_depth = 0
+        self._excluded_depth = 0
+        self._container_stack = []
+        self._node_stack = []
+        self.feed(source if prepared else assign_block_ids(separate_assets(source)[0]))
 
     def handle_starttag(self, tag, attrs):
         attributes = dict(attrs)
@@ -433,25 +482,38 @@ class NavigationContainers(HTMLParser):
                 self.scopes.pop()
             else:
                 self.valid = False
-        parent = next((node for _, node in reversed(self.stack) if node is not None), None)
-        node = None if marker else [tag, sorted(attrs), []]
-        if node is not None and parent is not None:
-            parent[2].append(node)
-        tags = {name for name, _ in self.stack}
-        classes = attributes.get("class", "").split()
-        callout = tag == "div" and "flow-callout" in classes
-        figure = tag == "figure" or "data-flow-canvas" in attributes
-        if (node is not None and "body" in tags and not tags.intersection({"nav", "svg", "math"})
-                and (callout or figure) and attributes.get("id")):
-            self.containers.append({"target": attributes["id"], "node": node,
-                                    "carriers": list(self.scopes),
-                                    "ancestors": [id(parent) for _, parent in self.stack
-                                                  if id(parent) in self.container_scopes]})
-            self.container_scopes[id(node)] = set(self.scopes)
-        elif not marker and tag in {"svg", "img", "hr", "canvas"}:
-            self.check_containment()
+        is_container = False
+        node = None
+        if not marker:
+            if self._body_depth > 0 and self._excluded_depth == 0:
+                callout = tag == "div" and "flow-callout" in attributes.get("class", "").split()
+                figure = tag == "figure" or "data-flow-canvas" in attributes
+                if (callout or figure) and attributes.get("id"):
+                    is_container = True
+            if is_container or self._container_stack:
+                node = [tag, sorted(attrs), []]
+                if self._node_stack:
+                    self._node_stack[-1][2].append(node)
+            if is_container:
+                self.containers.append({
+                    "target": attributes["id"],
+                    "node": node,
+                    "carriers": list(self.scopes),
+                    "ancestors": list(self._container_stack),
+                })
+                self.container_scopes[id(node)] = set(self.scopes)
+            elif tag in _NAV_PAINT_TAGS:
+                self.check_containment()
         if tag not in MathHtmlEmbedding.VOID:
-            self.stack.append((tag, node))
+            self.stack.append((tag, node, is_container))
+            if node is not None:
+                self._node_stack.append(node)
+            if is_container:
+                self._container_stack.append(id(node))
+            if tag == "body":
+                self._body_depth += 1
+            elif tag in _NAV_EXCLUDED_TAGS:
+                self._excluded_depth += 1
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -460,32 +522,49 @@ class NavigationContainers(HTMLParser):
 
     def handle_endtag(self, tag):
         if self.stack and self.stack[-1][0] == tag:
-            node = id(self.stack[-1][1])
-            if node in self.container_scopes and node not in self.content_containers:
+            _, node, is_container = self.stack[-1]
+            if is_container and id(node) not in self.content_containers:
                 # Empty containers can still paint a border or background.
                 self.check_containment()
             self.stack.pop()
+            if node is not None:
+                self._node_stack.pop()
+            if is_container:
+                self._container_stack.pop()
+            if tag == "body":
+                self._body_depth -= 1
+            elif tag in _NAV_EXCLUDED_TAGS:
+                self._excluded_depth -= 1
 
     def handle_data(self, data):
         if data.strip():
             self.check_containment()
-        node = next((node for _, node in reversed(self.stack) if node is not None), None)
-        if node is not None:
-            if node[2] and isinstance(node[2][-1], str):
-                node[2][-1] += data
+        if self._node_stack:
+            children = self._node_stack[-1][2]
+            if children and isinstance(children[-1], str):
+                children[-1] += data
             else:
-                node[2].append(data)
+                children.append(data)
 
     def check_containment(self):
-        self.content_containers.update(id(node) for _, node in self.stack
-                                       if id(node) in self.container_scopes)
+        if not self._container_stack and not self.scopes:
+            return
+        if self._container_stack:
+            self.content_containers.update(self._container_stack)
         for identifier in self.scopes:
-            covered = {id(node) for _, node in self.stack
-                       if identifier in self.container_scopes.get(id(node), ())}
+            covered = {cid for cid in self._container_stack
+                       if identifier in self.container_scopes[cid]}
             if identifier in self.coverage:
                 self.coverage[identifier].intersection_update(covered)
             else:
                 self.coverage[identifier] = covered
+
+
+_GENERATED_READER_ID = re.compile(r"reader-(?:callout-|figure-)?[0-9a-f]{20}-[0-9]+")
+_GENERATED_TOKEN = re.compile(r"(?:loc|flow-svg|canvas|graphic|decoration)-\d+")
+_NORMALIZED_NAV_ATTRS = frozenset({
+    "id", "href", "xlink:href", "clip-path", "filter", "mask", "style", "aria-labelledby",
+})
 
 
 def navigation_signature(node):
@@ -495,31 +574,45 @@ def navigation_signature(node):
     tag, attributes, children = node
     accepted_attributes = []
     for name, value in attributes:
-        if name == "data-reader-key" or (name == "id" and re.fullmatch(
-                r"reader-(?:callout-|figure-)?[0-9a-f]{20}-[0-9]+", value or "")):
+        if name == "data-reader-key" or (name == "id" and _GENERATED_READER_ID.fullmatch(value or "")):
             continue
-        if name in {"id", "href", "xlink:href", "clip-path", "filter", "mask", "style", "aria-labelledby"}:
-            value = re.sub(r"(?:loc|flow-svg|canvas|graphic|decoration)-\d+", "generated", value or "")
+        if name in _NORMALIZED_NAV_ATTRS:
+            value = _GENERATED_TOKEN.sub("generated", value or "")
         accepted_attributes.append((name, value))
     children = [value for child in children if (value := navigation_signature(child))]
     return [tag, accepted_attributes, children]
 
 
-def navigation_mapping(baseline, annotated, carriers):
+def navigation_mapping(baseline, annotated, carriers, *, baseline_prepared=None, annotated_prepared=None):
     """Bind invocation ranges only to matching complete accepted containers."""
-    accepted = NavigationContainers(baseline, carriers)
-    mapped = NavigationContainers(annotated, carriers)
+    accepted = NavigationContainers(
+        baseline_prepared if baseline_prepared is not None else baseline,
+        carriers,
+        prepared=baseline_prepared is not None,
+    )
+    mapped = NavigationContainers(
+        annotated_prepared if annotated_prepared is not None else annotated,
+        carriers,
+        prepared=annotated_prepared is not None,
+    )
     if not mapped.valid or mapped.scopes:
         return []
     def signature(container):
         return json.dumps(navigation_signature(container["node"]), ensure_ascii=False)
     before, after = list(map(signature, accepted.containers)), list(map(signature, mapped.containers))
     complete = before == after
+    before_index = None
+    if not complete:
+        before_index = {}
+        for i, value in enumerate(before):
+            before_index.setdefault(value, []).append(i)
     candidates = {}
     for number, container in enumerate(mapped.containers):
-        matches = [i for i, value in enumerate(before) if value == after[number]]
-        target = (accepted.containers[number]["target"] if complete else
-                  accepted.containers[matches[0]]["target"] if len(matches) == 1 else None)
+        if complete:
+            target = accepted.containers[number]["target"]
+        else:
+            matches = before_index.get(after[number], ())
+            target = accepted.containers[matches[0]]["target"] if len(matches) == 1 else None
         if target is not None:
             for identifier in container["carriers"]:
                 if id(container["node"]) in mapped.coverage.get(identifier, ()):
@@ -592,7 +685,7 @@ class CarrierPassages(PassageIndex):
         if (self.active and self.stack and not self.stack[-1][1]
                 and self.carrier_stack and not self.in_equation_number):
             passage = self.active[-1]
-            offset = sum(map(len, passage["text"]))
+            offset = self._passage_raw_length(passage)
             ranges = self.raw_ranges.setdefault(id(passage), [])
             identifier = self.carrier_stack[-1]
             if ranges and ranges[-1][2] == identifier and ranges[-1][1] == offset:
@@ -601,16 +694,11 @@ class CarrierPassages(PassageIndex):
                 ranges.append([offset, offset + len(data), identifier])
         super().handle_data(data)
 
-    def handle_endtag(self, tag):
-        if self.stack and self.stack[-1][0] == tag:
-            passage = self.stack[-1][2]
-            if passage:
-                _, offsets = normalized_offsets("".join(passage["text"]))
-                result = []
-                for start, end, identifier in self.raw_ranges.get(id(passage), []):
-                    covered = [i for i, offset in enumerate(offsets) if start <= offset < end]
-                    if covered:
-                        result.append({**self.carriers.ranges[identifier],
-                                       "text_start": covered[0], "text_end": covered[-1] + 1})
-                passage["source_ranges"] = result
-        super().handle_endtag(tag)
+    def _finalize_passage(self, passage, text, offsets):
+        result = []
+        for start, end, identifier in self.raw_ranges.pop(id(passage), ()):
+            mapped = map_raw_range(text, offsets, start, end, strip_whitespace=False)
+            if mapped is not None:
+                result.append({**self.carriers.ranges[identifier],
+                               "text_start": mapped[0], "text_end": mapped[1]})
+        passage["source_ranges"] = result

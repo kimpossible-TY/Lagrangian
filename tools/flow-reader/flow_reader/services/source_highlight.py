@@ -16,8 +16,11 @@ import uuid
 from flow_reader.compiler.build import compile_project
 from flow_reader.compiler.execution import CompileCancellation, CompileCancelled, CompileRequest
 from flow_reader.compiler.inputs import artifact_signature, shadow_sources, source_paths
-from flow_reader.document.passages import PassageIndex, locate_passages, normalized, normalized_offsets, occurrences, validate_fragments
+from flow_reader.document.passages import (
+    PassageIndex, locate_passages, map_raw_range, normalized, normalized_offsets, occurrences, validate_fragments,
+)
 from flow_reader.document.sections import assign_block_ids
+from flow_reader.services.html_kernel import resolve_kernel
 from flow_reader.services.source_mapping import mapped_source_range
 
 
@@ -86,7 +89,7 @@ class MarkedPassages(PassageIndex):
         self.end_markers = 0
         self.valid = True
         self.marked = {}
-        self.raw = {}
+        self._resolved_intervals = {}
         super().__init__(source, block_sections)
 
     def handle_starttag(self, tag, attrs):
@@ -113,30 +116,35 @@ class MarkedPassages(PassageIndex):
         if self.active and self.stack and not self.stack[-1][1]:
             passage = self.active[-1]
             if self.marking and not self.in_equation_number:
-                start = sum(map(len, passage["text"]))
+                start = self._passage_raw_length(passage)
                 interval = self.marked.setdefault(id(passage), [start, start])
                 interval[1] = start + len(data)
         super().handle_data(data)
 
-    def handle_endtag(self, tag):
-        if self.stack and self.stack[-1][0] == tag:
-            passage = self.stack[-1][2]
-            if passage:
-                self.raw[id(passage)] = "".join(passage["text"])
-        super().handle_endtag(tag)
+    def _finalize_passage(self, passage, text, offsets):
+        interval = self.marked.pop(id(passage), None)
+        if interval is not None:
+            mapped = map_raw_range(text, offsets, interval[0], interval[1], strip_whitespace=True)
+            if mapped is not None:
+                self._resolved_intervals[id(passage)] = mapped
 
     def intervals(self):
         result = []
         for ordinal, passage in enumerate(self.passages):
-            interval = self.marked.get(id(passage))
-            if interval is None:
-                continue
-            text, offsets = normalized_offsets(self.raw[id(passage)])
-            selected = [i for i, offset in enumerate(offsets)
-                        if interval[0] <= offset < interval[1] and not text[i].isspace()]
-            if selected:
-                result.append((ordinal, selected[0], selected[-1] + 1))
+            mapped = self._resolved_intervals.get(id(passage))
+            if mapped is not None:
+                result.append((ordinal, mapped[0], mapped[1]))
         return result
+
+
+_DATA_IMG_SRC_RE = re.compile(
+    r'(<img\b[^>]*?\bsrc=(["\']))data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+(\2)'
+)
+
+
+def _strip_data_image_payloads(html: str) -> str:
+    """Strip inline base64 raster payloads before read-only passage verification."""
+    return _DATA_IMG_SRC_RE.sub(r"\1\3", html)
 
 
 def shadow_project(root, entry, relative, destination, updated):
@@ -279,13 +287,14 @@ def apply_highlight(project, output, bundle, dependencies, fragments, fresh, wri
     if len(candidates) > 24:
         return "unsupported"
     baseline = [passage["text"] for passage in bundle.passages]
+    block_sections = defaultdict(lambda: "candidate")
     verified = []
     token = uuid.uuid4().hex
     root = project.root.resolve()
     marked_compile_total = marked_check_total = 0.0
     final_compile_total = paged_compile_total = parallel_verify_total = final_check_total = 0.0
     attempts = 0
-    block_sections = defaultdict(lambda: "candidate")
+    kernel = resolve_kernel(getattr(project, "engine", None))
     for path, original, source, start, end in candidates:
         for function in (["highlighted"] if mathematical else ["highlighted", "highlight"]):
             attempts += 1
@@ -311,13 +320,30 @@ def apply_highlight(project, output, bundle, dependencies, fragments, fresh, wri
                 if not report["contentGatePassed"]:
                     continue
                 t0 = time.monotonic()
-                document = (work / "marked/document.html").read_text()
-                # Parse one complete document after globally assigning reading keys.
-                keyed = assign_block_ids(document)
-                index = MarkedPassages(keyed, block_sections, token)
-                marked_ok = (index.valid and index.start_markers == 1 and index.end_markers == 1
-                             and not index.marking and [item["text"] for item in index.passages] == baseline
-                             and index.intervals() == expected)
+                marked_path = work / "marked/document.html"
+                if kernel is not None:
+                    checked = kernel.marked_passages_kernel(marked_path, token)
+                    marked_ok = (
+                        checked["valid"]
+                        and checked["startMarkers"] == 1
+                        and checked["endMarkers"] == 1
+                        and not checked["marking"]
+                        and checked["texts"] == baseline
+                        and checked["intervals"] == expected
+                    )
+                else:
+                    marked_keyed = assign_block_ids(
+                        _strip_data_image_payloads(marked_path.read_text(encoding="utf-8"))
+                    )
+                    index = MarkedPassages(marked_keyed, block_sections, token)
+                    marked_ok = (
+                        index.valid
+                        and index.start_markers == 1
+                        and index.end_markers == 1
+                        and not index.marking
+                        and [item["text"] for item in index.passages] == baseline
+                        and index.intervals() == expected
+                    )
                 marked_check_total += time.monotonic() - t0
                 if not marked_ok:
                     continue
@@ -376,8 +402,14 @@ def apply_highlight(project, output, bundle, dependencies, fragments, fresh, wri
                 if not (html_ok and pdf_ok and final_bytes is not None and final_report is not None):
                     continue
                 t0 = time.monotonic()
-                final_passages = PassageIndex(assign_block_ids(final_bytes.decode("utf-8")), block_sections).passages
-                passages_match = [item["text"] for item in final_passages] == baseline
+                if kernel is not None:
+                    passages_match = kernel.passage_texts_kernel(work / "final/document.html") == baseline
+                else:
+                    final_keyed = assign_block_ids(
+                        _strip_data_image_payloads(final_bytes.decode("utf-8"))
+                    )
+                    final_passages = PassageIndex(final_keyed, block_sections).passages
+                    passages_match = [item["text"] for item in final_passages] == baseline
                 final_check_total += time.monotonic() - t0
                 if not passages_match:
                     continue
@@ -447,5 +479,6 @@ def apply_highlight(project, output, bundle, dependencies, fragments, fresh, wri
             "writeSeconds": write_seconds,
             "totalSeconds": round(time.monotonic() - total_started, 3),
             "attempts": attempts,
+            "htmlKernel": "rust" if kernel is not None else "python",
         })
     return outcome
