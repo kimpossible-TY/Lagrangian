@@ -1063,3 +1063,9 @@ The Homepage gesture and source discovery correction registers 12 paths from
 `e1ab55264aadc43cb9ed1df2cd54ea49017c93b7`.
 The web and native gestures share the threshold and cancellation behavior.
 Fallback discovery limits directory entries and individual Typst source reads.
+
+The Homepage warmup correction registers 5 paths from
+`c28cf60875fecb1ee0ebf9ecd599380a848312fc` →
+`22f67f238bd7779d83ced871682647b7f2bcd377`.
+It bounds directory discovery in native search and graph. Web searches use
+in-memory results while the background job indexes the fallback sources.
