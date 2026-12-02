@@ -1075,3 +1075,9 @@ The Homepage native and web parity correction registers 6 paths from
 `c20497219493a9468314fd4cf3d1a5a21be541c1`.
 Mounted projects observe current native display names and viewer preferences.
 The shared search fixture covers the Typst loop and conditional code exclusions.
+
+The Homepage synchronization and navigation correction registers 17 paths from
+`99b2029e53d93c3d2ce21e312952eeeee7b54b1e` →
+`2063669474fe42a1bb27ef2e0e0ccc742359d390`.
+The app and Reader serialize profile updates, both reader formats remain
+reachable, and the graph follows the published revision.
