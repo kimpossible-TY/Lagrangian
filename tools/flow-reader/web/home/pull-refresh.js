@@ -27,7 +27,7 @@ export function initPullToRefresh({ indicator, onRefresh, isEnabled = () => true
       indicator.style.opacity = state === "idle" ? "0" : String(Math.min(1, ratio * 1.15));
     }
     if (ring?.style) {
-      ring.style.strokeDashoffset = String(Math.round((1 - ratio) * 100));
+      ring.style.strokeDashoffset = String(Math.max(0, THRESHOLD - clamped));
     }
   }
 
@@ -107,7 +107,7 @@ export function initPullToRefresh({ indicator, onRefresh, isEnabled = () => true
       }
       return;
     }
-    wheelAccum = Math.min(240, wheelAccum + Math.abs(event.deltaY) * 0.65);
+    wheelAccum = Math.min(240, wheelAccum + Math.abs(event.deltaY));
     pullDistance = rubberBand(wheelAccum);
     const armed = pullDistance >= THRESHOLD;
     applyVisual(pullDistance, armed ? "armed" : "pulling");

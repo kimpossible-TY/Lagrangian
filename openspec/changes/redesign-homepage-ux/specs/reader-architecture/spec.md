@@ -72,3 +72,4 @@ Web Viewer Home SHALL remove the bottom `상태 새로고침` button and provide
 - **WHEN** the user pulls down at `scrollTop === 0` via touch drag or trackpad overscroll across `0px → 64px` (or presses `⌘R`)
 - **THEN** no bottom `상태 새로고침` button exists in the DOM
 - **AND** the orbital icon draws in 1:1 via `stroke-dashoffset` up to the 64px threshold, pulses upon reaching threshold, animates an orbiting beam while refreshing inventory (respecting `prefers-reduced-motion`), and smoothly collapses to `0px` on completion
+- **AND** a cancelled gesture resets the indicator without refreshing inventory

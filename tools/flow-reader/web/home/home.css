@@ -254,11 +254,11 @@ body.is-graph-mode main {
   transition: transform 140ms var(--motion-ease);
 }
 .ptr-orbital-progress {
-  stroke-dasharray: 100;
-  stroke-dashoffset: 100;
+  stroke-dasharray: 64;
+  stroke-dashoffset: 64;
 }
 .pull-refresh[data-state="refreshing"] .ptr-orbital-progress {
-  stroke-dasharray: 34 66;
+  stroke-dasharray: 22 42;
   stroke-dashoffset: 0;
 }
 @keyframes lagrangian-orbit-spin {

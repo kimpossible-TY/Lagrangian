@@ -1,4 +1,6 @@
 """Shared atomic persistence, bounded .typ walker, profile-key matcher, and Typst helpers."""
+from collections import deque
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -8,6 +10,7 @@ import unicodedata
 
 MAX_TYP_FILES = 128
 MAX_TYP_BYTES = 512 * 1024
+MAX_TYP_ENTRIES = 4096
 
 ROUTE_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 
@@ -124,32 +127,51 @@ def atomic_write_json(path, data, *, mode=0o600, prefix=".tmp-", indent=2, trail
     atomic_write_bytes(path, text.encode("utf-8"), mode=mode, prefix=prefix)
 
 
-def iter_typ_files(root, *, max_files=MAX_TYP_FILES, max_bytes=MAX_TYP_BYTES):
+def iter_typ_files(root, *, max_files=MAX_TYP_FILES, max_bytes=MAX_TYP_BYTES,
+                   max_entries=MAX_TYP_ENTRIES):
     """Bounded .typ discovery that rejects symlinks escaping the project root."""
     try:
         root_path = Path(root).resolve(strict=True)
-    except OSError:
+    except (OSError, RuntimeError):
         return []
-    if not root_path.is_dir():
-        return []
+    directories = deque([root_path])
     files = []
-    for path in sorted(root_path.rglob("*.typ")):
-        if len(files) >= max_files:
-            break
+    while directories and max_entries > 0 and len(files) < max_files:
+        directory = directories.popleft()
         try:
-            rel = path.relative_to(root_path)
-            if any(part.startswith(".") for part in rel.parts):
+            if directory.resolve(strict=True) != directory:
                 continue
-            resolved = path.resolve(strict=True)
-            if not resolved.is_relative_to(root_path) or not resolved.is_file():
-                continue
-            info = resolved.stat()
-            if info.st_size > max_bytes:
-                continue
-            files.append((resolved, str(rel), info.st_mtime_ns, info.st_size))
-        except (OSError, ValueError):
+            with os.scandir(directory) as scan:
+                entries = sorted(islice(scan, max_entries), key=lambda entry: entry.name)
+        except (OSError, RuntimeError):
             continue
-    return files
+        max_entries -= len(entries)
+        for entry in entries:
+            if len(files) >= max_files:
+                break
+            if entry.name.startswith("."):
+                continue
+            path = Path(entry.path)
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    directories.append(path)
+                elif path.suffix == ".typ":
+                    resolved = path.resolve(strict=True)
+                    if resolved.is_relative_to(root_path) and resolved.is_file():
+                        info = resolved.stat()
+                        if info.st_size <= max_bytes:
+                            files.append((resolved, str(path.relative_to(root_path)), info.st_mtime_ns, info.st_size))
+            except (OSError, RuntimeError):
+                continue
+    return sorted(files, key=lambda item: item[1])
+
+
+def read_typ_source(path):
+    with path.open("rb") as source:
+        content = source.read(MAX_TYP_BYTES + 1)
+    if len(content) > MAX_TYP_BYTES:
+        return ""
+    return content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def documents_map(inventory, explicit_documents=None):

@@ -409,26 +409,31 @@ final class NativePullToRefreshScrollView: NSScrollView {
   var onPullProgress: ((CGFloat) -> Void)?
   var onPullTrigger: (() -> Void)?
   private var overscrollAccumulated: CGFloat = 0
-  private let threshold: CGFloat = 52
+  private let threshold: CGFloat = 64
 
   override func scrollWheel(with event: NSEvent) {
     super.scrollWheel(with: event)
-    let atTop = contentView.bounds.origin.y <= 0.5
-    if atTop && event.scrollingDeltaY > 0 && (event.phase == .changed || event.phase == .began) {
-      overscrollAccumulated = min(threshold * 1.4, overscrollAccumulated + event.scrollingDeltaY * 0.65)
-      onPullProgress?(min(1.0, overscrollAccumulated / threshold))
-    } else if event.phase == .ended || event.phase == .cancelled {
-      let triggered = overscrollAccumulated >= threshold
+    updatePull(delta: event.scrollingDeltaY, phase: event.phase, atTop: contentView.bounds.origin.y <= 0.5)
+  }
+
+  func updatePull(delta: CGFloat, phase: NSEvent.Phase, atTop: Bool) {
+    if phase == .ended || phase == .cancelled || !atTop {
+      let triggered = phase == .ended && atTop && overscrollAccumulated >= threshold
+      let hadProgress = overscrollAccumulated > 0
       overscrollAccumulated = 0
       if triggered {
-        onPullProgress?(1.0)
         onPullTrigger?()
-      } else {
+      } else if hadProgress {
         onPullProgress?(0)
       }
-    } else if !atTop && overscrollAccumulated > 0 {
-      overscrollAccumulated = 0
-      onPullProgress?(0)
+    } else if phase == .changed || phase == .began {
+      let previous = phase == .began ? 0 : overscrollAccumulated
+      let previousVisible = min(threshold, overscrollAccumulated)
+      overscrollAccumulated = max(0, previous + delta)
+      let visible = min(threshold, overscrollAccumulated)
+      if visible != previousVisible {
+        onPullProgress?(visible / threshold)
+      }
     }
   }
 }

@@ -2126,10 +2126,23 @@ struct FlowAppTests {
 
       // 4d. Pull-to-refresh orbital visibility and strokeEnd during pull
       let baseListY = home.documentList.frame.minY
-      home.scrollView.onPullProgress?(0.5)
+      let originalTrigger = home.scrollView.onPullTrigger
+      var refreshTriggers = 0
+      home.scrollView.onPullTrigger = { refreshTriggers += 1 }
+      home.scrollView.updatePull(delta: 32, phase: .began, atTop: true)
       check(!home.pullIndicator.isHidden && abs(home.pullIndicator.arcLayer.strokeEnd - 0.5) < 0.01 && home.documentList.frame.minY > baseListY, "pull progress reveals orbital arc and shifts list")
+      home.scrollView.updatePull(delta: 32, phase: .changed, atTop: true)
+      home.scrollView.updatePull(delta: 0, phase: .cancelled, atTop: true)
+      check(refreshTriggers == 0 && home.pullIndicator.isHidden && abs(home.pullIndicator.arcLayer.strokeEnd) < 0.01,
+          "cancelled pull hides orbital arc without refreshing")
+      home.scrollView.updatePull(delta: 63, phase: .began, atTop: true)
+      home.scrollView.updatePull(delta: 0, phase: .ended, atTop: true)
+      check(refreshTriggers == 0, "release below 64 points does not refresh")
+      home.scrollView.updatePull(delta: 64, phase: .began, atTop: true)
+      home.scrollView.updatePull(delta: 0, phase: .ended, atTop: true)
+      check(refreshTriggers == 1, "release at 64 points refreshes")
+      home.scrollView.onPullTrigger = originalTrigger
       home.scrollView.onPullProgress?(0)
-      check(home.pullIndicator.isHidden && abs(home.pullIndicator.arcLayer.strokeEnd) < 0.01, "pull release hides orbital arc")
 
       // 4e. Unknown profile open and failed session must not leak pendingOpenAnchor
       var unknown = profile; unknown.id = "nonexistent-profile"

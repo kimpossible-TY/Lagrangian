@@ -2,6 +2,7 @@
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -9,6 +10,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -16,6 +18,7 @@ from flow_reader.document.sections import split_document
 from flow_reader.server.home import handler_for_home
 from flow_reader.services.home_account import HomeAccount
 from flow_reader.services.home_search import HomeSearchIndex, extract_typst_prose
+from flow_reader.services.home_shared import MAX_TYP_BYTES, iter_typ_files, read_typ_source
 from flow_reader.services.homepage import HomeInventory
 from test_homepage import FakeAuth, FakeProvider
 
@@ -186,8 +189,22 @@ class HomeSearchTests(unittest.TestCase):
         self.assertEqual(result["totalMatches"], 0)
         self.assertEqual(result["groups"], [])
 
+    def test_fallback_limits_directory_walks_and_reads(self):
+        wide = self.root / "wide"
+        wide.mkdir()
+        for index in range(6):
+            child = wide / str(index)
+            child.mkdir()
+            (child / "doc.typ").write_text("A bounded test", encoding="utf-8")
+        with patch("flow_reader.services.home_shared.os.scandir", wraps=os.scandir) as scan:
+            self.assertEqual(iter_typ_files(wide, max_entries=2), [])
+            scan.assert_called_once_with(wide.resolve())
+        self.assertEqual(len(iter_typ_files(wide)), 6)
+        growing = wide / "growing.typ"
+        growing.write_bytes(b"x" * (MAX_TYP_BYTES + 1))
+        self.assertEqual(read_typ_source(growing), "")
+
     def test_repeated_queries_perform_zero_per_query_directory_walks(self):
-        from unittest.mock import patch
         self.index.refresh_fallback()
         with patch("flow_reader.services.home_search._iter_typ_files",
                    side_effect=AssertionError("search() must not walk disk")) as walker:

@@ -7,13 +7,12 @@ from urllib.parse import quote
 
 from flow_reader.compiler.source_map import markup_ranges
 from flow_reader.services.home_shared import (
-    MAX_TYP_BYTES as MAX_FALLBACK_BYTES,
-    MAX_TYP_FILES as MAX_FALLBACK_FILES,
     capture_bundle_revision,
     documents_map as _shared_documents_map,
     extract_variant_urls,
     iter_typ_files as _iter_typ_files,
     nfc as _nfc,
+    read_typ_source,
     service_state_for_document,
 )
 
@@ -206,7 +205,7 @@ class HomeSearchIndex:
             entries = []
             for path, _, _, _ in files:
                 try:
-                    source = path.read_text(encoding="utf-8")
+                    source = read_typ_source(path)
                 except (OSError, UnicodeDecodeError):
                     continue
                 entries.extend(extract_typst_prose(source))

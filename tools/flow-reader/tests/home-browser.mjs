@@ -186,14 +186,16 @@ try {
     dispatch("touchstart", 100);
     dispatch("touchmove", 132);
     const middleHeight = indicator.style.height;
+    const middleOffset = indicator.querySelector(".ptr-orbital-progress").style.strokeDashoffset;
     dispatch("touchmove", 164);
     const armedState = indicator.dataset.state;
     dispatch("touchcancel", 164);
-    return { middleHeight, armedState, cancelledState: indicator.dataset.state };
+    return { middleHeight, middleOffset, armedState, cancelledState: indicator.dataset.state };
   });
   check(
     "touch pull tracks one-to-one, arms at 64px, and cancels without refreshing",
     touchPull.middleHeight === "32px" &&
+      touchPull.middleOffset === "32" &&
       touchPull.armedState === "armed" &&
       touchPull.cancelledState === "idle",
   );

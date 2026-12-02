@@ -16,6 +16,7 @@ from flow_reader.services.home_shared import (
     match_profile_key,
     nfc as _nfc,
     normalize_profile_key,
+    read_typ_source,
     service_state_for_document,
     strip_typst_comments_and_raw as _strip_typst_comments_and_raw,
 )
@@ -405,7 +406,7 @@ class HomeGraphIndex:
         all_cross = []
         for path, _, _, _ in files:
             try:
-                source = path.read_text(encoding="utf-8")
+                source = read_typ_source(path)
             except (OSError, UnicodeDecodeError):
                 continue
             labels, internal, cross = scan_typst_graph(source)
