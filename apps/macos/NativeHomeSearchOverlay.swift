@@ -5,6 +5,7 @@ import AppKit
 enum NativeTypstProseScanner {
   struct Passage: Equatable {
     let sectionTitle: String?
+    let anchor: String?
     let text: String
   }
 
@@ -12,39 +13,47 @@ enum NativeTypstProseScanner {
     "#let ", "#set ", "#show ", "#import ", "#include ", "#context ",
     "#let\t", "#set\t", "#show\t", "#import\t", "#include\t",
   ]
+  private static let labelRegex = try? NSRegularExpression(pattern: "<([A-Za-z][A-Za-z0-9_:\\-\\.]*)>")
 
   static func extractProse(from source: String) -> [Passage] {
-    let cleaned = stripBlockCommentsAndCodeBlocks(source)
+    let cleaned = NativeTypstScannerSupport.stripCommentsAndRawBlocks(source)
     var passages: [Passage] = []
     var currentSection: String?
+    var currentSectionAnchor: String?
+    var pendingBlockAnchor: String?
     var buffer: [String] = []
 
     func flush() {
       let joined = buffer.joined(separator: " ")
         .split(whereSeparator: { $0.isWhitespace })
         .joined(separator: " ")
+      let anchor = pendingBlockAnchor ?? currentSectionAnchor
       buffer.removeAll()
+      pendingBlockAnchor = nil
       if joined.count >= 2 {
-        passages.append(Passage(sectionTitle: currentSection, text: joined))
+        passages.append(Passage(sectionTitle: currentSection, anchor: anchor, text: joined))
       }
     }
 
     for rawLine in cleaned.components(separatedBy: .newlines) {
-      let withoutComment = stripLineComment(rawLine)
-      let trimmed = withoutComment.trimmingCharacters(in: .whitespaces)
+      let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
       if trimmed.isEmpty {
         flush()
         continue
       }
-      if let heading = parseHeading(trimmed) {
+      if let (heading, headingAnchor) = parseHeading(trimmed) {
         flush()
         currentSection = heading
-        passages.append(Passage(sectionTitle: heading, text: heading))
+        currentSectionAnchor = headingAnchor
+        passages.append(Passage(sectionTitle: heading, anchor: headingAnchor, text: heading))
         continue
       }
       if isDirectiveLine(trimmed) {
         flush()
         continue
+      }
+      if let foundAnchor = extractFirstExportableLabel(from: trimmed) {
+        pendingBlockAnchor = foundAnchor
       }
       let prose = sanitizeInlineTypst(trimmed)
       if !prose.isEmpty {
@@ -56,56 +65,11 @@ enum NativeTypstProseScanner {
   }
 
   static func projectSignature(root: String, entry: String, maxFiles: Int = 40) -> String {
-    let fm = FileManager.default
-    let rootURL = URL(fileURLWithPath: root, isDirectory: true)
-    var parts: [String] = [root, entry]
-    var count = 0
-    func collect(_ dir: URL, depth: Int) {
-      guard depth <= 3, count < maxFiles else { return }
-      guard let entries = try? fm.contentsOfDirectory(
-        at: dir,
-        includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isHiddenKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]
-      ) else { return }
-      for item in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-        guard count < maxFiles else { return }
-        guard let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isHiddenKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]),
-              values.isHidden != true, values.isSymbolicLink != true else { continue }
-        if values.isDirectory == true {
-          collect(item, depth: depth + 1)
-        } else if values.isRegularFile == true && item.pathExtension == "typ" {
-          count += 1
-          let mtime = values.contentModificationDate?.timeIntervalSince1970 ?? 0
-          let size = values.fileSize ?? 0
-          parts.append("\(item.path)|\(mtime)|\(size)")
-        }
-      }
-    }
-    collect(rootURL, depth: 0)
-    return parts.joined(separator: "\n")
+    NativeTypstScannerSupport.projectSignature(root: root, entry: entry, maxFiles: maxFiles)
   }
 
   static func scanProject(root: String, maxFiles: Int = 40, maxBytesPerFile: Int = 256 * 1024) -> [Passage] {
-    let fm = FileManager.default
-    let rootURL = URL(fileURLWithPath: root, isDirectory: true)
-    var files: [URL] = []
-    func collect(_ dir: URL, depth: Int) {
-      guard depth <= 3, files.count < maxFiles else { return }
-      guard let entries = try? fm.contentsOfDirectory(
-        at: dir,
-        includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isHiddenKey, .isSymbolicLinkKey]
-      ) else { return }
-      for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-        guard files.count < maxFiles else { return }
-        guard let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isHiddenKey, .isSymbolicLinkKey]),
-              values.isHidden != true, values.isSymbolicLink != true else { continue }
-        if values.isDirectory == true {
-          collect(entry, depth: depth + 1)
-        } else if values.isRegularFile == true && entry.pathExtension == "typ" {
-          files.append(entry)
-        }
-      }
-    }
-    collect(rootURL, depth: 0)
+    let files = NativeTypstScannerSupport.collectTypstFiles(in: root, maxFiles: maxFiles)
     var result: [Passage] = []
     for file in files {
       guard let data = try? Data(contentsOf: file), data.count <= maxBytesPerFile,
@@ -115,64 +79,18 @@ enum NativeTypstProseScanner {
     return result
   }
 
-  private static func stripBlockCommentsAndCodeBlocks(_ input: String) -> String {
-    var output = ""
-    output.reserveCapacity(input.count)
-    let chars = Array(input)
-    var i = 0
-    while i < chars.count {
-      // Block comment /* ... */
-      if i + 1 < chars.count && chars[i] == "/" && chars[i + 1] == "*" {
-        i += 2
-        var depth = 1
-        while i < chars.count && depth > 0 {
-          if i + 1 < chars.count && chars[i] == "/" && chars[i + 1] == "*" {
-            depth += 1; i += 2
-          } else if i + 1 < chars.count && chars[i] == "*" && chars[i + 1] == "/" {
-            depth -= 1; i += 2
-          } else {
-            if chars[i] == "\n" { output.append("\n") }
-            i += 1
-          }
-        }
-        continue
-      }
-      // Fenced raw code block ```...```
-      if i + 2 < chars.count && chars[i] == "`" && chars[i + 1] == "`" && chars[i + 2] == "`" {
-        i += 3
-        while i < chars.count {
-          if i + 2 < chars.count && chars[i] == "`" && chars[i + 1] == "`" && chars[i + 2] == "`" {
-            i += 3; break
-          }
-          if chars[i] == "\n" { output.append("\n") }
-          i += 1
-        }
-        continue
-      }
-      // Inline raw backtick `...`
-      if chars[i] == "`" {
-        i += 1
-        while i < chars.count && chars[i] != "`" && chars[i] != "\n" { i += 1 }
-        if i < chars.count && chars[i] == "`" { i += 1 }
-        continue
-      }
-      output.append(chars[i])
-      i += 1
+  private static func extractFirstExportableLabel(from line: String) -> String? {
+    let masked = NativeTypstScannerSupport.maskStringLiterals(line)
+    let ns = masked as NSString
+    let matches = labelRegex?.matches(in: masked, range: NSRange(location: 0, length: ns.length)) ?? []
+    for match in matches {
+      let label = ns.substring(with: match.range(at: 1))
+      if NativeHomeGraphIndex.isExportableLabel(label) { return label }
     }
-    return output
+    return nil
   }
 
-  private static func stripLineComment(_ line: String) -> String {
-    guard let range = line.range(of: "//") else { return line }
-    // Keep URLs like https://
-    if range.lowerBound > line.startIndex {
-      let prev = line.index(before: range.lowerBound)
-      if line[prev] == ":" { return line }
-    }
-    return String(line[..<range.lowerBound])
-  }
-
-  private static func parseHeading(_ trimmed: String) -> String? {
+  private static func parseHeading(_ trimmed: String) -> (String, String?)? {
     var count = 0
     for ch in trimmed {
       if ch == "=" { count += 1 } else { break }
@@ -180,10 +98,10 @@ enum NativeTypstProseScanner {
     guard count > 0 && count <= 6 else { return nil }
     let idx = trimmed.index(trimmed.startIndex, offsetBy: count)
     guard idx < trimmed.endIndex && trimmed[idx] == " " else { return nil }
-    var text = String(trimmed[idx...]).trimmingCharacters(in: .whitespaces)
-    // Strip trailing <label>
-    text = text.replacingOccurrences(of: "\\s*<[A-Za-z0-9_:\\-\\.]+>\\s*$", with: "", options: .regularExpression)
-    return text.isEmpty ? nil : text
+    let rawHeading = String(trimmed[idx...]).trimmingCharacters(in: .whitespaces)
+    let anchor = extractFirstExportableLabel(from: rawHeading)
+    let text = rawHeading.replacingOccurrences(of: "\\s*<[A-Za-z0-9_:\\-\\.]+>\\s*$", with: "", options: .regularExpression)
+    return text.isEmpty ? nil : (text, anchor)
   }
 
   private static func isDirectiveLine(_ trimmed: String) -> Bool {
@@ -220,6 +138,7 @@ struct NativeHomeSearchResult: Equatable {
   let profile: Profile
   let kind: Kind
   let sectionTitle: String?
+  let anchor: String?
   let snippet: String
 }
 
@@ -270,6 +189,7 @@ final class NativeHomeSearchOverlayView: NSView, NSTextFieldDelegate {
   var preferencesOverride: NativeAppDesign.Preferences? { didSet { refreshAppearance() } }
   var preferences: NativeAppDesign.Preferences { preferencesOverride ?? .current(appearance: effectiveAppearance) }
   var onSelectProfile: ((Profile) -> Void)?
+  var onSelectResult: ((NativeHomeSearchResult) -> Void)?
   var onClose: (() -> Void)?
   var onQueryChanged: ((String) -> Void)?
 
@@ -416,12 +336,12 @@ final class NativeHomeSearchOverlayView: NSView, NSTextFieldDelegate {
     var matched: [NativeHomeSearchResult] = []
     if q.isEmpty {
       for profile in profiles {
-        matched.append(NativeHomeSearchResult(profile: profile, kind: .title, sectionTitle: nil, snippet: profile.displayName))
+        matched.append(NativeHomeSearchResult(profile: profile, kind: .title, sectionTitle: nil, anchor: nil, snippet: profile.displayName))
       }
     } else {
       for profile in profiles {
         if filter != .bodyOnly && profile.displayName.localizedCaseInsensitiveContains(q) {
-          matched.append(NativeHomeSearchResult(profile: profile, kind: .title, sectionTitle: nil, snippet: profile.displayName))
+          matched.append(NativeHomeSearchResult(profile: profile, kind: .title, sectionTitle: nil, anchor: nil, snippet: profile.displayName))
         }
         if filter != .titleOnly, let passages = proseCache[profile.id]?.passages {
           var bodyCount = 0
@@ -432,6 +352,7 @@ final class NativeHomeSearchOverlayView: NSView, NSTextFieldDelegate {
                 profile: profile,
                 kind: .body,
                 sectionTitle: passage.sectionTitle,
+                anchor: passage.anchor,
                 snippet: Self.excerpt(passage.text, around: q)
               ))
               bodyCount += 1
@@ -492,11 +413,19 @@ final class NativeHomeSearchOverlayView: NSView, NSTextFieldDelegate {
     resultsContainer.frame = NSRect(x: 0, y: 0, width: contentWidth, height: max(scrollView.contentSize.height, y + 8))
   }
 
+  func activateResultForTesting(at index: Int) {
+    activateResult(at: index)
+  }
+
   private func activateResult(at index: Int) {
     guard index >= 0 && index < results.count else { return }
-    let profile = results[index].profile
+    let item = results[index]
     close()
-    onSelectProfile?(profile)
+    if let onSelectResult {
+      onSelectResult(item)
+    } else {
+      onSelectProfile?(item.profile)
+    }
   }
 
   @objc private func selectFilter(_ sender: NSButton) {

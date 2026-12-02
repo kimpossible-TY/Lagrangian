@@ -3,6 +3,7 @@
   "home/home.css": "home/home.css",
   "home/home.js": "home/home.js",
   "home/icons.js": "home/icons.js",
+  "home/shared.js": "home/shared.js",
   "home/pull-refresh.js": "home/pull-refresh.js",
   "home/search.js": "home/search.js",
   "home/graph.js": "home/graph.js",

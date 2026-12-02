@@ -24,6 +24,7 @@
   ],
   "native": [
     "NativeAppDesign.swift",
+    "NativeTypstScannerSupport.swift",
     "NativeHomeView.swift",
     "NativeHomeSearchOverlay.swift",
     "NativeHomeGraphView.swift",

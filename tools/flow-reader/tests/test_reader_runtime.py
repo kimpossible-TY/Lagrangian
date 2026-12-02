@@ -373,6 +373,18 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(state3.try_restore_snapshot())
         self.assertIsNone(state3.revision)
 
+        # Config change (e.g. semantic_canvases / allow_incomplete) invalidates cached snapshot
+        # and failed restore does not mutate self.dependencies.
+        entry.write_text("Hello snapshot", encoding="utf-8")
+        stamp2 = source_signature(project, set())
+        state1.load_result(stamp2)
+        alt_project = Project(proj_dir.resolve(), Path("main.typ"), packages.resolve(), (), "typst", True)
+        state4 = ReaderState(alt_project, out_dir, "https://paged.example/", False)
+        self.addCleanup(state4.close)
+        state4.dependencies = {"original-dep"}
+        self.assertFalse(state4.try_restore_snapshot())
+        self.assertEqual(state4.dependencies, {"original-dep"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,6 +8,8 @@ import re
 import time
 from urllib.parse import urlsplit
 
+from flow_reader.services.home_shared import atomic_write_json
+
 
 LOOPBACK_HOST = "127.0.0.1"
 LEGACY_NAME_PREFIX = re.compile(r"^typst[- ]always[- ]preview\s*[·:\-–]\s*", re.IGNORECASE)
@@ -41,22 +43,6 @@ def validate_default_viewer(viewer):
     return viewer
 
 
-def _atomic_write_json(path, payload, mode=0o600):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    content = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    try:
-        with temporary.open("xb") as stream:
-            os.chmod(temporary, mode)
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
 def _load_project_prefs(data_dir):
     if not data_dir:
         return {}
@@ -77,20 +63,20 @@ def _save_project_prefs(data_dir, projects):
     if not data_dir:
         return
     path = Path(data_dir) / "project-prefs.json"
-    _atomic_write_json(path, {"schemaVersion": 1, "projects": projects})
+    atomic_write_json(path, {"schemaVersion": 1, "projects": projects})
 
 
 def _sync_parent_profile(data_dir, project_id, *, name=None, default_viewer=None):
-    """Best-effort atomic sync to sibling profiles.json when present."""
+    """Best-effort atomic sync to sibling profiles.json; returns True only on actual write."""
     if not data_dir:
-        return
+        return False
     profiles_path = Path(data_dir).parent / "profiles.json"
     if not profiles_path.is_file():
-        return
+        return False
     try:
         data = json.loads(profiles_path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or data.get("schemaVersion") != 1 or not isinstance(data.get("profiles"), list):
-            return
+            return False
         updated = False
         for profile in data["profiles"]:
             if isinstance(profile, dict) and profile.get("id") == project_id:
@@ -102,9 +88,11 @@ def _sync_parent_profile(data_dir, project_id, *, name=None, default_viewer=None
                     updated = True
                 break
         if updated:
-            _atomic_write_json(profiles_path, data)
+            atomic_write_json(profiles_path, data)
+            return True
+        return False
     except (OSError, ValueError, TypeError):
-        return
+        return False
 
 
 def document_prefix(identifier):
@@ -279,10 +267,9 @@ class HomeInventory:
             data_dir = self._data_dir()
             persisted = _load_project_prefs(data_dir)
             entry = dict(persisted.get(project_id, {})) if isinstance(persisted.get(project_id), dict) else {}
-            synced_profiles = False
-            if data_dir is not None and (Path(data_dir).parent / "profiles.json").is_file():
-                _sync_parent_profile(data_dir, project_id, name=cleaned_name, default_viewer=cleaned_viewer)
-                synced_profiles = True
+            synced_profiles = _sync_parent_profile(
+                data_dir, project_id, name=cleaned_name, default_viewer=cleaned_viewer
+            ) if data_dir is not None else False
             if cleaned_name is not None:
                 entry["name"] = cleaned_name
                 entry["baseName"] = cleaned_name if synced_profiles else target.get("canonicalName", target["name"])

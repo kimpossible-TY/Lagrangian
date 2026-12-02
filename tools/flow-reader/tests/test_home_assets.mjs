@@ -44,6 +44,7 @@ test("Homepage component imports resolve through the explicit local manifest", (
     "home/home.css",
     "home/home.js",
     "home/icons.js",
+    "home/shared.js",
     "home/pull-refresh.js",
     "home/search.js",
     "home/graph.js",

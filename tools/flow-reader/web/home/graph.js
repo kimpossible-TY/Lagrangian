@@ -32,6 +32,7 @@ export class Quadtree {
     this.maxDepth = maxDepth;
     this.points = [];
     this.children = null;
+    this.maxRadius = 0;
   }
 
   contains(x, y) {
@@ -60,6 +61,7 @@ export class Quadtree {
 
   insert(point) {
     if (!this.contains(point.x, point.y)) return false;
+    if ((point.r || 0) > this.maxRadius) this.maxRadius = point.r || 0;
     if (!this.children && (this.points.length < this.capacity || this.depth >= this.maxDepth)) {
       this.points.push(point);
       return true;
@@ -78,7 +80,8 @@ export class Quadtree {
     const nearestY = Math.max(b.y, Math.min(cy, b.y + b.h));
     const dx = cx - nearestX;
     const dy = cy - nearestY;
-    if (dx * dx + dy * dy > radius * radius) return found;
+    const expanded = radius + this.maxRadius;
+    if (dx * dx + dy * dy > expanded * expanded) return found;
 
     if (this.children) {
       for (const child of this.children) child.queryCircle(cx, cy, radius, found);
@@ -798,7 +801,7 @@ export function initGraphView({
     visible = true;
     section.hidden = false;
     onEnter();
-    if (location.hash !== "#graph") {
+    if (location.pathname !== "/graph" && location.hash !== "#graph") {
       try {
         history.pushState(null, "", "#graph");
       } catch {
@@ -821,9 +824,15 @@ export function initGraphView({
       window.cancelAnimationFrame(rafId);
       rafId = 0;
     }
-    if (location.hash === "#graph") {
+    if (location.pathname === "/graph") {
       try {
-        history.replaceState(null, "", location.pathname + location.search);
+        history.replaceState(null, "", "/" + (location.search || ""));
+      } catch {
+        location.hash = "";
+      }
+    } else if (location.hash === "#graph") {
+      try {
+        history.replaceState(null, "", location.pathname + (location.search || ""));
       } catch {
         location.hash = "";
       }
@@ -932,6 +941,7 @@ export function initGraphView({
   canvas.addEventListener("wheel", onWheel, { passive: false });
   window.addEventListener("resize", onResize);
   window.addEventListener("hashchange", onHashOrRoute);
+  window.addEventListener("popstate", onHashOrRoute);
 
   const filterHandlers = filterButtons.map((btn) => {
     const handler = () => setFilter(btn.dataset?.filter || "all");
@@ -974,6 +984,7 @@ export function initGraphView({
       canvas.removeEventListener("wheel", onWheel);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("hashchange", onHashOrRoute);
+      window.removeEventListener("popstate", onHashOrRoute);
       for (const [btn, handler] of filterHandlers) btn.removeEventListener("click", handler);
     },
   };

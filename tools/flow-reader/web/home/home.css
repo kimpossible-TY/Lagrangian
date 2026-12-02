@@ -1171,6 +1171,13 @@ summary:active {
     animation: none !important;
     scroll-behavior: auto !important;
   }
+  .status-orbital-track {
+    stroke-dasharray: 2.6 2.2;
+    opacity: 0.9;
+  }
+  .status-orbital-arc {
+    display: none;
+  }
 }
 @media (prefers-contrast: more) {
   body {

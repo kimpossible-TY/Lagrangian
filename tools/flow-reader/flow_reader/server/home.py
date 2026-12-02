@@ -186,7 +186,7 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
                     account.verify_project_settings(handle, self.headers.get("X-Reader-CSRF", ""), ingress, self.origin())
                 except PermissionError:
                     self.close_connection = True
-                    return self.respond({"error": "Mac 확인 세션이 만료되었습니다. 다시 확인하세요."}, 403, cookie="")
+                    return self.respond({"error": "프로젝트 설정 세션이 만료되었습니다. 다시 시도하세요."}, 403)
             try:
                 if len(self.headers.get_all("Content-Length", [])) != 1 or self.headers.get("Transfer-Encoding"):
                     raise ValueError("Invalid size")
@@ -202,13 +202,13 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
                     raise ValueError("Invalid object")
                 if path == "/api/home/session":
                     purpose = request.get("purpose")
+                    if purpose == "project-settings":
+                        handle, result = account.create(handle, ingress, self.origin(), project_settings=True)
+                        return self.respond(result, cookie=handle)
                     supplied = self.headers.get("X-Reader-Host-Capability", "")
                     management = self.capability_valid()
                     if supplied and not management:
                         return self.respond({"error": "이 Mac의 현재 확인값이 필요합니다."}, 403)
-                    if purpose == "project-settings":
-                        handle, result = account.create(handle, ingress, self.origin(), project_settings=True)
-                        return self.respond(result, cookie=handle)
                     oauth = purpose == "oauth"
                     if oauth and not self.eligible():
                         return self.respond({"error": "이 Mac에서만 로그인하거나 로그아웃할 수 있습니다."}, 403)

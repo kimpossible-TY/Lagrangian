@@ -114,11 +114,11 @@ enum NativeHomeGraphIndex {
     var pendingMentions: [PendingMention] = []
 
     for profile in profiles {
-      let files = collectTypstFiles(in: profile.root, maxFiles: 40)
+      let files = NativeTypstScannerSupport.collectTypstFiles(in: profile.root, maxFiles: 40)
       for file in files {
         guard let data = try? Data(contentsOf: file), data.count <= 256 * 1024,
               let text = String(data: data, encoding: .utf8) else { continue }
-        let cleaned = stripCommentsAndRawBlocks(text)
+        let cleaned = NativeTypstScannerSupport.stripCommentsAndRawBlocks(text)
         let blocks = splitLogicalBlocks(cleaned)
         var currentLabel: String?
         for block in blocks {
@@ -127,7 +127,7 @@ enum NativeHomeGraphIndex {
           let crossMatches = crossRefRegex?.matches(in: block, range: fullRange) ?? []
           let crossLabelRanges = crossMatches.map { $0.range(at: 2) }
 
-          let masked = maskStringLiterals(block)
+          let masked = NativeTypstScannerSupport.maskStringLiterals(block)
           let nsMasked = masked as NSString
           let maskedRange = NSRange(location: 0, length: nsMasked.length)
 
@@ -167,7 +167,7 @@ enum NativeHomeGraphIndex {
             let targetLabel = nsBlock.substring(with: match.range(at: 2))
             guard isExportableLabel(targetLabel) else { continue }
             guard let targetProfileID = projectKeyToProfileID[targetKey]
-              ?? profiles.first(where: { $0.projectRefKey == targetKey || $0.id == targetKey })?.id else { continue }
+              ?? CrossProjectCatalog.matchProfile(for: targetKey, in: profiles)?.id else { continue }
             pendingMentions.append(PendingMention(
               sourceProfileID: profile.id,
               sourceLabel: src,
@@ -242,106 +242,6 @@ enum NativeHomeGraphIndex {
     return NativeHomeGraphData(areas: areas, nodes: sortedNodes, edges: edges)
   }
 
-  private static func stripCommentsAndRawBlocks(_ input: String) -> String {
-    var output = ""
-    output.reserveCapacity(input.count)
-    let chars = Array(input)
-    var i = 0
-    var inString = false
-    while i < chars.count {
-      if inString {
-        output.append(chars[i])
-        if chars[i] == "\\" && i + 1 < chars.count {
-          output.append(chars[i + 1])
-          i += 2
-          continue
-        }
-        if chars[i] == "\"" { inString = false }
-        i += 1
-        continue
-      }
-      if chars[i] == "\"" {
-        inString = true
-        output.append(chars[i])
-        i += 1
-        continue
-      }
-      if i + 1 < chars.count && chars[i] == "/" && chars[i + 1] == "*" {
-        i += 2
-        var depth = 1
-        while i < chars.count && depth > 0 {
-          if i + 1 < chars.count && chars[i] == "/" && chars[i + 1] == "*" {
-            depth += 1; i += 2
-          } else if i + 1 < chars.count && chars[i] == "*" && chars[i + 1] == "/" {
-            depth -= 1; i += 2
-          } else {
-            if chars[i] == "\n" { output.append("\n") }
-            i += 1
-          }
-        }
-        continue
-      }
-      if i + 1 < chars.count && chars[i] == "/" && chars[i + 1] == "/" {
-        let isURL = i > 0 && chars[i - 1] == ":"
-        if !isURL {
-          while i < chars.count && chars[i] != "\n" { i += 1 }
-          continue
-        }
-      }
-      if i + 2 < chars.count && chars[i] == "`" && chars[i + 1] == "`" && chars[i + 2] == "`" {
-        i += 3
-        while i < chars.count {
-          if i + 2 < chars.count && chars[i] == "`" && chars[i + 1] == "`" && chars[i + 2] == "`" {
-            i += 3; break
-          }
-          if chars[i] == "\n" { output.append("\n") }
-          i += 1
-        }
-        continue
-      }
-      if chars[i] == "`" {
-        i += 1
-        while i < chars.count && chars[i] != "`" && chars[i] != "\n" { i += 1 }
-        if i < chars.count && chars[i] == "`" { i += 1 }
-        continue
-      }
-      output.append(chars[i])
-      i += 1
-    }
-    return output
-  }
-
-  private static func maskStringLiterals(_ input: String) -> String {
-    var output = ""
-    output.reserveCapacity(input.count)
-    let chars = Array(input)
-    var i = 0
-    while i < chars.count {
-      if chars[i] == "\"" {
-        output.append("\"")
-        i += 1
-        while i < chars.count {
-          if chars[i] == "\\" && i + 1 < chars.count {
-            output.append("  ")
-            i += 2
-            continue
-          }
-          if chars[i] == "\"" {
-            output.append("\"")
-            i += 1
-            break
-          }
-          output.append(chars[i] == "\n" ? "\n" : " ")
-          i += 1
-        }
-      } else {
-        output.append(chars[i])
-        i += 1
-      }
-    }
-    return output
-  }
-
   private static func splitLogicalBlocks(_ text: String) -> [String] {
     var blocks: [String] = []
     var current: [String] = []
@@ -392,31 +292,6 @@ enum NativeHomeGraphIndex {
     }
     flush()
     return blocks
-  }
-
-  private static func collectTypstFiles(in root: String, maxFiles: Int) -> [URL] {
-    let fm = FileManager.default
-    let rootURL = URL(fileURLWithPath: root, isDirectory: true)
-    var files: [URL] = []
-    func scan(_ dir: URL, depth: Int) {
-      guard depth <= 3, files.count < maxFiles else { return }
-      guard let entries = try? fm.contentsOfDirectory(
-        at: dir,
-        includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isHiddenKey, .isSymbolicLinkKey]
-      ) else { return }
-      for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-        guard files.count < maxFiles else { return }
-        guard let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isHiddenKey, .isSymbolicLinkKey]),
-              values.isHidden != true, values.isSymbolicLink != true else { continue }
-        if values.isDirectory == true {
-          scan(entry, depth: depth + 1)
-        } else if values.isRegularFile == true && entry.pathExtension == "typ" {
-          files.append(entry)
-        }
-      }
-    }
-    scan(rootURL, depth: 0)
-    return files
   }
 
   private static func paddedHull(around points: [CGPoint], center: CGPoint, padding: CGFloat) -> [CGPoint] {
@@ -718,15 +593,113 @@ final class NativeHomeGraphView: NSView {
   }
 }
 
+/// Spatial Quadtree for fast O(log N) hit-testing of graph nodes, padded by `maxNodeRadius`.
+final class NativeGraphQuadtree {
+  let bounds: CGRect
+  private let capacity: Int
+  private let maxDepth: Int
+  private let depth: Int
+  private var items: [NativeHomeGraphData.Node] = []
+  private var children: [NativeGraphQuadtree]?
+  private(set) var maxNodeRadius: CGFloat = 0
+
+  init(bounds: CGRect, capacity: Int = 16, maxDepth: Int = 8, depth: Int = 0) {
+    self.bounds = bounds
+    self.capacity = capacity
+    self.maxDepth = maxDepth
+    self.depth = depth
+  }
+
+  static func build(from nodes: [NativeHomeGraphData.Node]) -> NativeGraphQuadtree {
+    guard !nodes.isEmpty else {
+      return NativeGraphQuadtree(bounds: CGRect(x: -500, y: -500, width: 1000, height: 1000))
+    }
+    var minX = CGFloat.greatestFiniteMagnitude
+    var minY = CGFloat.greatestFiniteMagnitude
+    var maxX = -CGFloat.greatestFiniteMagnitude
+    var maxY = -CGFloat.greatestFiniteMagnitude
+    for node in nodes {
+      minX = min(minX, node.position.x)
+      minY = min(minY, node.position.y)
+      maxX = max(maxX, node.position.x)
+      maxY = max(maxY, node.position.y)
+    }
+    let pad: CGFloat = 64
+    let rect = CGRect(x: minX - pad, y: minY - pad, width: max(128, maxX - minX + pad * 2), height: max(128, maxY - minY + pad * 2))
+    let tree = NativeGraphQuadtree(bounds: rect)
+    for node in nodes { tree.insert(node) }
+    return tree
+  }
+
+  func insert(_ node: NativeHomeGraphData.Node) {
+    guard bounds.contains(node.position) else { return }
+    maxNodeRadius = max(maxNodeRadius, node.radius)
+    if let children {
+      for child in children where child.bounds.contains(node.position) {
+        child.insert(node)
+        return
+      }
+    }
+    items.append(node)
+    if items.count > capacity && depth < maxDepth && children == nil {
+      subdivide()
+    }
+  }
+
+  private func subdivide() {
+    let hw = bounds.width / 2
+    let hh = bounds.height / 2
+    let x = bounds.minX, y = bounds.minY
+    let quads = [
+      NativeGraphQuadtree(bounds: CGRect(x: x, y: y, width: hw, height: hh), capacity: capacity, maxDepth: maxDepth, depth: depth + 1),
+      NativeGraphQuadtree(bounds: CGRect(x: x + hw, y: y, width: hw, height: hh), capacity: capacity, maxDepth: maxDepth, depth: depth + 1),
+      NativeGraphQuadtree(bounds: CGRect(x: x, y: y + hh, width: hw, height: hh), capacity: capacity, maxDepth: maxDepth, depth: depth + 1),
+      NativeGraphQuadtree(bounds: CGRect(x: x + hw, y: y + hh, width: hw, height: hh), capacity: capacity, maxDepth: maxDepth, depth: depth + 1),
+    ]
+    children = quads
+    let existing = items
+    items.removeAll()
+    for node in existing {
+      var placed = false
+      for child in quads where child.bounds.contains(node.position) {
+        child.insert(node)
+        placed = true
+        break
+      }
+      if !placed { items.append(node) }
+    }
+  }
+
+  func query(point: CGPoint, radius: CGFloat) -> [NativeHomeGraphData.Node] {
+    let expanded = bounds.insetBy(dx: -(radius + maxNodeRadius), dy: -(radius + maxNodeRadius))
+    guard expanded.contains(point) else { return [] }
+    var result: [NativeHomeGraphData.Node] = []
+    for node in items {
+      let limit = radius + node.radius
+      if hypot(node.position.x - point.x, node.position.y - point.y) <= limit {
+        result.append(node)
+      }
+    }
+    if let children {
+      for child in children {
+        result.append(contentsOf: child.query(point: point, radius: radius))
+      }
+    }
+    return result
+  }
+}
+
 final class NativeHomeGraphCanvasView: NSView {
-  var graphData = NativeHomeGraphData(areas: [], nodes: [], edges: []) { didSet { needsDisplay = true } }
-  var filterMode: NativeHomeGraphView.FilterMode = .all { didSet { needsDisplay = true } }
+  var graphData = NativeHomeGraphData(areas: [], nodes: [], edges: []) { didSet { rebuildSpatialIndex(); needsDisplay = true } }
+  var filterMode: NativeHomeGraphView.FilterMode = .all { didSet { rebuildSpatialIndex(); needsDisplay = true } }
   var selectedNodeID: String? { didSet { needsDisplay = true } }
   var preferencesOverride: NativeAppDesign.Preferences? { didSet { needsDisplay = true } }
   var preferences: NativeAppDesign.Preferences { preferencesOverride ?? .current(appearance: effectiveAppearance) }
   var onSelectNode: ((NativeHomeGraphData.Node?) -> Void)?
   var onZoomChanged: ((CGFloat) -> Void)?
 
+  private(set) var cachedVisibleNodes: [NativeHomeGraphData.Node] = []
+  private(set) var spatialIndex = NativeGraphQuadtree.build(from: [])
   private var panOffset = CGPoint.zero
   private var zoomScale: CGFloat = 1.0
   private var dragOrigin: CGPoint?
@@ -736,6 +709,16 @@ final class NativeHomeGraphCanvasView: NSView {
   private static let areaPastelHexes: [UInt32] = [0x514A83, 0x56765B, 0x8F6A1E, 0x3D6B82, 0x8C4A68, 0x5A668C]
 
   override var isFlipped: Bool { true }
+
+  private func rebuildSpatialIndex() {
+    if filterMode == .hideIsolated {
+      let connected = Set(graphData.edges.flatMap { [$0.sourceID, $0.targetID] })
+      cachedVisibleNodes = graphData.nodes.filter { connected.contains($0.id) }
+    } else {
+      cachedVisibleNodes = graphData.nodes
+    }
+    spatialIndex = NativeGraphQuadtree.build(from: cachedVisibleNodes)
+  }
 
   func fitToView() {
     zoomScale = 1.0
@@ -750,11 +733,34 @@ final class NativeHomeGraphCanvasView: NSView {
     needsDisplay = true
   }
 
-  private func worldToView(_ pt: CGPoint) -> CGPoint {
+  func worldToView(_ pt: CGPoint) -> CGPoint {
     CGPoint(
       x: bounds.midX + (pt.x * zoomScale) + panOffset.x,
       y: bounds.midY + (pt.y * zoomScale) + panOffset.y
     )
+  }
+
+  func viewToWorld(_ pt: CGPoint) -> CGPoint {
+    CGPoint(
+      x: (pt.x - bounds.midX - panOffset.x) / zoomScale,
+      y: (pt.y - bounds.midY - panOffset.y) / zoomScale
+    )
+  }
+
+  func hitTestNode(at viewPoint: CGPoint) -> NativeHomeGraphData.Node? {
+    let worldPoint = viewToWorld(viewPoint)
+    let worldSlack = max(10.0, 4.0) / zoomScale
+    let candidates = spatialIndex.query(point: worldPoint, radius: worldSlack)
+    var best: (node: NativeHomeGraphData.Node, dist: CGFloat)?
+    for node in candidates {
+      let viewPt = worldToView(node.position)
+      let dist = hypot(viewPt.x - viewPoint.x, viewPt.y - viewPoint.y)
+      let hitRadius = max(10, node.radius * zoomScale + 4)
+      if dist <= hitRadius, best == nil || dist < best!.dist {
+        best = (node, dist)
+      }
+    }
+    return best?.node
   }
 
   override func magnify(with event: NSEvent) {
@@ -790,21 +796,9 @@ final class NativeHomeGraphCanvasView: NSView {
     defer { dragOrigin = nil }
     guard !didDrag else { return }
     let point = convert(event.locationInWindow, from: nil)
-    let hit = visibleNodes().first { node in
-      let viewPt = worldToView(node.position)
-      let hitRadius = max(10, node.radius * zoomScale + 4)
-      return hypot(viewPt.x - point.x, viewPt.y - point.y) <= hitRadius
-    }
+    let hit = hitTestNode(at: point)
     selectedNodeID = hit?.id
     onSelectNode?(hit)
-  }
-
-  private func visibleNodes() -> [NativeHomeGraphData.Node] {
-    if filterMode == .hideIsolated {
-      let connected = Set(graphData.edges.flatMap { [$0.sourceID, $0.targetID] })
-      return graphData.nodes.filter { connected.contains($0.id) }
-    }
-    return graphData.nodes
   }
 
   override func draw(_ dirtyRect: NSRect) {
@@ -840,7 +834,7 @@ final class NativeHomeGraphCanvasView: NSView {
       attr.draw(at: CGPoint(x: labelPt.x - sz.width / 2, y: labelPt.y))
     }
 
-    let nodes = visibleNodes()
+    let nodes = cachedVisibleNodes
     let nodeMap = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
 
     // 2. Mention Edges (Internal hairline + Cross-project accent Bézier bridges)

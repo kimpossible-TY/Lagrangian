@@ -775,6 +775,41 @@ class HomeTests(unittest.TestCase):
         conn.close()
         self.assertEqual(resp.status, 403)
 
+    def test_project_settings_csrf_mismatch_preserves_management_cookie_and_ignores_stale_capability(self):
+        mgmt_cookie, mgmt_proof = self.unlock()
+        # Stale X-Reader-Host-Capability must NOT fail project-settings session creation.
+        status, raw, headers = self.request(
+            "POST", "/api/home/session",
+            headers={"Cookie": mgmt_cookie, "X-Reader-Host-Capability": "stale-capability"},
+            body={"purpose": "project-settings"},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(raw)["csrf"])
+
+        # Project-settings CSRF mismatch must return 403 WITHOUT clearing the management cookie.
+        code, _, err_headers = self.request(
+            "POST", "/api/home/projects/p1",
+            headers={"Cookie": mgmt_cookie, "X-Reader-CSRF": "wrong-csrf"},
+            body={"name": "Should Fail"},
+        )
+        self.assertEqual(code, 403)
+        self.assertNotIn("Set-Cookie", err_headers)
+
+        # Management session remains intact and usable.
+        acct = json.loads(self.request(headers={"Cookie": mgmt_cookie, "X-Reader-Host-Capability": "host-proof"})[1])
+        self.assertTrue(acct["management"])
+
+    def test_sync_parent_profile_returns_false_when_unmatched_or_unwritable(self):
+        from flow_reader.services.homepage import _sync_parent_profile
+        reader_dir = Path(self.temp.name) / "sync-test" / "reader"
+        reader_dir.mkdir(parents=True)
+        self.assertFalse(_sync_parent_profile(reader_dir, "p1", name="Renamed"))
+        profiles_path = reader_dir.parent / "profiles.json"
+        profiles_path.write_text(json.dumps({"schemaVersion": 1, "profiles": [{"id": "other", "name": "Other"}]}))
+        self.assertFalse(_sync_parent_profile(reader_dir, "p1", name="Renamed"))
+        profiles_path.write_text(json.dumps({"schemaVersion": 1, "profiles": [{"id": "p1", "name": "Old"}]}))
+        self.assertTrue(_sync_parent_profile(reader_dir, "p1", name="Renamed"))
+
 
 if __name__ == "__main__":
     unittest.main()

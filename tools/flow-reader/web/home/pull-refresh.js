@@ -1,16 +1,11 @@
+import { isEditableTarget } from "./shared.js";
+
 const THRESHOLD = 64;
 const MAX_PULL = 96;
 
 function rubberBand(raw) {
   if (raw <= 0) return 0;
   return MAX_PULL * (1 - Math.exp(-raw / 120));
-}
-
-function isEditable(target) {
-  if (!target || typeof target.closest !== "function") return false;
-  return Boolean(
-    target.closest("input, textarea, select, [contenteditable='true'], dialog[open]"),
-  );
 }
 
 export function initPullToRefresh({ indicator, onRefresh, isEnabled = () => true }) {
@@ -96,7 +91,7 @@ export function initPullToRefresh({ indicator, onRefresh, isEnabled = () => true
   }
 
   function onWheel(event) {
-    if (refreshing || !isEnabled() || isEditable(event.target)) return;
+    if (refreshing || !isEnabled() || isEditableTarget(event.target)) return;
     if (!atTop() || event.deltaY >= 0) {
       if (wheelAccum > 0) {
         wheelAccum = 0;
@@ -128,7 +123,7 @@ export function initPullToRefresh({ indicator, onRefresh, isEnabled = () => true
       !event.altKey &&
       event.key?.toLowerCase() === "r" &&
       isEnabled() &&
-      !isEditable(event.target)
+      !isEditableTarget(event.target)
     ) {
       event.preventDefault();
       triggerRefresh();

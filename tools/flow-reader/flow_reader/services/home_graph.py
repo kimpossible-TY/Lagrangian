@@ -7,6 +7,12 @@ import unicodedata
 from urllib.parse import quote
 
 from flow_reader.services.cross_project_refs import CrossProjectCatalog
+from flow_reader.services.home_shared import (
+    documents_map as _shared_documents_map,
+    iter_typ_files as _iter_typ_files,
+    match_profile_key,
+    normalize_profile_key,
+)
 
 EXCLUDED_LABEL_PREFIXES = (
     "flow-native-annotation-",
@@ -22,20 +28,11 @@ _PROJECT_REF_RE = re.compile(
 )
 _TAG_ARG_RE = re.compile(r"\btag\s*:\s*#?$")
 
-MAX_TYP_FILES = 128
-MAX_TYP_BYTES = 512 * 1024
 MAX_PREVIEW_CHARS = 180
 
 
 def _nfc(value):
     return unicodedata.normalize("NFC", value)
-
-
-def _norm_key(value):
-    if not isinstance(value, str):
-        return ""
-    value = _nfc(value).strip().lower()
-    return "-".join(filter(None, re.split(r"[\s_-]+", value)))
 
 
 def is_exportable_label(label):
@@ -419,33 +416,6 @@ def scan_typst_graph(source):
     return labels, internal_mentions, cross_mentions
 
 
-def _iter_typ_files(root):
-    try:
-        root_path = Path(root).resolve(strict=True)
-    except OSError:
-        return []
-    if not root_path.is_dir():
-        return []
-    files = []
-    for path in sorted(root_path.rglob("*.typ")):
-        if len(files) >= MAX_TYP_FILES:
-            break
-        try:
-            rel = path.relative_to(root_path)
-            if any(part.startswith(".") for part in rel.parts):
-                continue
-            resolved = path.resolve(strict=True)
-            if not resolved.is_relative_to(root_path) or not resolved.is_file():
-                continue
-            info = resolved.stat()
-            if info.st_size > MAX_TYP_BYTES:
-                continue
-            files.append((resolved, str(rel), info.st_mtime_ns, info.st_size))
-        except (OSError, ValueError):
-            continue
-    return files
-
-
 class HomeGraphIndex:
     """Revision-cached Math-Block & Mention graph across mounted projects."""
 
@@ -457,12 +427,7 @@ class HomeGraphIndex:
         self._typ_cache = {}    # doc_key -> (sig, parsed_data)
 
     def _documents_map(self):
-        if self._explicit_documents is not None:
-            return self._explicit_documents
-        loaded = getattr(self.inventory, "loaded", None)
-        if loaded is not None and len(loaded) >= 3 and isinstance(loaded[2], dict):
-            return loaded[2]
-        return {}
+        return _shared_documents_map(self.inventory, self._explicit_documents)
 
     def _extract_html(self, doc_key, state):
         bundle, revision = None, None
@@ -542,6 +507,7 @@ class HomeGraphIndex:
                 d["id"]: {
                     "services": list(d.get("services", [])),
                     "projectRefKey": d.get("projectRefKey"),
+                    "canonicalName": d.get("canonicalName"),
                 }
                 for d in self.inventory.documents
             }
@@ -578,7 +544,13 @@ class HomeGraphIndex:
             project = getattr(state, "project", None)
             root = parent.get("root") or getattr(project, "root", None)
             root_name = Path(root).name if root else ""
-            fallback_aliases = {a for a in (_norm_key(root_name), _norm_key(name), _norm_key(area_id)) if a}
+            # Match routing.peer_registry & Swift CrossProjectReference strictly:
+            # exact projectRefKey, or normalized root basename / canonical parent
+            # profile name only for profiles without an explicit projectRefKey.
+            canonical_name = parent.get("name") or meta.get("canonicalName") or ""
+            fallback_aliases = {
+                a for a in (normalize_profile_key(root_name), normalize_profile_key(canonical_name)) if a
+            }
             area_aliases.append((area_id, project_ref_key, fallback_aliases))
 
             html_nodes, html_internal, html_cross = (
@@ -633,23 +605,7 @@ class HomeGraphIndex:
             })
 
         def resolve_area(key):
-            norm = _norm_key(key)
-            if not norm:
-                return None
-            exact = [aid for aid, ref_key, _ in area_aliases
-                     if ref_key and _nfc(ref_key) == _nfc(key)]
-            if len(exact) == 1:
-                return exact[0]
-            if exact:
-                return None
-            matches = [aid for aid, ref_key, aliases in area_aliases
-                       if not ref_key and norm in aliases]
-            if len(matches) == 1:
-                return matches[0]
-            # Also match explicit ref_key normalized if exact didn't match.
-            norm_exact = [aid for aid, ref_key, _ in area_aliases
-                          if ref_key and _norm_key(ref_key) == norm]
-            return norm_exact[0] if len(norm_exact) == 1 else None
+            return match_profile_key(key, area_aliases)
 
         # Enrich nodes with projects.json catalog display titles & pages.
         if catalog is not None:

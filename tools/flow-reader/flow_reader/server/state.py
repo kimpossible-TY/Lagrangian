@@ -23,6 +23,7 @@ from flow_reader.services.source_history import source_snapshots
 from flow_reader.services.source_mapping import edit_location
 from flow_reader.services.accepted_snapshot import AcceptedSnapshot
 from flow_reader.services.cross_project_refs import CatalogAvailability, PreviewImportCache
+from flow_reader.services.home_shared import atomic_write_bytes
 from flow_reader.compiler.pool import BrowserCompilePool
 from flow_reader.compiler.diagnostics import CompilerDiagnostics
 from flow_reader.server.compiler_assets import CompilerAssets
@@ -223,9 +224,24 @@ class ReaderState:
         manifest = json.dumps(bundle.manifest, ensure_ascii=False).encode()
         return bundle, edit_stamp, compressed, sections, assets, manifest, gzip.compress(manifest)
 
-    def load_result(self, source_stamp):
+    def _snapshot_artifact_digest(self, dependencies):
+        """Bind persisted snapshots to full artifact_signature plus compiler/reader config."""
+        sig = artifact_signature(self.project, dependencies)
+        payload = {
+            "artifact": sig,
+            "semanticCanvases": bool(self.project.semantic_canvases),
+            "allowIncomplete": bool(self.allow_incomplete),
+            "compiler": str(self.project.compiler),
+            "packages": str(self.project.packages),
+            "fonts": list(map(str, self.project.fonts)),
+        }
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+    def load_result(self, source_stamp, *, dependencies=None):
+        active_deps = self.dependencies if dependencies is None else set(dependencies)
         report = json.loads((self.output / "report.json").read_text())
         accepted = report["exitCode"] == 0 and (report["contentGatePassed"] or self.allow_incomplete)
+        snapshot_digest = None
         if accepted:
             # Dynamic CeTZ programs can change without changing placeholder HTML.
             # The served revision therefore includes the accepted input snapshot.
@@ -233,30 +249,32 @@ class ReaderState:
             report["revision"] = hashlib.sha256(
                 (report["revision"] + json.dumps(source_stamp)).encode()).hexdigest()
             document = (self.output / "document.html").read_bytes()
-            inputs = input_fingerprint(self.project, self.dependencies)
-            if source_stamp != source_signature(self.project, self.dependencies):
+            inputs = input_fingerprint(self.project, active_deps)
+            snapshot_digest = self._snapshot_artifact_digest(active_deps)
+            if source_stamp != source_signature(self.project, active_deps):
                 raise ValueError("Sources changed before Reader publication")
             if self.source_history:
-                sources = source_snapshots(self.project, self.dependencies)
-                if source_stamp != source_signature(self.project, self.dependencies):
+                sources = source_snapshots(self.project, active_deps)
+                if source_stamp != source_signature(self.project, active_deps):
                     raise ValueError("Sources changed before Reader history registration")
                 self.source_history.seed(sources)
             payload_started = time.monotonic()
             (bundle, edit_stamp, compressed, section_compressed, asset_compressed,
              manifest_json, manifest_compressed) = self._build_publication_payload(
                 document, report["revision"], report.get("sourceMap"),
-                report.get("sourceNavigationMap"), self.dependencies)
+                report.get("sourceNavigationMap"), active_deps)
             publish_seconds = round(time.monotonic() - payload_started, 3)
             if isinstance(report.get("timings"), dict):
                 report["timings"] = {**report["timings"], "publishSeconds": publish_seconds}
             else:
                 report["timings"] = {"publishSeconds": publish_seconds}
-            if source_stamp != source_signature(self.project, self.dependencies):
+            if source_stamp != source_signature(self.project, active_deps):
                 raise ValueError("Sources changed before Reader navigation publication")
         with self.lock:
             cancellation = self._cancel_source_map_recovery()
             self.report = report
             if accepted:
+                self.dependencies = set(active_deps)
                 self.document = document
                 self.compressed = compressed
                 self.bundle = bundle
@@ -267,7 +285,7 @@ class ReaderState:
                 self.cache_assets(report["revision"], bundle.assets, asset_compressed)
                 self.revision = report["revision"]
                 self.source_stamp = source_stamp
-                self.accepted_dependencies = set(self.dependencies)
+                self.accepted_dependencies = set(active_deps)
                 self.accepted_inputs = inputs
                 self.graphics = report.get("graphics", {})
                 self.canvases = report.get("canvases", [])
@@ -279,14 +297,14 @@ class ReaderState:
                 self._schedule_source_map_recovery()
         if cancellation is not None:
             cancellation.cancel()
-        if accepted:
+        if accepted and snapshot_digest is not None:
             try:
                 self._atomic_write_bytes(
                     self.output / "snapshot-meta.json",
                     (json.dumps({
-                        "schemaVersion": 1,
-                        "inputs": inputs,
-                        "dependencies": sorted(self.dependencies),
+                        "schemaVersion": 2,
+                        "artifactDigest": snapshot_digest,
+                        "dependencies": sorted(active_deps),
                     }, ensure_ascii=False) + "\n").encode("utf-8"),
                 )
             except OSError:
@@ -300,18 +318,17 @@ class ReaderState:
             return False
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            if (not isinstance(meta, dict) or meta.get("schemaVersion") != 1
-                    or not isinstance(meta.get("inputs"), str)
+            if (not isinstance(meta, dict) or meta.get("schemaVersion") != 2
+                    or not isinstance(meta.get("artifactDigest"), str)
                     or not isinstance(meta.get("dependencies"), list)
                     or any(not isinstance(dep, str) for dep in meta["dependencies"])):
                 return False
             deps = set(meta["dependencies"])
             before = source_signature(self.project, deps)
-            current_inputs = input_fingerprint(self.project, deps)
-            if current_inputs != meta["inputs"]:
+            if self._snapshot_artifact_digest(deps) != meta["artifactDigest"]:
                 return False
-            self.dependencies = deps
-            self.load_result(before)
+            # Commit self.dependencies only inside load_result() once validation succeeds.
+            self.load_result(before, dependencies=deps)
             with self.lock:
                 restored = bool(self.revision and self.bundle)
                 if restored:
@@ -438,11 +455,7 @@ class ReaderState:
 
     @staticmethod
     def _atomic_write_bytes(destination: Path, content: bytes):
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="stage-", dir=destination.parent) as temporary:
-            staged = Path(temporary) / destination.name
-            staged.write_bytes(content)
-            staged.replace(destination)
+        atomic_write_bytes(destination, content, mode=0o600, prefix=".stage-")
 
     def _can_reuse_staged_compile(self, staged, before_signature):
         if staged is None or not staged.report.get("contentGatePassed"):

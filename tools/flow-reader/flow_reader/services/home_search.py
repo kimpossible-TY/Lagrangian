@@ -8,11 +8,15 @@ import unicodedata
 from urllib.parse import quote
 
 from flow_reader.compiler.source_map import markup_ranges
+from flow_reader.services.home_shared import (
+    MAX_TYP_BYTES as MAX_FALLBACK_BYTES,
+    MAX_TYP_FILES as MAX_FALLBACK_FILES,
+    documents_map as _shared_documents_map,
+    iter_typ_files as _iter_typ_files,
+)
 
 VALID_SCOPES = frozenset({"all", "title", "body"})
 MAX_QUERY_CHARS = 200
-MAX_FALLBACK_FILES = 128
-MAX_FALLBACK_BYTES = 512 * 1024
 DEFAULT_LIMIT = 30
 MAX_LIMIT = 100
 MAX_HITS_PER_GROUP = 8
@@ -132,33 +136,6 @@ def extract_typst_prose(source):
     return passages
 
 
-def _iter_typ_files(root):
-    try:
-        root_path = Path(root).resolve(strict=True)
-    except OSError:
-        return []
-    if not root_path.is_dir():
-        return []
-    files = []
-    for path in sorted(root_path.rglob("*.typ")):
-        if len(files) >= MAX_FALLBACK_FILES:
-            break
-        try:
-            rel = path.relative_to(root_path)
-            if any(part.startswith(".") for part in rel.parts):
-                continue
-            resolved = path.resolve(strict=True)
-            if not resolved.is_relative_to(root_path) or not resolved.is_file():
-                continue
-            info = resolved.stat()
-            if info.st_size > MAX_FALLBACK_BYTES:
-                continue
-            files.append((resolved, str(rel), info.st_mtime_ns, info.st_size))
-        except (OSError, ValueError):
-            continue
-    return files
-
-
 class HomeSearchIndex:
     """Revision-cached pure-prose search across mounted ReaderState documents."""
 
@@ -172,12 +149,7 @@ class HomeSearchIndex:
         self._fallback_cache = {}
 
     def _documents_map(self):
-        if self._explicit_documents is not None:
-            return self._explicit_documents
-        loaded = getattr(self.inventory, "loaded", None)
-        if loaded is not None and len(loaded) >= 3 and isinstance(loaded[2], dict):
-            return loaded[2]
-        return {}
+        return _shared_documents_map(self.inventory, self._explicit_documents)
 
     def _entries_for_bundle(self, bundle):
         manifest = bundle.manifest if isinstance(bundle.manifest, dict) else {}

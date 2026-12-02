@@ -108,6 +108,19 @@ class ReaderManagerTests(unittest.TestCase):
             legacy_profiles = self.manager.profiles()
         self.assertEqual([p["parentID"] for p in legacy_profiles], ["parent"])
 
+    def test_shared_auto_provisioning_skips_missing_parent_sources_without_crashing(self):
+        missing_parent = {
+            "id": "archived", "name": "Archived Notes", "root": str(self.root / "missing-dir"),
+            "entry": "main.typ", "fonts": [], "packages": self.parent["packages"],
+            "port": 24015, "publicURL": "", "label": "com.example.archived",
+        }
+        self.config["shared"] = {"port": 8769}
+        self.save()
+        with patch("flow_reader.services.manager.run",
+                   return_value=json.dumps({"profiles": [self.parent, missing_parent]})):
+            profiles = self.manager.profiles()
+        self.assertEqual([p["parentID"] for p in profiles], ["parent"])
+
     def test_shared_attachment_checks_common_pid_at_exact_document_url(self):
         self.config["shared"] = {"port": 8769}
         self.save()

@@ -1,4 +1,3 @@
-import { readerLink } from "../ui/reader-links.js";
 import {
   createArrowUpRightIcon,
   createPdfFolioIcon,
@@ -7,6 +6,7 @@ import {
   sanitizeProjectName,
   updateStatusGlyph,
 } from "./icons.js";
+import { pickDocumentVariants } from "./shared.js";
 import { initPullToRefresh } from "./pull-refresh.js";
 import { initSearchOverlay } from "./search.js";
 import { initGraphView } from "./graph.js";
@@ -39,7 +39,7 @@ const controllers = new Set();
 const channel =
   typeof BroadcastChannel === "function" ? new BroadcastChannel("lagrangian-home-account") : null;
 
-async function request(path, body, headers = {}) {
+async function request(path, body, headers = {}, { includeCapability = true } = {}) {
   const controller = new AbortController();
   controllers.add(controller);
   const timeout = setTimeout(() => controller.abort(), 12000);
@@ -48,7 +48,7 @@ async function request(path, body, headers = {}) {
       method: body === undefined ? "GET" : "POST",
       headers: {
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-        ...(capability ? { "X-Reader-Host-Capability": capability } : {}),
+        ...(includeCapability && capability ? { "X-Reader-Host-Capability": capability } : {}),
         ...headers,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -88,22 +88,14 @@ function reconcileChildren(parent, children) {
   }
 }
 
-function pickPrimaryAndPdf(doc) {
-  const variants = Array.isArray(doc.variants) ? doc.variants : [];
-  const safe = variants
-    .map((v) => ({ kind: v.kind, url: readerLink(v.url) }))
-    .filter((v) => Boolean(v.url));
-  const htmlVariant = safe.find((v) => v.kind === "html") || null;
-  const pdfVariant = safe.find((v) => v.kind === "paged" || v.kind === "pdf") || null;
-  const preferred = doc.defaultViewer === "pdf" ? "pdf" : "html";
-  const primary =
-    preferred === "pdf" ? pdfVariant || htmlVariant || safe[0] || null : htmlVariant || pdfVariant || safe[0] || null;
-  return { primary, htmlVariant, pdfVariant };
-}
-
 async function ensureProjectSettingsCsrf() {
   if (projectSettingsCsrf) return projectSettingsCsrf;
-  const session = await request("session", { purpose: "project-settings" });
+  const session = await request(
+    "session",
+    { purpose: "project-settings" },
+    {},
+    { includeCapability: false },
+  );
   projectSettingsCsrf = session.csrf || "";
   return projectSettingsCsrf;
 }
@@ -115,6 +107,7 @@ async function updateProjectSettings(docId, patch) {
       `projects/${encodeURIComponent(docId)}`,
       patch,
       token ? { "X-Reader-CSRF": token } : {},
+      { includeCapability: false },
     );
     if (result.csrf) projectSettingsCsrf = result.csrf;
     return result;
@@ -127,6 +120,7 @@ async function updateProjectSettings(docId, patch) {
       `projects/${encodeURIComponent(docId)}`,
       patch,
       { "X-Reader-CSRF": fresh },
+      { includeCapability: false },
     );
     if (retry.csrf) projectSettingsCsrf = retry.csrf;
     return retry;
@@ -353,7 +347,7 @@ function documentCard(doc) {
 
   updateStatusGlyph(record.statusGlyph, doc.state);
 
-  const { primary, pdfVariant } = pickPrimaryAndPdf(doc);
+  const { primary, pdfVariant } = pickDocumentVariants(doc);
   if (primary) {
     record.primaryLink.href = primary.url;
     record.primaryLink.dataset.kind = primary.kind;
@@ -427,6 +421,7 @@ function renderDocuments() {
 function adopt(result) {
   if (instance === result.instance && result.version > version) {
     csrf = "";
+    projectSettingsCsrf = "";
     actionNotice = "";
     $("account-notice").textContent = "";
   }
@@ -500,6 +495,7 @@ function renderAccount(result) {
 function unavailable() {
   capability = "";
   csrf = "";
+  projectSettingsCsrf = "";
   management = false;
   oauthEligible = false;
   $("account-label").textContent = "상태 미확인";
@@ -568,6 +564,7 @@ async function refresh() {
 async function change(operation) {
   if (busy || disposed || !oauthEligible || (operation === "cancel" && !management)) return;
   busy = true;
+  projectSettingsCsrf = "";
   actionNotice = "";
   $("account-notice").textContent = "";
   generation++;
@@ -631,6 +628,7 @@ $("unlock").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (busy) return;
   busy = true;
+  projectSettingsCsrf = "";
   actionNotice = "";
   $("account-notice").textContent = "";
   generation++;
@@ -790,6 +788,7 @@ if (channel) {
   channel.onmessage = () => {
     generation++;
     csrf = "";
+    projectSettingsCsrf = "";
     actionNotice = "";
     $("account-notice").textContent = "";
     unavailable();

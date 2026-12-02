@@ -222,6 +222,26 @@ class HomeGraphTests(unittest.TestCase):
         self.assertNotIn("fourier::eq:outside-secret", node_ids)
         self.assertNotIn("outside-secret", json.dumps(data))
 
+    def test_profile_key_matching_disallows_id_alias_and_fails_closed_on_duplicates(self):
+        from flow_reader.services.home_shared import match_profile_key, normalize_profile_key
+
+        entries = [
+            ("area-a", "exact-key", {normalize_profile_key("root-a"), normalize_profile_key("Canonical A")}),
+            ("area-b", None, {normalize_profile_key("root-b"), normalize_profile_key("Canonical B")}),
+            ("area-c", "dup-key", set()),
+            ("area-d", "dup-key", set()),
+        ]
+        self.assertEqual(match_profile_key("exact-key", entries), "area-a")
+        # Normalized projectRefKey fallback and ID aliasing are forbidden.
+        self.assertIsNone(match_profile_key("EXACT_KEY", entries))
+        self.assertIsNone(match_profile_key("area-a", entries))
+        self.assertIsNone(match_profile_key("area-b", entries))
+        # Profiles without explicit key match root basename or canonical name only.
+        self.assertEqual(match_profile_key("canonical-b", entries), "area-b")
+        self.assertEqual(match_profile_key("root_b", entries), "area-b")
+        # Duplicate explicit keys fail closed.
+        self.assertIsNone(match_profile_key("dup-key", entries))
+
 
 if __name__ == "__main__":
     unittest.main()

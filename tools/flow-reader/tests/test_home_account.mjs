@@ -538,7 +538,50 @@ test("project settings popover supports inline rename, PDF launch, and defaultVi
   assert.equal(link.href, "https://example.test/p/pde/");
   assert.equal(pdfBtn["aria-checked"], "true");
 
-  // Verify project-settings session & project mutation endpoints were called
+  // Verify project-settings session & project mutation endpoints were called without capability
+  const projSessionCalls = calls.filter(
+    (c) => c.path.endsWith("session") && JSON.parse(c.body || "{}").purpose === "project-settings",
+  );
   const projCalls = calls.filter((c) => c.path.includes("/api/home/projects/pde"));
+  assert.equal(projSessionCalls.length, 1);
   assert.equal(projCalls.length, 2);
+  assert.ok(projSessionCalls.every((c) => !c.headers["X-Reader-Host-Capability"]));
+  assert.ok(projCalls.every((c) => !c.headers["X-Reader-Host-Capability"]));
+});
+
+test("project settings omits host capability after unlock and refreshes CSRF after session rotation", async (t) => {
+  const inventory = [
+    {
+      id: "pde",
+      name: "PDE",
+      state: "ready",
+      defaultViewer: "html",
+      variants: [
+        { kind: "html", url: "https://example.test/d/pde/" },
+        { kind: "paged", url: "https://example.test/p/pde/" },
+      ],
+    },
+  ];
+  const { element, calls, unlock, state, triggerRefresh } = await homepage(t, { inventory });
+  await unlock();
+
+  const card = element("document-list").children[0];
+  const popover = card.children[1].children[1];
+  const pdfBtn = popover.children[2].children[1].children[1];
+  const webBtn = popover.children[2].children[1].children[0];
+
+  await pdfBtn.listeners.get("click")();
+  // Session version bump must clear cached projectSettingsCsrf
+  state.version++;
+  await triggerRefresh();
+  await webBtn.listeners.get("click")();
+
+  const projSessions = calls.filter(
+    (c) => c.path.endsWith("session") && JSON.parse(c.body || "{}").purpose === "project-settings",
+  );
+  const projMutations = calls.filter((c) => c.path.includes("/api/home/projects/pde"));
+  assert.equal(projSessions.length, 2, "version bump must force fresh project-settings CSRF");
+  assert.equal(projMutations.length, 2);
+  assert.ok(projSessions.every((c) => !c.headers["X-Reader-Host-Capability"]));
+  assert.ok(projMutations.every((c) => !c.headers["X-Reader-Host-Capability"]));
 });

@@ -1,5 +1,6 @@
 import { readerLink } from "../ui/reader-links.js";
 import { sanitizeProjectName } from "./icons.js";
+import { isEditableTarget, pickDocumentVariants } from "./shared.js";
 
 function normalizeQuery(text) {
   return String(text || "")
@@ -9,32 +10,11 @@ function normalizeQuery(text) {
 }
 
 export function resolveDocUrl(doc) {
-  const variants = Array.isArray(doc?.variants) ? doc.variants : [];
-  const preferred = doc?.defaultViewer === "pdf" ? "paged" : "html";
-  const ordered = [
-    ...variants.filter(
-      (v) => v.kind === preferred || (preferred === "paged" && v.kind === "pdf"),
-    ),
-    ...variants.filter(
-      (v) => v.kind !== preferred && !(preferred === "paged" && v.kind === "pdf"),
-    ),
-  ];
-  for (const variant of ordered) {
-    const safe = readerLink(variant.url);
-    if (safe) return safe;
-  }
-  return null;
+  return pickDocumentVariants(doc).primary?.url || null;
 }
 
 export function resolvePdfUrl(doc) {
-  const variants = Array.isArray(doc?.variants) ? doc.variants : [];
-  for (const variant of variants) {
-    if (variant.kind === "paged" || variant.kind === "pdf") {
-      const safe = readerLink(variant.url);
-      if (safe) return safe;
-    }
-  }
-  return null;
+  return pickDocumentVariants(doc).pdfVariant?.url || null;
 }
 
 export function filterTitleMatches(documents, rawQuery) {
@@ -171,13 +151,6 @@ function appendHighlighted(parent, text, query, matchStart, matchLength) {
       parent.append(document.createTextNode(part.text));
     }
   }
-}
-
-function isEditableElement(target) {
-  if (!target || typeof target.closest !== "function") return false;
-  return Boolean(
-    target.closest("input, textarea, select, [contenteditable='true'], dialog[open]"),
-  );
 }
 
 export function initSearchOverlay({
@@ -461,7 +434,7 @@ export function initSearchOverlay({
       }
       return;
     }
-    if (isEditableElement(event.target)) return;
+    if (isEditableTarget(event.target)) return;
     const key = event.key?.toLowerCase();
     if ((event.metaKey || event.ctrlKey) && (key === "k" || key === "f")) {
       event.preventDefault();

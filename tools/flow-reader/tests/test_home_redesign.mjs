@@ -401,3 +401,107 @@ test("graph view ignores stale late fetch responses after close and reopen", asy
   await new Promise(setImmediate);
   assert.equal(stats.textContent, "영역 2 · 블록 2 · 교차 인용 0");
 });
+
+test("home.css renders a static dashed ring for compiling glyph under prefers-reduced-motion", () => {
+  const css = readFileSync(new URL("../web/home/home.css", import.meta.url), "utf8");
+  const reduced = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
+  assert.match(reduced, /\.status-orbital-track\s*\{[^}]*stroke-dasharray:/);
+  assert.match(reduced, /\.status-orbital-arc\s*\{[^}]*display:\s*none;/);
+});
+
+test("Quadtree.queryCircle hits large-radius nodes across quadrant boundaries", () => {
+  const qt = new Quadtree({ x: 0, y: 0, w: 100, h: 100 }, 1);
+  // Insert two nodes to force subdivision at x=50, y=50
+  qt.insert({ id: "small", x: 10, y: 10, r: 4 });
+  qt.insert({ id: "hub", x: 54, y: 54, r: 16 });
+  // Click at (47, 54) in left quadrant with tiny zoomed-in radius 1 -> distance to hub is 7 <= 1 + 16!
+  const hits = qt.queryCircle(47, 54, 1);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].id, "hub");
+});
+
+test("graph view handles direct /graph load, close URL normalization, and popstate", async (t) => {
+  class MiniEl extends EventTarget {
+    constructor(tag = "div") {
+      super();
+      this.localName = tag;
+      this.children = [];
+      this.dataset = {};
+      this.style = {};
+      this.hidden = true;
+      this.classList = { toggle() {}, add() {}, remove() {} };
+    }
+    setAttribute(k, v) {
+      this[k] = v;
+    }
+    replaceChildren(...kids) {
+      this.children = [...kids];
+    }
+    getBoundingClientRect() {
+      return { width: 800, height: 600, left: 0, top: 0 };
+    }
+    getContext() {
+      return null;
+    }
+  }
+  const origDoc = globalThis.document;
+  const origWin = globalThis.window;
+  const origFetch = globalThis.fetch;
+  const origLoc = globalThis.location;
+  const origHist = globalThis.history;
+
+  const pushed = [];
+  const replaced = [];
+  globalThis.document = { documentElement: new MiniEl("html") };
+  globalThis.window = Object.assign(new EventTarget(), {
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  });
+  globalThis.location = { hash: "", pathname: "/graph", search: "?from=home" };
+  globalThis.history = {
+    pushState(_s, _t, url) {
+      pushed.push(url);
+    },
+    replaceState(_s, _t, url) {
+      replaced.push(url);
+      if (url.startsWith("/")) {
+        const [p, q] = url.split("?");
+        globalThis.location.pathname = p;
+        globalThis.location.search = q ? `?${q}` : "";
+      }
+    },
+  };
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({ areas: [], nodes: [], edges: [] }),
+  });
+
+  const section = new MiniEl("section");
+  const canvas = new MiniEl("canvas");
+  const graph = initGraphView({ section, canvas });
+  t.after(() => {
+    graph.dispose();
+    globalThis.document = origDoc;
+    globalThis.window = origWin;
+    globalThis.fetch = origFetch;
+    globalThis.location = origLoc;
+    globalThis.history = origHist;
+  });
+
+  // Direct /graph load must open immediately without pushing #graph
+  assert.equal(graph.isOpen(), true);
+  assert.deepEqual(pushed, []);
+
+  // Closing from /graph?from=home normalizes to /?from=home
+  graph.close();
+  assert.equal(graph.isOpen(), false);
+  assert.deepEqual(replaced, ["/?from=home"]);
+
+  // Popstate back to /graph reopens, popstate to / closes
+  globalThis.location.pathname = "/graph";
+  globalThis.window.dispatchEvent(new Event("popstate"));
+  assert.equal(graph.isOpen(), true);
+  globalThis.location.pathname = "/";
+  globalThis.window.dispatchEvent(new Event("popstate"));
+  assert.equal(graph.isOpen(), false);
+});

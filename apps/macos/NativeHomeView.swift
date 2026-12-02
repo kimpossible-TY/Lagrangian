@@ -143,6 +143,7 @@ final class NativeHomeView: NSView {
     scrollView.documentView = library
     scrollView.onPullProgress = { [weak self] progress in
       self?.pullIndicator.pullProgress = progress
+      self?.layoutLibrary()
     }
     scrollView.onPullTrigger = { [weak self] in
       guard let self, !self.isRefreshing else { return }
@@ -172,6 +173,13 @@ final class NativeHomeView: NSView {
 
     searchOverlay.onSelectProfile = { [weak self] profile in
       self?.onOpen?(profile)
+    }
+    searchOverlay.onSelectResult = { [weak self] result in
+      if result.kind == .body, let anchor = result.anchor, !anchor.isEmpty {
+        self?.onOpenAnchor?(result.profile, anchor, false)
+      } else {
+        self?.onOpen?(result.profile)
+      }
     }
     searchOverlay.onClose = { [weak self] in
       self?.focusList()
@@ -353,9 +361,11 @@ final class NativeHomeView: NSView {
     let columnWidth = max(0, min(880, width - padding * 2)), x = (width - columnWidth) / 2
     headerLeading.constant = x; headerTrailing.constant = -x
 
-    let pullHeight: CGFloat = isRefreshing ? 36 : 0
-    pullIndicator.frame = NSRect(x: x, y: isRefreshing ? 8 : -36, width: columnWidth, height: 32)
-    pullIndicator.isHidden = !isRefreshing && pullIndicator.pullProgress <= 0.01
+    let pullProgress = max(0, min(1, pullIndicator.pullProgress))
+    let pullActive = isRefreshing || pullProgress > 0.01
+    let pullHeight: CGFloat = isRefreshing ? 36 : floor(pullProgress * 36)
+    pullIndicator.frame = NSRect(x: x, y: pullActive ? max(4, pullHeight - 28) : -36, width: columnWidth, height: 32)
+    pullIndicator.isHidden = !pullActive
 
     var y: CGFloat = 24 + pullHeight
     if !banner.isHidden {
@@ -422,11 +432,11 @@ final class NativePullToRefreshScrollView: NSScrollView {
 
 /// Dynamic orbital arc drawn at the top of the library during pull-to-refresh.
 final class NativePullToRefreshOrbitalView: NSView {
-  var pullProgress: CGFloat = 0 { didSet { needsDisplay = true } }
+  var pullProgress: CGFloat = 0 { didSet { updateAnimation() } }
   var isRefreshing = false { didSet { updateAnimation() } }
-  var preferencesOverride: NativeAppDesign.Preferences? { didSet { needsDisplay = true } }
+  var preferencesOverride: NativeAppDesign.Preferences? { didSet { updateAnimation() } }
   var preferences: NativeAppDesign.Preferences { preferencesOverride ?? .current(appearance: effectiveAppearance) }
-  private let arcLayer = CAShapeLayer()
+  let arcLayer = CAShapeLayer()
   override var isFlipped: Bool { true }
 
   override init(frame: NSRect) {
@@ -544,10 +554,67 @@ final class NativeHomeBanner: NSView {
 
 /// Compact dynamic status glyph drawn on the left of each slim document card.
 final class NativeCardStatusGlyphView: NSView {
-  var state: NativeDocumentCardView.State = .stopped { didSet { needsDisplay = true } }
-  var preferencesOverride: NativeAppDesign.Preferences? { didSet { needsDisplay = true } }
+  var state: NativeDocumentCardView.State = .stopped { didSet { updateOrbitalLayer(); needsDisplay = true } }
+  var preferencesOverride: NativeAppDesign.Preferences? { didSet { updateOrbitalLayer(); needsDisplay = true } }
   var preferences: NativeAppDesign.Preferences { preferencesOverride ?? .current(appearance: effectiveAppearance) }
+  let orbitalLayer = CAShapeLayer()
+  var isAnimatingOrbital: Bool { orbitalLayer.animation(forKey: "spin") != nil }
+  var isDashedOrbitalRing: Bool { orbitalLayer.lineDashPattern != nil }
   override var isFlipped: Bool { true }
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    wantsLayer = true
+    orbitalLayer.fillColor = NSColor.clear.cgColor
+    orbitalLayer.lineWidth = 1.6
+    orbitalLayer.lineCap = .round
+    orbitalLayer.isHidden = true
+    layer?.addSublayer(orbitalLayer)
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  override func layout() {
+    super.layout()
+    let diameter: CGFloat = 10.4
+    let rect = CGRect(x: bounds.midX - diameter / 2, y: bounds.midY - diameter / 2, width: diameter, height: diameter)
+    orbitalLayer.frame = rect
+    orbitalLayer.path = CGPath(ellipseIn: CGRect(origin: .zero, size: rect.size), transform: nil)
+    updateOrbitalLayer()
+  }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    updateOrbitalLayer()
+    needsDisplay = true
+  }
+
+  private func updateOrbitalLayer() {
+    let p = NativeAppDesign.palette(preferences)
+    orbitalLayer.strokeColor = p.accent.cgColor
+    orbitalLayer.removeAnimation(forKey: "spin")
+    guard state == .preparing else {
+      orbitalLayer.isHidden = true
+      orbitalLayer.lineDashPattern = nil
+      return
+    }
+    orbitalLayer.isHidden = false
+    if preferences.reduceMotion {
+      orbitalLayer.strokeStart = 0
+      orbitalLayer.strokeEnd = 1
+      orbitalLayer.lineDashPattern = [3.2, 2.6]
+    } else {
+      orbitalLayer.lineDashPattern = nil
+      orbitalLayer.strokeStart = 0.08
+      orbitalLayer.strokeEnd = 0.78
+      let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+      spin.fromValue = 0
+      spin.toValue = CGFloat.pi * 2
+      spin.duration = 0.95
+      spin.repeatCount = .infinity
+      orbitalLayer.add(spin, forKey: "spin")
+    }
+  }
 
   override func draw(_ dirtyRect: NSRect) {
     guard let context = NSGraphicsContext.current?.cgContext else { return }
@@ -560,14 +627,12 @@ final class NativeCardStatusGlyphView: NSView {
       context.setFillColor(p.sage.cgColor)
       context.fillEllipse(in: CGRect(x: cx - 4.0, y: cy - 4.0, width: 8.0, height: 8.0))
     case .preparing:
-      // Dynamic violet orbital arc
-      context.setStrokeColor(p.accent.withAlphaComponent(0.28).cgColor)
-      context.setLineWidth(1.6)
-      context.strokeEllipse(in: CGRect(x: cx - 5.2, y: cy - 5.2, width: 10.4, height: 10.4))
-      context.setStrokeColor(p.accent.cgColor)
-      context.setLineCap(.round)
-      context.addArc(center: CGPoint(x: cx, y: cy), radius: 5.2, startAngle: -.pi / 2, endAngle: .pi * 0.45, clockwise: false)
-      context.strokePath()
+      // Subtle base halo behind the animated (or reduced-motion dashed) orbital layer
+      if !preferences.reduceMotion {
+        context.setStrokeColor(p.accent.withAlphaComponent(0.24).cgColor)
+        context.setLineWidth(1.5)
+        context.strokeEllipse(in: CGRect(x: cx - 5.2, y: cy - 5.2, width: 10.4, height: 10.4))
+      }
     case .failed:
       // Amber / error diamond
       let diamond = CGMutablePath()

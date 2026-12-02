@@ -2022,11 +2022,29 @@ struct FlowAppTests {
       check(!graph.edges.contains { $0.targetID == "\(g1.id)::eq:commented" }, "line comment @mention must be ignored")
       check(!graph.edges.contains { $0.targetID == "\(g1.id)::eq:blockcommented" }, "block comment @mention must be ignored")
 
-      // 4. Graph view toggle via header button, back button, and node anchor deep-link propagation
+      // 3b. CrossProjectCatalog.matchProfile delegation: no profile ID aliasing and fail closed on duplicate projectRefKey
+      let aliasDir = root.appendingPathComponent("graph-alias")
+      try FileManager.default.createDirectory(at: aliasDir, withIntermediateDirectories: true)
+      try """
+      = Alias Test
+      Ref by raw id #project-ref("\(g2.id)", <thm:fourier>). <thm:alias>
+      """.write(to: aliasDir.appendingPathComponent("main.typ"), atomically: true, encoding: .utf8)
+      var gAlias = g1; gAlias.root = aliasDir.path; gAlias.entry = "main.typ"
+      let aliasGraph = NativeHomeGraphIndex.build(profiles: [gAlias, g2], catalog: nil)
+      check(!aliasGraph.edges.contains { $0.crossProject }, "raw profile ID must not alias projectRefKey")
+      var g2Dup = g2; g2Dup.id = "other-dup"; g2Dup.port = 24999; g2Dup.label = "test.other.dup"
+      let dupGraph = NativeHomeGraphIndex.build(profiles: [g1, g2, g2Dup], catalog: nil)
+      check(!dupGraph.edges.contains { $0.crossProject }, "duplicate projectRefKey must fail closed")
+
+      // 4. Graph view toggle via header button, back button, Quadtree hit-test, and node anchor deep-link propagation
       home.toggleGraphMode()
       check(home.isGraphMode && !home.graphView.isHidden && home.scrollView.isHidden, "graph mode opens")
       home.graphView.setGraphDataForTesting(graph, profiles: [g1, g2])
+      home.graphView.layoutSubtreeIfNeeded()
       let laplaceNode = graph.nodes.first { $0.label == "eq:laplace" }!
+      let laplaceViewPt = home.graphView.canvas.worldToView(laplaceNode.position)
+      check(home.graphView.canvas.spatialIndex.maxNodeRadius >= laplaceNode.radius, "quadtree tracks maxNodeRadius")
+      check(home.graphView.canvas.hitTestNode(at: laplaceViewPt)?.id == laplaceNode.id, "quadtree hit-test finds node")
       var openedAnchor: (String, Bool, String)?
       let originalAnchorHandler = home.onOpenAnchor
       home.onOpenAnchor = { p, anchor, isPDF in
@@ -2036,24 +2054,32 @@ struct FlowAppTests {
       home.graphView.selectNodeForTesting(laplaceNode)
       home.graphView.openSelectedDocumentForTesting(openPDF: false)
       check(openedAnchor?.0 == g1.id && openedAnchor?.1 == false && openedAnchor?.2 == "eq:laplace", "graph node deep-link propagates exact label anchor")
-      check(delegate.pendingOpenAnchor == "eq:laplace", "FlowApp stores pending anchor for native reader")
       check(!home.isGraphMode && home.graphView.isHidden && !home.scrollView.isHidden, "opening graph node returns to library")
       home.onOpenAnchor = originalAnchorHandler
       home.toggleGraphMode()
       home.graphView.backButton.performClick(nil)
       check(!home.isGraphMode && home.graphView.isHidden && !home.scrollView.isHidden, "back button returns to library")
 
-      // 4b. Search overlay proseCache invalidation when source file changes
+      // 4b. Search overlay proseCache invalidation & body-hit anchor deep-link
       let cacheDir = root.appendingPathComponent("search-cache-test")
       try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
       let cacheFile = cacheDir.appendingPathComponent("main.typ")
-      try "= Intro\nInitial alphaSearchToken prose.".write(to: cacheFile, atomically: true, encoding: .utf8)
+      try "= Intro <sec:intro>\nInitial alphaSearchToken prose.".write(to: cacheFile, atomically: true, encoding: .utf8)
       var cacheProfile = profile; cacheProfile.root = cacheDir.path; cacheProfile.entry = "main.typ"
       home.searchOverlay.open(profiles: [cacheProfile], initialQuery: "alphaSearchToken")
       waitUntil("initial prose scan completes") {
         home.searchOverlay.results.contains { $0.kind == .body && $0.snippet.contains("alphaSearchToken") }
       }
-      try "= Intro\nUpdated betaSearchTokenLonger prose content.".write(to: cacheFile, atomically: true, encoding: .utf8)
+      let bodyIdx = home.searchOverlay.results.firstIndex { $0.kind == .body && $0.anchor == "sec:intro" }
+      check(bodyIdx != nil, "body hit records heading label anchor")
+      var searchBodyAnchor: String?
+      let savedAnchor = home.onOpenAnchor
+      home.onOpenAnchor = { _, anchor, _ in searchBodyAnchor = anchor }
+      home.searchOverlay.activateResultForTesting(at: bodyIdx!)
+      check(searchBodyAnchor == "sec:intro", "body hit activation dispatches anchor deep-link")
+      home.onOpenAnchor = savedAnchor
+
+      try "= Intro <sec:intro>\nUpdated betaSearchTokenLonger prose content.".write(to: cacheFile, atomically: true, encoding: .utf8)
       home.searchOverlay.open(profiles: [cacheProfile], initialQuery: "betaSearchTokenLonger")
       waitUntil("invalidated prose cache rescans updated file") {
         home.searchOverlay.results.contains { $0.kind == .body && $0.snippet.contains("betaSearchTokenLonger") }
@@ -2062,6 +2088,31 @@ struct FlowAppTests {
       home.searchOverlay.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
       check(!home.searchOverlay.results.contains { $0.kind == .body }, "stale prose token removed after invalidation")
       home.searchOverlay.close()
+
+      // 4c. Card status glyph orbital animation vs Reduced Motion dashed ring
+      let testCard = home.cards[profile.id]!
+      testCard.preferencesOverride = NativeAppDesign.Preferences(theme: .light, reduceMotion: false)
+      testCard.update(profile: profile, state: .preparing, active: false, disambiguate: false, enabled: true)
+      testCard.layoutSubtreeIfNeeded()
+      check(testCard.statusGlyph.isAnimatingOrbital && !testCard.statusGlyph.isDashedOrbitalRing, "preparing glyph animates orbital arc")
+      testCard.preferencesOverride = NativeAppDesign.Preferences(theme: .light, reduceMotion: true)
+      check(!testCard.statusGlyph.isAnimatingOrbital && testCard.statusGlyph.isDashedOrbitalRing, "reduced motion preparing glyph uses static dashed ring")
+      testCard.preferencesOverride = nil
+      testCard.update(profile: profile, state: .stopped, active: false, disambiguate: false, enabled: true)
+
+      // 4d. Pull-to-refresh orbital visibility and strokeEnd during pull
+      let baseListY = home.documentList.frame.minY
+      home.scrollView.onPullProgress?(0.5)
+      check(!home.pullIndicator.isHidden && abs(home.pullIndicator.arcLayer.strokeEnd - 0.5) < 0.01 && home.documentList.frame.minY > baseListY, "pull progress reveals orbital arc and shifts list")
+      home.scrollView.onPullProgress?(0)
+      check(home.pullIndicator.isHidden && abs(home.pullIndicator.arcLayer.strokeEnd) < 0.01, "pull release hides orbital arc")
+
+      // 4e. Unknown profile open and failed session must not leak pendingOpenAnchor
+      var unknown = profile; unknown.id = "nonexistent-profile"
+      delegate.openProfileAtAnchor(unknown, anchor: "leaked-anchor", openPDF: true)
+      check(delegate.pendingOpenAnchor != "leaked-anchor", "unknown profile open must not store pendingOpenAnchor")
+      delegate.render(.init(profileID: profile.id, phase: .failed, message: "err", detail: "err", pid: nil, isBusy: false))
+      check(delegate.pendingOpenAnchor == nil, "failed session must clear pendingOpenAnchor")
 
       // 5. 3-zone project popover: PDF row text, inline rename, and defaultViewer persist without service restart
       let beforeActions = services.actions.count
