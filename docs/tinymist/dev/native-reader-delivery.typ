@@ -1115,3 +1115,8 @@ The Homepage search highlight correction registers 4 paths from
 `689a6b55ff4b603f057bdf190e8cc0ccbdab717f` →
 `7a8f8c15c9d27f44d02552d2e0739f72f15e1a96`.
 Web uses the accepted UTF-16 span for casefolded matches, including multi-character expansions.
+
+The Homepage prewarm cancellation correction registers 6 paths from
+`f59a55f61986a01379f0f06ad40b839880643697` →
+`fd070877be29a13ef8facf67ad95aeb8494c7738`.
+Managed Reader workers cancel their compiler processes before shutdown disposes the associated state.
