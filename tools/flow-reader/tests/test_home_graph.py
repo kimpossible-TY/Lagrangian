@@ -136,6 +136,8 @@ class HomeGraphTests(unittest.TestCase):
             self.assertFalse(is_exportable_label(internal))
         self.assertTrue(is_exportable_label("thm:energy"))
         self.assertTrue(is_exportable_label("eq:heat"))
+        self.assertTrue(is_exportable_label("x" * 200))
+        self.assertFalse(is_exportable_label("e\u0301" * 101))
 
         labels, _, _ = scan_typst_graph((self.pde_dir / "main.typ").read_text(encoding="utf-8"))
         self.assertIn("eq:heat", labels)
@@ -198,12 +200,15 @@ class HomeGraphTests(unittest.TestCase):
         self.assertEqual(resp.status, 200)
         self.assertEqual(payload["stats"]["areaCount"], 2)
 
-        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
-        conn.request("GET", "/graph", headers={"Host": f"127.0.0.1:{server.server_port}"})
-        resp = conn.getresponse()
-        resp.read()
-        conn.close()
-        self.assertEqual(resp.status, 200)
+        for route in ("/graph", "/graph?from=home", "/?from=home", "/index.html?from=home"):
+            with self.subTest(route=route):
+                conn = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+                conn.request("GET", route, headers={"Host": f"127.0.0.1:{server.server_port}"})
+                resp = conn.getresponse()
+                body = resp.read()
+                conn.close()
+                self.assertEqual(resp.status, 200)
+                self.assertIn(b'id="graph-open"', body)
 
     def test_accepted_graph_ignores_edits_not_in_the_published_revision(self):
         path = self.pde_dir / "main.typ"

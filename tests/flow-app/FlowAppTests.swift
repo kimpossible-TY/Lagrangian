@@ -2078,6 +2078,9 @@ struct FlowAppTests {
         && !NativeHomeGraphIndex.isExportableLabel("graphic-2")
         && !NativeHomeGraphIndex.isExportableLabel("decoration-7"),
         "aligned internal and generated-ID label prefixes excluded")
+      check(NativeHomeGraphIndex.isExportableLabel(String(repeating: "x", count: 200))
+        && !NativeHomeGraphIndex.isExportableLabel(String(repeating: "e\u{0301}", count: 101)),
+        "graph labels match the backend scalar limit")
       check(graph.edges.contains { $0.crossProject && $0.targetID == "\(g2.id)::thm:fourier" }, "cross-project edge extracted")
       check(graph.edges.contains { !$0.crossProject && $0.targetID == "\(g1.id)::eq:laplace" }, "internal @label edge extracted")
       check(graph.edges.contains { !$0.crossProject && $0.sourceID == "\(g1.id)::thm:energy" && $0.targetID == "\(g1.id)::eq:heat" }, "multiline block trailing label attributes internal mention")

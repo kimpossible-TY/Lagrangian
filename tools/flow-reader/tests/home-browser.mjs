@@ -167,6 +167,13 @@ try {
     (await connected.getAttribute("aria-pressed")) === "true");
   await page.locator("#graph-back").click();
   await page.locator("#documents").waitFor();
+  await page.goto(url + "graph?from=home");
+  await page.getByText("영역 2 · 블록 1 · 교차 인용 0").waitFor();
+  check("shared graph address opens with a query", await page.locator("#graph-view").isVisible());
+  await page.locator("#graph-back").click();
+  await page.reload();
+  await page.locator("#documents .document-card").first().waitFor();
+  check("returning from the graph preserves the query across reload", page.url() === url + "?from=home");
   const pullResponse = page.waitForResponse(
     (response) => response.url() === url + "api/home/documents",
   );

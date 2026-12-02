@@ -139,7 +139,8 @@ def handler_for_home(inventory, account, *, ingress="admin", public_origin=None,
             parsed = urlsplit(self.path)
             path = parsed.path
             # No host callback, document shell, worker or offline fallback.
-            if (path in assets or path == "/graph") and not parsed.query:
+            # Graph and list navigation preserve the page query across reloads.
+            if path in {"/", "/index.html", "/graph"} or (path in assets and not parsed.query):
                 asset = assets["/index.html"] if path == "/graph" else assets[path]
                 payload, compressed = static_asset_payload(asset, self.headers)
                 return self.respond(payload, mime=CONTENT_TYPES[asset.suffix], compressed=compressed)

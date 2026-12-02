@@ -62,7 +62,7 @@ enum NativeHomeGraphIndex {
 
   static func isExportableLabel(_ label: String) -> Bool {
     let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return false }
+    guard !trimmed.isEmpty, trimmed.unicodeScalars.count <= 200 else { return false }
     let lower = trimmed.lowercased()
     return !excludedLabelPrefixes.contains { lower.hasPrefix($0) }
   }
