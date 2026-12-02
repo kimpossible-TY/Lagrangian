@@ -1,0 +1,991 @@
+import { readerLink } from "../ui/reader-links.js";
+import { createArrowUpRightIcon, createPdfFolioIcon, sanitizeProjectName } from "./icons.js";
+
+const LIGHT_AREA_TINTS = [
+  { fill: "rgba(81, 74, 131, 0.08)", stroke: "rgba(81, 74, 131, 0.28)", dot: "#514a83" },
+  { fill: "rgba(86, 118, 91, 0.09)", stroke: "rgba(86, 118, 91, 0.30)", dot: "#56765b" },
+  { fill: "rgba(150, 98, 52, 0.08)", stroke: "rgba(150, 98, 52, 0.28)", dot: "#966234" },
+  { fill: "rgba(74, 108, 131, 0.08)", stroke: "rgba(74, 108, 131, 0.28)", dot: "#4a6c83" },
+  { fill: "rgba(128, 78, 108, 0.08)", stroke: "rgba(128, 78, 108, 0.28)", dot: "#804e6c" },
+  { fill: "rgba(116, 104, 58, 0.09)", stroke: "rgba(116, 104, 58, 0.28)", dot: "#74683a" },
+];
+
+const DARK_AREA_TINTS = [
+  { fill: "rgba(198, 190, 255, 0.09)", stroke: "rgba(198, 190, 255, 0.30)", dot: "#c6beff" },
+  { fill: "rgba(135, 179, 141, 0.09)", stroke: "rgba(135, 179, 141, 0.30)", dot: "#87b38d" },
+  { fill: "rgba(242, 207, 140, 0.09)", stroke: "rgba(242, 207, 140, 0.28)", dot: "#f2cf8c" },
+  { fill: "rgba(148, 198, 224, 0.09)", stroke: "rgba(148, 198, 224, 0.28)", dot: "#94c6e0" },
+  { fill: "rgba(224, 166, 200, 0.09)", stroke: "rgba(224, 166, 200, 0.28)", dot: "#e0a6c8" },
+  { fill: "rgba(209, 198, 142, 0.09)", stroke: "rgba(209, 198, 142, 0.28)", dot: "#d1c68e" },
+];
+
+export function nodeRadius(inDegree) {
+  const deg = Math.max(0, Number(inDegree) || 0);
+  return 4.2 + 3.1 * Math.log(1 + deg);
+}
+
+export class Quadtree {
+  constructor(bounds, capacity = 12, depth = 0, maxDepth = 8) {
+    this.bounds = bounds;
+    this.capacity = capacity;
+    this.depth = depth;
+    this.maxDepth = maxDepth;
+    this.points = [];
+    this.children = null;
+    this.maxRadius = 0;
+  }
+
+  contains(x, y) {
+    const b = this.bounds;
+    return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+  }
+
+  subdivide() {
+    const { x, y, w, h } = this.bounds;
+    const hw = w / 2;
+    const hh = h / 2;
+    const nextDepth = this.depth + 1;
+    this.children = [
+      new Quadtree({ x, y, w: hw, h: hh }, this.capacity, nextDepth, this.maxDepth),
+      new Quadtree({ x: x + hw, y, w: hw, h: hh }, this.capacity, nextDepth, this.maxDepth),
+      new Quadtree({ x, y: y + hh, w: hw, h: hh }, this.capacity, nextDepth, this.maxDepth),
+      new Quadtree({ x: x + hw, y: y + hh, w: hw, h: hh }, this.capacity, nextDepth, this.maxDepth),
+    ];
+    for (const pt of this.points) {
+      for (const child of this.children) {
+        if (child.insert(pt)) break;
+      }
+    }
+    this.points = [];
+  }
+
+  insert(point) {
+    if (!this.contains(point.x, point.y)) return false;
+    if ((point.r || 0) > this.maxRadius) this.maxRadius = point.r || 0;
+    if (!this.children && (this.points.length < this.capacity || this.depth >= this.maxDepth)) {
+      this.points.push(point);
+      return true;
+    }
+    if (!this.children) this.subdivide();
+    for (const child of this.children) {
+      if (child.insert(point)) return true;
+    }
+    this.points.push(point);
+    return true;
+  }
+
+  queryCircle(cx, cy, radius, found = []) {
+    const b = this.bounds;
+    const nearestX = Math.max(b.x, Math.min(cx, b.x + b.w));
+    const nearestY = Math.max(b.y, Math.min(cy, b.y + b.h));
+    const dx = cx - nearestX;
+    const dy = cy - nearestY;
+    const expanded = radius + this.maxRadius;
+    if (dx * dx + dy * dy > expanded * expanded) return found;
+
+    if (this.children) {
+      for (const child of this.children) child.queryCircle(cx, cy, radius, found);
+    } else {
+      for (const pt of this.points) {
+        const px = pt.x - cx;
+        const py = pt.y - cy;
+        const hitR = radius + (pt.r || 0);
+        if (px * px + py * py <= hitR * hitR) found.push(pt);
+      }
+    }
+    return found;
+  }
+}
+
+export function convexHull(points) {
+  if (points.length <= 2) return points.slice();
+  const sorted = [...points].sort((a, b) => (a.x === b.x ? a.y - b.y : a.x - b.x));
+  const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower = [];
+  for (const p of sorted) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
+      lower.pop();
+    }
+    lower.push(p);
+  }
+  const upper = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const p = sorted[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
+      upper.pop();
+    }
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+function deterministicHash(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) / 4294967296;
+}
+
+export function computeClusterLayout(rawData) {
+  const areas = (rawData?.areas || []).map((area, index) => ({
+    ...area,
+    name: sanitizeProjectName(area.name || area.id),
+    colorIndex: index,
+    cx: 0,
+    cy: 0,
+    radius: 110,
+    nodes: [],
+  }));
+  const areaById = new Map(areas.map((a) => [a.id, a]));
+
+  const nodes = (rawData?.nodes || []).map((node) => {
+    const r = nodeRadius(node.inDegree);
+    return {
+      ...node,
+      r,
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      degree: 0,
+      hasCrossEdge: Boolean(node.crossMentions > 0),
+    };
+  });
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+
+  const edges = (rawData?.edges || [])
+    .filter((edge) => nodeById.has(edge.source) && nodeById.has(edge.target))
+    .map((edge) => {
+      const s = nodeById.get(edge.source);
+      const t = nodeById.get(edge.target);
+      s.degree++;
+      t.degree++;
+      if (edge.kind === "cross") {
+        s.hasCrossEdge = true;
+        t.hasCrossEdge = true;
+      }
+      return { ...edge, sourceNode: s, targetNode: t };
+    });
+
+  for (const node of nodes) {
+    const area = areaById.get(node.areaId);
+    if (area) area.nodes.push(node);
+  }
+
+  // Tier 1: Position project areas in a balanced constellation and relax with cross-project edges.
+  const areaCount = Math.max(1, areas.length);
+  const ringRadius = areaCount === 1 ? 0 : Math.max(240, areaCount * 76);
+  for (let i = 0; i < areas.length; i++) {
+    const area = areas[i];
+    const angle = (i / areaCount) * Math.PI * 2 - Math.PI / 2;
+    area.radius = Math.max(85, Math.sqrt(Math.max(1, area.nodes.length)) * 22 + 42);
+    area.cx = Math.cos(angle) * ringRadius;
+    area.cy = Math.sin(angle) * ringRadius;
+  }
+
+  // Cross-project area weights
+  const areaLinks = new Map();
+  for (const edge of edges) {
+    if (edge.kind !== "cross") continue;
+    const a1 = edge.sourceNode.areaId;
+    const a2 = edge.targetNode.areaId;
+    if (!a1 || !a2 || a1 === a2) continue;
+    const key = a1 < a2 ? `${a1}::${a2}` : `${a2}::${a1}`;
+    areaLinks.set(key, (areaLinks.get(key) || 0) + 1);
+  }
+
+  for (let iter = 0; iter < 45; iter++) {
+    for (let i = 0; i < areas.length; i++) {
+      for (let j = i + 1; j < areas.length; j++) {
+        const a = areas[i];
+        const b = areas[j];
+        const dx = b.cx - a.cx;
+        const dy = b.cy - a.cy;
+        const dist = Math.hypot(dx, dy) || 1;
+        const minDist = a.radius + b.radius + 95;
+        if (dist < minDist) {
+          const push = (minDist - dist) * 0.25;
+          const ux = dx / dist;
+          const uy = dy / dist;
+          a.cx -= ux * push;
+          a.cy -= uy * push;
+          b.cx += ux * push;
+          b.cy += uy * push;
+        }
+      }
+    }
+    for (const [key, weight] of areaLinks.entries()) {
+      const [id1, id2] = key.split("::");
+      const a = areaById.get(id1);
+      const b = areaById.get(id2);
+      if (!a || !b) continue;
+      const dx = b.cx - a.cx;
+      const dy = b.cy - a.cy;
+      const dist = Math.hypot(dx, dy) || 1;
+      const targetDist = a.radius + b.radius + 110;
+      if (dist > targetDist) {
+        const pull = Math.min(20, (dist - targetDist) * 0.03 * Math.min(4, weight));
+        const ux = dx / dist;
+        const uy = dy / dist;
+        a.cx += ux * pull;
+        a.cy += uy * pull;
+        b.cx -= ux * pull;
+        b.cy -= uy * pull;
+      }
+    }
+  }
+
+  // Tier 2: Spiral-seed nodes inside each area (hubs closer to center) and run bounded relaxation.
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  for (const area of areas) {
+    const sorted = [...area.nodes].sort((a, b) => (b.inDegree || 0) - (a.inDegree || 0));
+    const count = sorted.length;
+    for (let i = 0; i < count; i++) {
+      const node = sorted[i];
+      const frac = count <= 1 ? 0 : Math.sqrt((i + 0.5) / count);
+      const dist = frac * (area.radius - 26);
+      const angle = i * goldenAngle + deterministicHash(node.id) * 0.4;
+      node.x = area.cx + Math.cos(angle) * dist;
+      node.y = area.cy + Math.sin(angle) * dist;
+    }
+  }
+
+  // Internal edge spring relaxation + gentle area gravity
+  for (let step = 0; step < 30; step++) {
+    const alpha = 0.22 * (1 - step / 35);
+    for (const edge of edges) {
+      if (edge.kind !== "internal") continue;
+      const s = edge.sourceNode;
+      const t = edge.targetNode;
+      const dx = t.x - s.x;
+      const dy = t.y - s.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const desired = 36 + s.r + t.r;
+      const force = ((dist - desired) / dist) * alpha * 0.35;
+      s.x += dx * force;
+      s.y += dy * force;
+      t.x -= dx * force;
+      t.y -= dy * force;
+    }
+    for (const node of nodes) {
+      const area = areaById.get(node.areaId);
+      if (!area) continue;
+      const dx = area.cx - node.x;
+      const dy = area.cy - node.y;
+      const dist = Math.hypot(dx, dy);
+      const maxR = area.radius - 18;
+      if (dist > maxR) {
+        const pull = (dist - maxR) / dist;
+        node.x += dx * pull * 0.65;
+        node.y += dy * pull * 0.65;
+      }
+    }
+  }
+
+  // Compute bounding box & Quadtree
+  let minX = Infinity,
+    minY = Infinity,
+    maxX = -Infinity,
+    maxY = -Infinity;
+  for (const area of areas) {
+    minX = Math.min(minX, area.cx - area.radius - 60);
+    minY = Math.min(minY, area.cy - area.radius - 60);
+    maxX = Math.max(maxX, area.cx + area.radius + 60);
+    maxY = Math.max(maxY, area.cy + area.radius + 60);
+  }
+  if (!Number.isFinite(minX)) {
+    minX = -400;
+    minY = -300;
+    maxX = 400;
+    maxY = 300;
+  }
+
+  const quadtree = new Quadtree({
+    x: minX - 100,
+    y: minY - 100,
+    w: maxX - minX + 200,
+    h: maxY - minY + 200,
+  });
+  for (const node of nodes) quadtree.insert(node);
+
+  return {
+    areas,
+    areaById,
+    nodes,
+    nodeById,
+    edges,
+    quadtree,
+    bounds: { minX, minY, maxX, maxY },
+  };
+}
+
+function isDarkTheme() {
+  const attr = document.documentElement?.getAttribute?.("data-theme");
+  if (attr === "dark") return true;
+  if (attr === "light") return false;
+  return Boolean(window.matchMedia?.("(prefers-color-scheme: dark)")?.matches);
+}
+
+function drawRoundedHull(ctx, hullPoints, pad) {
+  if (!hullPoints.length) return;
+  if (hullPoints.length === 1) {
+    ctx.beginPath();
+    ctx.arc(hullPoints[0].x, hullPoints[0].y, pad, 0, Math.PI * 2);
+    ctx.closePath();
+    return;
+  }
+  let cx = 0,
+    cy = 0;
+  for (const p of hullPoints) {
+    cx += p.x;
+    cy += p.y;
+  }
+  cx /= hullPoints.length;
+  cy /= hullPoints.length;
+
+  const expanded = hullPoints.map((p) => {
+    const dx = p.x - cx;
+    const dy = p.y - cy;
+    const len = Math.hypot(dx, dy) || 1;
+    return { x: p.x + (dx / len) * pad, y: p.y + (dy / len) * pad };
+  });
+
+  if (expanded.length === 2) {
+    const [a, b] = expanded;
+    const angle = Math.atan2(b.y - a.y, b.x - a.x);
+    ctx.beginPath();
+    ctx.arc(a.x, a.y, pad * 0.7, angle + Math.PI / 2, angle + (Math.PI * 3) / 2);
+    ctx.arc(b.x, b.y, pad * 0.7, angle - Math.PI / 2, angle + Math.PI / 2);
+    ctx.closePath();
+    return;
+  }
+
+  ctx.beginPath();
+  const n = expanded.length;
+  for (let i = 0; i < n; i++) {
+    const prev = expanded[(i - 1 + n) % n];
+    const curr = expanded[i];
+    const next = expanded[(i + 1) % n];
+    const mx1 = (prev.x + curr.x) / 2;
+    const my1 = (prev.y + curr.y) / 2;
+    const mx2 = (curr.x + next.x) / 2;
+    const my2 = (curr.y + next.y) / 2;
+    if (i === 0) ctx.moveTo(mx1, my1);
+    ctx.quadraticCurveTo(curr.x, curr.y, mx2, my2);
+  }
+  ctx.closePath();
+}
+
+export function initGraphView({
+  section,
+  canvas,
+  backButton,
+  openButton,
+  statsEl,
+  statusEl,
+  inspectorEl,
+  filterButtons = [],
+  zoomInBtn,
+  zoomOutBtn,
+  zoomResetBtn,
+  onEnter = () => {},
+  onExit = () => {},
+  onNavigate = () => {},
+}) {
+  if (!section || !canvas) {
+    return { open() {}, close() {}, isOpen: () => false, dispose() {} };
+  }
+
+  let visible = false;
+  let filterMode = "all"; // "all" | "connected" | "cross"
+  let layout = null;
+  let hoveredNode = null;
+  let selectedNode = null;
+  let camera = { x: 0, y: 0, zoom: 1 };
+  let dragging = false;
+  let dragStart = { x: 0, y: 0, camX: 0, camY: 0 };
+  let movedDuringDrag = false;
+  let rafId = 0;
+  let fetchController = null;
+  let fetchGeneration = 0;
+  let dirty = true;
+
+  function setFilter(nextMode) {
+    filterMode = nextMode;
+    for (const btn of filterButtons) {
+      const active = btn.dataset?.filter === filterMode;
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+      btn.classList?.toggle("is-active", active);
+    }
+    requestDraw();
+  }
+
+  function screenToWorld(sx, sy) {
+    const rect = canvas.getBoundingClientRect();
+    const cx = rect.width / 2;
+    const cy = rect.height / 2;
+    return {
+      x: (sx - cx) / camera.zoom + camera.x,
+      y: (sy - cy) / camera.zoom + camera.y,
+    };
+  }
+
+  function fitToView() {
+    if (!layout) return;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(300, rect.width || 800);
+    const h = Math.max(240, rect.height || 520);
+    const { minX, minY, maxX, maxY } = layout.bounds;
+    const spanX = Math.max(200, maxX - minX);
+    const spanY = Math.max(200, maxY - minY);
+    camera.x = (minX + maxX) / 2;
+    camera.y = (minY + maxY) / 2;
+    camera.zoom = Math.max(0.25, Math.min(1.35, Math.min((w - 80) / spanX, (h - 80) / spanY)));
+    requestDraw();
+  }
+
+  function requestDraw() {
+    dirty = true;
+    if (!visible || rafId) return;
+    rafId = window.requestAnimationFrame(() => {
+      rafId = 0;
+      if (dirty) {
+        dirty = false;
+        draw();
+      }
+    });
+  }
+
+  function isNodeVisible(node) {
+    if (filterMode === "connected") return node.degree > 0;
+    return true;
+  }
+
+  function draw() {
+    const ctx = canvas.getContext?.("2d");
+    if (!ctx) return;
+    const rect = canvas.getBoundingClientRect();
+    const width = Math.max(1, rect.width);
+    const height = Math.max(1, rect.height);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+
+    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+    }
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    const dark = isDarkTheme();
+    const bgColor = dark ? "#24231f" : "#f7f2e8";
+    const gridColor = dark ? "rgba(247, 242, 232, 0.08)" : "rgba(41, 39, 34, 0.09)";
+    const inkColor = dark ? "#f7f2e8" : "#292722";
+    const mutedColor = dark ? "#d0c9bc" : "#625d53";
+    const accentColor = dark ? "#c6beff" : "#514a83";
+    const internalEdgeColor = dark ? "rgba(208, 201, 188, 0.16)" : "rgba(98, 93, 83, 0.18)";
+    const tints = dark ? DARK_AREA_TINTS : LIGHT_AREA_TINTS;
+
+    // Background + subtle dot grid
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(0, 0, width, height);
+
+    const gridSpacing = Math.max(18, 28 * camera.zoom);
+    const offsetX = (((width / 2 - camera.x * camera.zoom) % gridSpacing) + gridSpacing) % gridSpacing;
+    const offsetY =
+      (((height / 2 - camera.y * camera.zoom) % gridSpacing) + gridSpacing) % gridSpacing;
+    ctx.fillStyle = gridColor;
+    for (let gx = offsetX; gx < width; gx += gridSpacing) {
+      for (let gy = offsetY; gy < height; gy += gridSpacing) {
+        ctx.beginPath();
+        ctx.arc(gx, gy, 1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    if (!layout) {
+      ctx.restore();
+      return;
+    }
+
+    ctx.translate(width / 2, height / 2);
+    ctx.scale(camera.zoom, camera.zoom);
+    ctx.translate(-camera.x, -camera.y);
+
+    // 1. Project Territory Areas (organic padded hulls)
+    for (const area of layout.areas) {
+      const tint = tints[area.colorIndex % tints.length];
+      const areaNodes = area.nodes.filter(isNodeVisible);
+      const pts = areaNodes.length ? areaNodes : [{ x: area.cx, y: area.cy }];
+      const hull = convexHull(pts);
+      const pad = areaNodes.length > 2 ? 32 : Math.max(46, area.radius * 0.55);
+
+      drawRoundedHull(ctx, hull, pad);
+      ctx.fillStyle = tint.fill;
+      ctx.fill();
+      ctx.lineWidth = 1.25 / camera.zoom;
+      ctx.strokeStyle = tint.stroke;
+      ctx.stroke();
+
+      // Territory title
+      const labelY = Math.min(...pts.map((p) => p.y)) - pad - 10;
+      ctx.font = `600 ${Math.max(11, 13 / Math.sqrt(camera.zoom))}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillStyle = inkColor;
+      ctx.fillText(area.name, area.cx, labelY);
+    }
+
+    // 2. Internal @label hairline edges
+    const activeNode = selectedNode || hoveredNode;
+    ctx.lineCap = "round";
+    for (const edge of layout.edges) {
+      if (edge.kind !== "internal") continue;
+      if (!isNodeVisible(edge.sourceNode) || !isNodeVisible(edge.targetNode)) continue;
+      const isFocused =
+        activeNode && (edge.sourceNode === activeNode || edge.targetNode === activeNode);
+      if (filterMode === "cross" && !isFocused) continue;
+
+      ctx.beginPath();
+      ctx.moveTo(edge.sourceNode.x, edge.sourceNode.y);
+      ctx.lineTo(edge.targetNode.x, edge.targetNode.y);
+      ctx.strokeStyle = isFocused ? accentColor : internalEdgeColor;
+      ctx.lineWidth = (isFocused ? 1.5 : 0.85) / camera.zoom;
+      ctx.stroke();
+    }
+
+    // 3. Cross-project #project-ref luminous curved bridges
+    for (const edge of layout.edges) {
+      if (edge.kind !== "cross") continue;
+      if (!isNodeVisible(edge.sourceNode) || !isNodeVisible(edge.targetNode)) continue;
+      const s = edge.sourceNode;
+      const t = edge.targetNode;
+      const isFocused = activeNode && (s === activeNode || t === activeNode);
+      const mx = (s.x + t.x) / 2;
+      const my = (s.y + t.y) / 2;
+      const dx = t.x - s.x;
+      const dy = t.y - s.y;
+      const bend = Math.min(90, Math.hypot(dx, dy) * 0.16);
+      const len = Math.hypot(dx, dy) || 1;
+      const cpx = mx - (dy / len) * bend;
+      const cpy = my + (dx / len) * bend;
+
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y);
+      ctx.quadraticCurveTo(cpx, cpy, t.x, t.y);
+      ctx.strokeStyle = accentColor;
+      ctx.globalAlpha = isFocused ? 0.95 : filterMode === "cross" ? 0.82 : 0.52;
+      ctx.lineWidth = (isFocused ? 2.4 : filterMode === "cross" ? 1.9 : 1.35) / camera.zoom;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    // 4. Math Block & Equation Nodes
+    for (const node of layout.nodes) {
+      if (!isNodeVisible(node)) continue;
+      const area = layout.areaById.get(node.areaId);
+      const tint = tints[(area?.colorIndex || 0) % tints.length];
+      const isSelected = node === selectedNode;
+      const isHovered = node === hoveredNode;
+      const dimmed = filterMode === "cross" && !node.hasCrossEdge && !isSelected && !isHovered;
+
+      ctx.globalAlpha = dimmed ? 0.22 : 1;
+
+      if (isSelected || isHovered || node.inDegree >= 4) {
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, node.r + (isSelected ? 4.5 : 3), 0, Math.PI * 2);
+        ctx.fillStyle = isSelected || isHovered ? accentColor : tint.dot;
+        ctx.globalAlpha = isSelected ? 0.28 : isHovered ? 0.22 : 0.12;
+        ctx.fill();
+        ctx.globalAlpha = dimmed ? 0.22 : 1;
+      }
+
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, node.r, 0, Math.PI * 2);
+      ctx.fillStyle = isSelected || isHovered ? accentColor : tint.dot;
+      ctx.fill();
+
+      if (isSelected || isHovered) {
+        ctx.lineWidth = 1.6 / camera.zoom;
+        ctx.strokeStyle = bgColor;
+        ctx.stroke();
+      }
+
+      // Semantic zoom labels
+      const showLabel =
+        isSelected ||
+        isHovered ||
+        (camera.zoom >= 1.25 && !dimmed) ||
+        (camera.zoom >= 0.75 && node.inDegree >= 2 && !dimmed) ||
+        (node.inDegree >= 5 && !dimmed);
+
+      if (showLabel && node.title) {
+        ctx.font = `${isSelected || isHovered ? "600" : "500"} ${11 / Math.max(0.75, Math.sqrt(camera.zoom))}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillStyle = isSelected || isHovered ? inkColor : mutedColor;
+        const short = node.title.length > 26 ? `${node.title.slice(0, 25)}…` : node.title;
+        ctx.fillText(short, node.x, node.y + node.r + 3.5);
+      }
+
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.restore();
+  }
+
+  function renderInspector(node) {
+    if (!inspectorEl) return;
+    if (!node || !layout) {
+      inspectorEl.hidden = true;
+      inspectorEl.replaceChildren();
+      return;
+    }
+    inspectorEl.hidden = false;
+    const area = layout.areaById.get(node.areaId);
+
+    const card = document.createElement("div");
+    card.className = "graph-inspector-card";
+
+    const topRow = document.createElement("div");
+    topRow.className = "graph-inspector-top";
+
+    const meta = document.createElement("span");
+    meta.className = "graph-inspector-meta";
+    meta.textContent = `${area ? area.name : node.areaId} · ${node.kind || "Block"}`;
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "graph-inspector-close";
+    closeBtn.setAttribute("aria-label", "상세 닫기");
+    closeBtn.textContent = "×";
+    closeBtn.addEventListener("click", () => {
+      selectedNode = null;
+      renderInspector(null);
+      requestDraw();
+    });
+    topRow.append(meta, closeBtn);
+
+    const title = document.createElement("h3");
+    title.className = "graph-inspector-title";
+    title.textContent = node.title || node.label || node.id;
+
+    card.append(topRow, title);
+
+    if (node.preview) {
+      const preview = document.createElement("p");
+      preview.className = "graph-inspector-preview";
+      preview.textContent = node.preview;
+      card.append(preview);
+    }
+
+    // Actions: Direct open + [∫≡ PDF] icon button
+    const actions = document.createElement("div");
+    actions.className = "graph-inspector-actions";
+
+    const webUrl = readerLink(node.url) || readerLink(area?.url);
+    if (webUrl) {
+      const openLink = document.createElement("a");
+      openLink.className = "graph-action-primary";
+      openLink.href = webUrl;
+      openLink.append(document.createTextNode("열기"), createArrowUpRightIcon());
+      openLink.addEventListener("click", onNavigate);
+      actions.append(openLink);
+    }
+
+    const pdfUrl = readerLink(node.pdfUrl) || readerLink(area?.pdfUrl);
+    if (pdfUrl) {
+      const pdfLink = document.createElement("a");
+      pdfLink.className = "graph-action-pdf";
+      pdfLink.href = pdfUrl;
+      pdfLink.setAttribute("aria-label", `${area ? area.name : node.title} · PDF`);
+      pdfLink.append(createPdfFolioIcon(), document.createTextNode("PDF"));
+      pdfLink.addEventListener("click", onNavigate);
+      actions.append(pdfLink);
+    }
+    if (actions.children.length) card.append(actions);
+
+    // Mentions list (incoming & outgoing)
+    const related = layout.edges.filter(
+      (e) => e.sourceNode === node || e.targetNode === node,
+    );
+    const crossList = related.filter((e) => e.kind === "cross");
+    const internalList = related.filter((e) => e.kind === "internal");
+
+    if (crossList.length || internalList.length) {
+      const mentionsWrap = document.createElement("div");
+      mentionsWrap.className = "graph-inspector-mentions";
+
+      const addSection = (headingText, list) => {
+        if (!list.length) return;
+        const h = document.createElement("h4");
+        h.textContent = `${headingText} (${list.length})`;
+        mentionsWrap.append(h);
+        const ul = document.createElement("ul");
+        for (const edge of list.slice(0, 12)) {
+          const other = edge.sourceNode === node ? edge.targetNode : edge.sourceNode;
+          const dir = edge.sourceNode === node ? "→" : "←";
+          const li = document.createElement("li");
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "graph-mention-btn";
+          const otherArea = layout.areaById.get(other.areaId);
+          btn.textContent =
+            edge.kind === "cross" && otherArea
+              ? `${dir} ${otherArea.name}: ${other.title || other.label}`
+              : `${dir} ${other.title || other.label}`;
+          btn.addEventListener("click", () => {
+            selectedNode = other;
+            camera.x = other.x;
+            camera.y = other.y;
+            camera.zoom = Math.max(camera.zoom, 1.05);
+            renderInspector(other);
+            requestDraw();
+          });
+          li.append(btn);
+          ul.append(li);
+        }
+        mentionsWrap.append(ul);
+      };
+
+      addSection("프로젝트 간 인용", crossList);
+      addSection("내부 인용", internalList);
+      card.append(mentionsWrap);
+    }
+
+    inspectorEl.replaceChildren(card);
+  }
+
+  async function loadGraph() {
+    if (fetchController) fetchController.abort();
+    const controller = new AbortController();
+    fetchController = controller;
+    const requestId = ++fetchGeneration;
+    if (statusEl) statusEl.textContent = "연결 그래프를 불러오는 중…";
+    try {
+      const response = await fetch("/api/home/graph", {
+        method: "GET",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error("graph load failed");
+      const data = await response.json();
+      if (requestId !== fetchGeneration || !visible || controller.signal.aborted) return;
+      layout = computeClusterLayout(data);
+      if (statsEl) {
+        const aCount = layout.areas.length;
+        const nCount = layout.nodes.length;
+        const crossCount = layout.edges.filter((e) => e.kind === "cross").length;
+        statsEl.textContent = `영역 ${aCount} · 블록 ${nCount} · 교차 인용 ${crossCount}`;
+      }
+      if (statusEl) {
+        statusEl.textContent = layout.nodes.length
+          ? ""
+          : "표시할 라벨된 수식·정리 블록이 아직 없습니다.";
+      }
+      fitToView();
+    } catch (err) {
+      if (requestId !== fetchGeneration || !visible || err?.name === "AbortError") return;
+      if (statusEl) statusEl.textContent = "그래프 데이터를 불러오지 못했습니다.";
+    } finally {
+      if (fetchController === controller) fetchController = null;
+    }
+  }
+
+  function open() {
+    if (visible) return;
+    visible = true;
+    section.hidden = false;
+    onEnter();
+    if (location.pathname !== "/graph" && location.hash !== "#graph") {
+      try {
+        history.pushState(null, "", "#graph");
+      } catch {
+        location.hash = "#graph";
+      }
+    }
+    loadGraph();
+  }
+
+  function close() {
+    if (!visible) return;
+    visible = false;
+    section.hidden = true;
+    fetchGeneration++;
+    if (fetchController) {
+      fetchController.abort();
+      fetchController = null;
+    }
+    if (rafId) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    if (location.pathname === "/graph") {
+      try {
+        history.replaceState(null, "", "/" + (location.search || ""));
+      } catch {
+        location.hash = "";
+      }
+    } else if (location.hash === "#graph") {
+      try {
+        history.replaceState(null, "", location.pathname + (location.search || ""));
+      } catch {
+        location.hash = "";
+      }
+    }
+    onExit();
+  }
+
+  function hitTest(clientX, clientY) {
+    if (!layout) return null;
+    const rect = canvas.getBoundingClientRect();
+    const world = screenToWorld(clientX - rect.left, clientY - rect.top);
+    const searchR = 16 / camera.zoom;
+    const candidates = layout.quadtree.queryCircle(world.x, world.y, searchR);
+    let best = null;
+    let bestDist = Infinity;
+    for (const node of candidates) {
+      if (!isNodeVisible(node)) continue;
+      const d = Math.hypot(node.x - world.x, node.y - world.y) - node.r;
+      if (d < bestDist && d <= 8 / camera.zoom) {
+        best = node;
+        bestDist = d;
+      }
+    }
+    return best;
+  }
+
+  function onPointerDown(event) {
+    dragging = true;
+    movedDuringDrag = false;
+    dragStart = { x: event.clientX, y: event.clientY, camX: camera.x, camY: camera.y };
+    canvas.setPointerCapture?.(event.pointerId);
+  }
+
+  function onPointerMove(event) {
+    if (dragging) {
+      const dx = event.clientX - dragStart.x;
+      const dy = event.clientY - dragStart.y;
+      if (Math.hypot(dx, dy) > 3) movedDuringDrag = true;
+      camera.x = dragStart.camX - dx / camera.zoom;
+      camera.y = dragStart.camY - dy / camera.zoom;
+      requestDraw();
+      return;
+    }
+    const hit = hitTest(event.clientX, event.clientY);
+    if (hit !== hoveredNode) {
+      hoveredNode = hit;
+      if (canvas.style) canvas.style.cursor = hit ? "pointer" : "grab";
+      requestDraw();
+    }
+  }
+
+  function onPointerUp(event) {
+    if (!dragging) return;
+    dragging = false;
+    canvas.releasePointerCapture?.(event.pointerId);
+    if (!movedDuringDrag) {
+      const hit = hitTest(event.clientX, event.clientY);
+      selectedNode = hit;
+      renderInspector(selectedNode);
+      requestDraw();
+    }
+  }
+
+  function onWheel(event) {
+    event.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const sx = event.clientX - rect.left;
+    const sy = event.clientY - rect.top;
+    const before = screenToWorld(sx, sy);
+    const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
+    camera.zoom = Math.max(0.18, Math.min(4.5, camera.zoom * factor));
+    const after = screenToWorld(sx, sy);
+    camera.x += before.x - after.x;
+    camera.y += before.y - after.y;
+    requestDraw();
+  }
+
+  function onResize() {
+    if (visible) requestDraw();
+  }
+
+  function onHashOrRoute() {
+    if (location.hash === "#graph" || location.pathname === "/graph") {
+      open();
+    } else if (visible) {
+      close();
+    }
+  }
+
+  openButton?.addEventListener("click", () => (visible ? close() : open()));
+  backButton?.addEventListener("click", close);
+  zoomInBtn?.addEventListener("click", () => {
+    camera.zoom = Math.min(4.5, camera.zoom * 1.25);
+    requestDraw();
+  });
+  zoomOutBtn?.addEventListener("click", () => {
+    camera.zoom = Math.max(0.18, camera.zoom / 1.25);
+    requestDraw();
+  });
+  zoomResetBtn?.addEventListener("click", fitToView);
+
+  canvas.addEventListener("pointerdown", onPointerDown);
+  canvas.addEventListener("pointermove", onPointerMove);
+  canvas.addEventListener("pointerup", onPointerUp);
+  canvas.addEventListener("pointercancel", onPointerUp);
+  canvas.addEventListener("wheel", onWheel, { passive: false });
+  window.addEventListener("resize", onResize);
+  window.addEventListener("hashchange", onHashOrRoute);
+  window.addEventListener("popstate", onHashOrRoute);
+
+  const filterHandlers = filterButtons.map((btn) => {
+    const handler = () => setFilter(btn.dataset?.filter || "all");
+    btn.addEventListener("click", handler);
+    return [btn, handler];
+  });
+
+  // Theme change observer so canvas repaints on light/dark toggle
+  const themeObserver =
+    typeof MutationObserver === "function" && document.documentElement
+      ? new MutationObserver(() => {
+          if (visible) requestDraw();
+        })
+      : null;
+  themeObserver?.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme"],
+  });
+
+  if (location.hash === "#graph" || location.pathname === "/graph") {
+    open();
+  }
+
+  return {
+    open,
+    close,
+    isOpen: () => visible,
+    dispose() {
+      fetchGeneration++;
+      if (fetchController) {
+        fetchController.abort();
+        fetchController = null;
+      }
+      if (rafId) window.cancelAnimationFrame(rafId);
+      themeObserver?.disconnect();
+      canvas.removeEventListener("pointerdown", onPointerDown);
+      canvas.removeEventListener("pointermove", onPointerMove);
+      canvas.removeEventListener("pointerup", onPointerUp);
+      canvas.removeEventListener("pointercancel", onPointerUp);
+      canvas.removeEventListener("wheel", onWheel);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("hashchange", onHashOrRoute);
+      window.removeEventListener("popstate", onHashOrRoute);
+      for (const [btn, handler] of filterHandlers) btn.removeEventListener("click", handler);
+    },
+  };
+}

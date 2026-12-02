@@ -64,6 +64,8 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
   private var activeNativeReadCancel: (() -> Void)?
   private var nativeReadSessionToken = 0
   private var nativeSessionOriginProfileID: String?
+  private var pendingOpenInPDF: Bool? = nil
+  private(set) var pendingOpenAnchor: String?
   var offlineWindow: NativeReaderWindowController?
   var nativeReadOverride: ReadingSessionController.NativeRead?
   let environment: AppEnvironment
@@ -260,6 +262,10 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
   }
 
   @MainActor func readNative(_ profile: Profile, progress: @escaping (NativeReadProgress) -> Void) -> () -> Void {
+    let openInPDF = pendingOpenInPDF ?? (profile.normalizedDefaultViewer == "pdf")
+    let anchor = openInPDF ? nil : pendingOpenAnchor
+    pendingOpenInPDF = nil
+    pendingOpenAnchor = nil
     cancelPendingCrossProjectTransition()
     crossProjectNavigationStack = CrossProjectNavigationStack()
     if let read = nativeReadOverride { return read(profile, progress) }
@@ -281,7 +287,17 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     nativeReadSessionToken += 1
     let token = nativeReadSessionToken
     nativeSessionOriginProfileID = profile.id
+    if !openInPDF, let anchor, !anchor.isEmpty {
+      window.pendingCrossProjectTarget = CrossProjectNavigationEntry(
+        profileID: profile.id, documentTitle: profile.displayName,
+        anchor: anchor, blockID: nil, scrollOffset: 0)
+    }
     let openCancel = window.open(profile, progress: progress)
+    if openInPDF {
+      try? window.setMode(.originalPages)
+    } else if window.mode != .nativeReflow {
+      try? window.setMode(.nativeReflow)
+    }
     activeNativeReadCancel = bindNativeReaderClose(window, cancel: openCancel)
     return { [weak self] in
       guard let self, self.nativeReadSessionToken == token else { return }
@@ -611,16 +627,18 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     let findMenu = NSMenu(title: "Find")
     for (title, key, modifiers, action) in [
       ("Find…", "f", NSEvent.ModifierFlags.command, NSTextFinder.Action.showFindInterface),
+      ("Quick Search…", "k", NSEvent.ModifierFlags.command, NSTextFinder.Action.showFindInterface),
       ("Find Next", "g", NSEvent.ModifierFlags.command, NSTextFinder.Action.nextMatch),
       ("Find Previous", "g", NSEvent.ModifierFlags([.command, .shift]), NSTextFinder.Action.previousMatch),
     ] {
+      let isHomeSearch = key == "f" || key == "k"
       let item = NSMenuItem(
         title: title,
-        action: key == "f" ? #selector(focusHomeSearch) : #selector(NSResponder.performTextFinderAction(_:)),
+        action: isHomeSearch ? #selector(focusHomeSearch) : #selector(NSResponder.performTextFinderAction(_:)),
         keyEquivalent: key)
       item.keyEquivalentModifierMask = modifiers
       item.tag = action.rawValue
-      item.target = key == "f" ? self : nil
+      item.target = isHomeSearch ? self : nil
       findMenu.addItem(item)
     }
     findItem.submenu = findMenu
@@ -687,12 +705,19 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     homeView = NativeHomeView(brandMark: brandMark, add: add, settings: settingsButton, status: status,
       activity: activity, logs: logs, emptyAdd: emptyAdd, clearSearch: clearSearch)
     window.contentView = homeView
-    homeView.onSearch = { [weak self] in self?.updateLibrary() }
     homeView.onOpen = { [weak self] profile in self?.performCardAction(.native, profile: profile) }
+    homeView.onOpenPDF = { [weak self] profile in self?.performCardAction(.pdf, profile: profile) }
+    homeView.onOpenAnchor = { [weak self] profile, anchor, openPDF in
+      self?.openProfileAtAnchor(profile, anchor: anchor, openPDF: openPDF)
+    }
+    homeView.onRefresh = { [weak self] in self?.refreshHomeStatus() }
+    homeView.onUpdateMetadata = { [weak self] profile, name, viewer in
+      self?.updateProjectMetadata(profile: profile, name: name, defaultViewer: viewer)
+    }
+    homeView.onOpenAdvancedSettings = { [weak self] profile in self?.performCardAction(.settings, profile: profile) }
+    homeView.onOpenLogs = { [weak self] profile in self?.performCardAction(.logs, profile: profile) }
+    homeView.graphCatalogProvider = { [weak self] in self?.crossProjectCatalog(for: self?.active) }
     homeView.menuForProfile = { [weak self] profile in self?.cardMenu(for: profile) ?? NSMenu() }
-    homeView.refreshButton.target = self; homeView.refreshButton.action = #selector(refreshHomeStatus)
-    add.nextKeyView = settingsButton; settingsButton.nextKeyView = homeView.searchField
-    homeView.refreshButton.nextKeyView = add
     window.initialFirstResponder = add
     // Existing public command controls remain available without adding a second Home dock.
     for (title, action) in [("읽기", #selector(openPreview)), ("웹 뷰어에서 열기", #selector(openExternalPreview)),
@@ -955,17 +980,15 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     let failed = failedProfile != nil || snapshot?.phase == .failed
     let busy = snapshot?.isBusy == true
     let empty = settings.profiles.isEmpty
-    let searchEmpty = !homeView.query.isEmpty && !empty && homeView.visibleIDs.isEmpty
     let message: String
     if failed {
-      message = failedProfile.map { "「\($0.name)」 작업을 완료하지 못했습니다. 로그를 확인해 주세요." }
+      message = failedProfile.map { "「\($0.displayName)」 작업을 완료하지 못했습니다. 로그를 확인해 주세요." }
         ?? "작업을 완료하지 못했습니다. 로그를 확인해 주세요."
     } else if busy {
       message = snapshot?.message == "프로젝트 설정을 불러오는 중…" ? "프로젝트 설정을 불러오는 중…" :
         (mutating ? "프로젝트 설정을 적용하는 중…" : "문서를 준비하는 중…")
     } else if copyNotice { message = "미리보기 주소를 복사했습니다" }
     else if empty { message = "아직 등록된 문서가 없습니다. 프로젝트를 추가해 시작하세요." }
-    else if searchEmpty { message = "검색 결과가 없습니다." }
     else { message = "" }
     status.stringValue = message; homeView.banner.isHidden = message.isEmpty; homeView.banner.isError = failed
     let reduced = homeView.preferences.reduceMotion
@@ -975,20 +998,18 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
       switch view.identifier?.rawValue {
       case "home.errorLogs": view.isHidden = !failed
       case "home.emptyAdd": view.isHidden = !empty || busy || failed; (view as? NSButton)?.isEnabled = enabled(#selector(addProject))
-      case "home.clearSearch": view.isHidden = !searchEmpty || busy || failed
+      case "home.clearSearch": view.isHidden = true
       default: break
       }
     }
     homeView.banner.needsLayout = true
-    homeView.refreshButton.isEnabled = !refreshingStatus
-    homeView.refreshButton.attributedTitle = NSAttributedString(string: refreshingStatus ? "상태 확인 중…" : "상태 새로고침",
-      attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue])
+    homeView.setRefreshing(refreshingStatus)
     loginCheckbox.state = loginEnabled ? .on : .off
     serviceSummary.stringValue = "실행 중 \(runningProfileIDs.count) / 전체 \(settings.profiles.count)"
     serviceLastCheck.stringValue = lastStatusCheck.map { DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .short) } ?? "아직 확인하지 않음"
     homeView.needsLayout = true
   }
-  enum CardAction: String { case native, web, offline, start, stop, restart, copy, connect, disconnect, settings, logs }
+  enum CardAction: String { case native, pdf, web, offline, start, stop, restart, copy, connect, disconnect, settings, logs }
   private final class CardCommand: NSObject {
     let profile: Profile
     let action: CardAction
@@ -1021,7 +1042,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     guard item.isEnabled, let command = item.representedObject as? CardCommand else { return }
     performCardAction(command.action, profile: command.profile)
   }
-  func performCardAction(_ action: CardAction, profile: Profile) {
+  func performCardAction(_ action: CardAction, profile: Profile, anchor: String? = nil, forceReflow: Bool = false) {
     guard let current = settings.profiles.first(where: { $0.id == profile.id }) else { return }
     // Nonmutating operations bind directly to the card without changing selection.
     if action == .copy { copyProjectAddress(for: current); return }
@@ -1040,7 +1061,14 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
       guard let self, self.active?.id == current.id else { return }
       MainActor.assumeIsolated {
       switch action {
-      case .native: self.openSelectedPreview()
+      case .native:
+        self.pendingOpenInPDF = forceReflow ? false : nil
+        self.pendingOpenAnchor = anchor
+        self.openSelectedPreview()
+      case .pdf:
+        self.pendingOpenInPDF = true
+        self.pendingOpenAnchor = nil
+        self.openSelectedPreview()
       case .start: self.start()
       case .stop: self.stop()
       case .restart: self.restart()
@@ -1064,9 +1092,28 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
       self.settings = next; self.populate(); self.selectingProfile = false; execute()
     })
   }
+  func openProfileAtAnchor(_ profile: Profile, anchor: String, openPDF: Bool = false) {
+    performCardAction(openPDF ? .pdf : .native, profile: profile, anchor: openPDF ? nil : anchor, forceReflow: !openPDF)
+  }
+  func updateProjectMetadata(profile: Profile, name: String?, defaultViewer: String?) {
+    guard !mutating else { return }
+    let previous = settings
+    let service = projectService
+    mutate(
+      "프로젝트 설정을 저장하는 중…",
+      failureProfile: profile,
+      work: {
+        try service.updateMetadata(id: profile.id, name: name, defaultViewer: defaultViewer, in: previous)
+      },
+      success: { [weak self] next in
+        guard let self else { return }
+        self.settings = next
+        self.populate()
+      })
+  }
   private func refreshSettingsHeader() {
-    settingsProjectLabel.stringValue = active?.name ?? "프로젝트를 추가해 시작하세요"
-    settingsProjectLabel.toolTip = active?.name
+    settingsProjectLabel.stringValue = active?.displayName ?? "프로젝트를 추가해 시작하세요"
+    settingsProjectLabel.toolTip = active?.displayName
     settingsEntryLabel.stringValue = active.map { $0.path($0.entry) } ?? ""
     settingsEntryLabel.toolTip = settingsEntryLabel.stringValue
   }
@@ -1075,7 +1122,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     // NSPopUpButton.addItems collapses identical titles. Profile names are not
     // unique IDs; preserve every validated profile and its selection index.
     for profile in settings.profiles {
-      picker.menu?.addItem(NSMenuItem(title: profile.name, action: nil, keyEquivalent: ""))
+      picker.menu?.addItem(NSMenuItem(title: profile.displayName, action: nil, keyEquivalent: ""))
     }
     if let index = settings.profiles.firstIndex(where: { $0.id == settings.selectedID }) {
       picker.selectItem(at: index)
@@ -1146,6 +1193,8 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     }
     if snapshot.isBusy && !mutating && !selectingProfile { clearFailureDisplay() }
     if snapshot.phase == .failed && !preserveForeignFailure {
+      pendingOpenInPDF = nil
+      pendingOpenAnchor = nil
       setFailureDisplay(for: settings.profiles.first { $0.id == snapshot.profileID }, detail: snapshot.detail)
     }
     if let id = snapshot.profileID {
@@ -1241,7 +1290,7 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
   }
   private func makeStatusMenu() -> NSMenu {
     let menu = NSMenu(title: LagrangianIdentity.appName)
-    let summary = active.map { "\($0.name) · " + (isServiceRunning ? "실행 중" : "중지됨") } ?? "프로젝트 없음"
+    let summary = active.map { "\($0.displayName) · " + (isServiceRunning ? "실행 중" : "중지됨") } ?? "프로젝트 없음"
     let statusLine = NSMenuItem(title: summary, action: nil, keyEquivalent: "")
     statusLine.isEnabled = false
     menu.addItem(statusLine); menu.addItem(.separator())
@@ -1483,7 +1532,11 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     settingsStatus.scrollToVisible(settingsStatus.bounds)
   }
   func saveProfile(readAfterSaving: Bool, external: Bool = false) {
-    guard !(fixtureMode && external), !mutating else { return }
+    guard !(fixtureMode && external), !mutating else {
+      pendingOpenInPDF = nil
+      pendingOpenAnchor = nil
+      return
+    }
     beginProjectOperation()
     let intent = readingIntent
     do {
@@ -1522,6 +1575,8 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
           }
         })
     } catch {
+      pendingOpenInPDF = nil
+      pendingOpenAnchor = nil
       if readAfterSaving {
         session.reportFailure(error)
       } else {
@@ -1547,7 +1602,11 @@ final class FlowApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWi
     openSelectedPreview()
   }
   private func openSelectedPreview() {
-    guard enabled(#selector(openPreview)) else { return }
+    guard enabled(#selector(openPreview)) else {
+      pendingOpenInPDF = nil
+      pendingOpenAnchor = nil
+      return
+    }
     readingIntent += 1
     saveProfile(readAfterSaving: true)
   }

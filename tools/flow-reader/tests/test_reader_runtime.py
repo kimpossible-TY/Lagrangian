@@ -229,10 +229,12 @@ class RuntimeTests(unittest.TestCase):
             (self.work / key / "main.typ").write_text("Fixture")
             plan = argument_parser().parse_args(["--root", str(self.work / key), "--package-path", str(self.work),
                 "--output", str(self.work / (key + "-output")), "--original-url", "https://paged.example/"])
-            with patch("flow_reader.server.cli.SourceHistoryClient", return_value=None):
+            history = Mock(engine=self.work / "flow-engine")
+            with patch("flow_reader.server.cli.SourceHistoryClient", return_value=history):
                 state = create_state(plan, provider, self.work / "private")
             states.append(state)
             self.addCleanup(state.close)
+            self.assertEqual(state.project.engine, history.engine)
             self.assertIs(state.paragraph_chat.auth, auth)
             self.assertIs(state.paragraph_chat.provider, provider)
         states[0].close()
@@ -245,6 +247,155 @@ class RuntimeTests(unittest.TestCase):
         chat = ParagraphChat(state, directory=self.work / "private", provider=ResponsesProvider(auth))
         chat.close()
         self.assertEqual(auth.calls, [])
+
+    def test_bounded_prewarm_pool_limits_concurrent_compiles(self):
+        import threading
+        import time
+        keys = [f"doc-{i}" for i in range(6)]
+        self.profiles = [{"id": k, "parentID": k, "name": k, "port": 0, "legacyPort": None} for k in keys]
+        self.manager.parent_profiles.return_value = [
+            {"id": k, "name": k, "port": 31100 + i} for i, k in enumerate(keys)
+        ]
+        for k in keys:
+            (self.work / k).mkdir(exist_ok=True)
+        lock = threading.Lock()
+        active = 0
+        peak = 0
+        done = threading.Event()
+        completed = 0
+
+        def make_state(plan, provider, directory):
+            key = plan.root.name
+            def compile_fn():
+                nonlocal active, peak, completed
+                with lock:
+                    active += 1
+                    peak = max(peak, active)
+                time.sleep(0.03)
+                with lock:
+                    active -= 1
+                    completed += 1
+                    if completed == len(keys):
+                        done.set()
+            state = SimpleNamespace(original_url=plan.original_url, compile=compile_fn, close=Mock(), compiling=False,
+                                    public=lambda: {"revision": key, "documentID": key, "pid": os.getpid()})
+            self.states[key] = state
+            return state
+
+        with patch("flow_reader.server.cli.ChatAuth", FakeAuth):
+            runtime = ReaderRuntime(self.args, self.manager, state_factory=make_state, prewarm_workers=2)
+        self.addCleanup(runtime.close)
+        # Auto-provisioned profiles (legacyPort=None) only bind the admin server.
+        self.assertEqual(len(runtime.servers), 1)
+        runtime.start()
+        self.assertTrue(done.wait(timeout=5))
+        self.assertLessEqual(peak, 2)
+        self.assertEqual(completed, 6)
+
+    def test_prewarm_reuses_restored_snapshots_and_orders_pending_by_recency(self):
+        import threading
+        keys = ["older", "cached", "newest"]
+        self.profiles = [{"id": k, "parentID": k, "name": k, "port": 0, "legacyPort": None} for k in keys]
+        self.manager.parent_profiles.return_value = [
+            {"id": k, "name": k, "port": 31200 + i} for i, k in enumerate(keys)
+        ]
+        mtimes = {"older": 1_700_000_000, "cached": 1_700_000_500, "newest": 1_700_001_000}
+        for k in keys:
+            d = self.work / k
+            d.mkdir(exist_ok=True)
+            entry = d / "main.typ"
+            entry.write_text(f"Doc {k}", encoding="utf-8")
+            os.utime(entry, (mtimes[k], mtimes[k]))
+
+        compile_order = []
+        done = threading.Event()
+
+        def make_state(plan, provider, directory):
+            key = plan.root.name
+            def compile_fn():
+                compile_order.append(key)
+                if len(compile_order) == 2:
+                    done.set()
+            state = SimpleNamespace(
+                original_url=plan.original_url,
+                compile=compile_fn,
+                try_restore_snapshot=(lambda k=key: k == "cached"),
+                close=Mock(),
+                compiling=False,
+                public=lambda: {"revision": key, "documentID": key, "pid": os.getpid()},
+            )
+            self.states[key] = state
+            return state
+
+        with patch("flow_reader.server.cli.ChatAuth", FakeAuth):
+            runtime = ReaderRuntime(self.args, self.manager, state_factory=make_state, prewarm_workers=1)
+        self.addCleanup(runtime.close)
+        runtime.start()
+        self.assertTrue(done.wait(timeout=5))
+        # 'cached' skipped compile via snapshot reuse; 'newest' compiled before 'older'.
+        self.assertEqual(compile_order, ["newest", "older"])
+
+    def test_state_try_restore_snapshot_reuses_unchanged_and_rejects_modified(self):
+        from flow_reader.compiler.inputs import input_fingerprint, source_signature
+        from flow_reader.compiler.project import Project
+        from flow_reader.server.state import ReaderState
+
+        proj_dir = self.work / "snap-proj"
+        proj_dir.mkdir()
+        entry = proj_dir / "main.typ"
+        entry.write_text("Hello snapshot", encoding="utf-8")
+        packages = self.work / "snap-pkgs"
+        packages.mkdir()
+        out_dir = self.work / "snap-out"
+        out_dir.mkdir()
+
+        project = Project(proj_dir.resolve(), Path("main.typ"), packages.resolve(), (), "typst", False)
+        state1 = ReaderState(project, out_dir, "https://paged.example/", False)
+        self.addCleanup(state1.close)
+        (out_dir / "document.html").write_text("<!doctype html><html><body><p>Hello snapshot</p></body></html>", encoding="utf-8")
+        (out_dir / "report.json").write_text(json.dumps({
+            "exitCode": 0, "contentGatePassed": True, "revision": "rev-abc", "dependencies": [],
+        }), encoding="utf-8")
+        stamp = source_signature(project, set())
+        state1.load_result(stamp)
+        self.assertTrue((out_dir / "snapshot-meta.json").is_file())
+
+        # Fresh ReaderState restores immediately without compiling when unchanged.
+        state2 = ReaderState(project, out_dir, "https://paged.example/", False)
+        self.addCleanup(state2.close)
+        self.assertTrue(state2.try_restore_snapshot())
+        self.assertIsNotNone(state2.revision)
+        self.assertIsNotNone(state2.bundle)
+        self.assertFalse(state2.compiling)
+
+        # An interrupted publication can leave a new document beside the old report.
+        document = out_dir / "document.html"
+        accepted_document = document.read_bytes()
+        document.write_text("<p>Unpaired document</p>", encoding="utf-8")
+        interrupted = ReaderState(project, out_dir, "https://paged.example/", False)
+        self.addCleanup(interrupted.close)
+        self.assertFalse(interrupted.try_restore_snapshot())
+        self.assertIsNone(interrupted.bundle)
+        document.write_bytes(accepted_document)
+
+        # Modifying source invalidates cached snapshot.
+        entry.write_text("Hello modified snapshot", encoding="utf-8")
+        state3 = ReaderState(project, out_dir, "https://paged.example/", False)
+        self.addCleanup(state3.close)
+        self.assertFalse(state3.try_restore_snapshot())
+        self.assertIsNone(state3.revision)
+
+        # Config change (e.g. semantic_canvases / allow_incomplete) invalidates cached snapshot
+        # and failed restore does not mutate self.dependencies.
+        entry.write_text("Hello snapshot", encoding="utf-8")
+        stamp2 = source_signature(project, set())
+        state1.load_result(stamp2)
+        alt_project = Project(proj_dir.resolve(), Path("main.typ"), packages.resolve(), (), "typst", True)
+        state4 = ReaderState(alt_project, out_dir, "https://paged.example/", False)
+        self.addCleanup(state4.close)
+        state4.dependencies = {"original-dep"}
+        self.assertFalse(state4.try_restore_snapshot())
+        self.assertEqual(state4.dependencies, {"original-dep"})
 
 
 if __name__ == "__main__":

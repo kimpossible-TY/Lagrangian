@@ -73,7 +73,7 @@ try {
   );
   await focusPage.clock.fastForward(16000);
   await (await polledDocuments).finished();
-  await focusPage.locator('.document-status[data-state="compiling"]').waitFor();
+  await focusPage.locator('.status-glyph[data-state="compiling"]').waitFor();
   check(
     "15-second polling preserves focused Reader link identity while updating status",
     await focusPage.evaluate(
@@ -105,31 +105,68 @@ try {
     "primary link",
     (await page.getByRole("link", { name: "편미분방정식 · 열기" }).count()) === 1,
   );
-  const alternatives = page.locator(".document-card").first().locator("wa-dropdown");
-  await alternatives.locator("button[slot=trigger]").click();
+  const firstCard = page.locator(".document-card").first();
+  await firstCard.locator(".project-settings-trigger").click();
   check(
-    "alternative reader link",
-    (await alternatives.getByRole("menuitem", { name: /Paged Reader/ }).count()) > 0,
+    "project settings popover PDF link",
+    (await firstCard.locator(".project-popover .popover-pdf-row").textContent()).includes("PDF"),
   );
+  const projectTitle = firstCard.locator(".popover-title-btn");
+  const projectName = firstCard.getByRole("textbox", { name: "프로젝트 이름" });
+  for (const name of ["열 방정식", "편미분방정식"]) {
+    await projectTitle.click();
+    await projectName.fill(name);
+    await projectName.press("Enter");
+    await firstCard.getByRole("link", { name: `${name} · 열기`, exact: true }).waitFor();
+  }
+  const pdf = firstCard.getByRole("radio", { name: "PDF" });
+  await pdf.click();
+  await firstCard.locator('.reader-link[data-kind="paged"]').waitFor();
+  check("PDF becomes the default viewer", (await pdf.getAttribute("aria-checked")) === "true");
+  await firstCard.getByRole("radio", { name: "Web" }).click();
+  await firstCard.locator('.reader-link[data-kind="html"]').waitFor();
+  await page.keyboard.press("Escape");
   check(
     "host has no Service Worker",
     await page.evaluate(
       async () => (await navigator.serviceWorker.getRegistrations()).length === 0,
     ),
   );
-  await page.locator("#document-search").fill("기하");
-  check("title search", (await page.locator(".document-card").count()) === 1);
-  await page.locator("#document-search").fill("missing");
-  check(
-    "search empty state",
-    (await page.locator("#inventory-message").textContent()).includes("검색 결과"),
-  );
-  await page.locator("#document-search").fill("");
+  await page.locator("#search-open").click();
+  await page.locator("#search-input").fill("기하");
+  check("title search", (await page.locator("#search-results .search-group").count()) === 1);
+  await page.locator("#search-input").fill("energy decays");
+  const prose = page.locator("#search-results").getByText("Energy decays", { exact: true });
+  await prose.waitFor();
+  check("body search deep-links to the matching passage",
+    (await prose.locator("xpath=ancestor::a").getAttribute("href")).endsWith("#energy"));
+  await page.locator("#search-input").fill("missing");
+  const emptySearch = page.locator("#search-status").filter({ hasText: "일치하는 결과가 없습니다" });
+  await emptySearch.waitFor();
+  check("search empty state", await emptySearch.isVisible());
+  await page.locator("#search-close").click();
   await page.keyboard.press("Tab");
   check(
     "keyboard focus has visible outline",
     await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle !== "none"),
   );
+  await page.locator("#graph-open").click();
+  await page.getByText("영역 2 · 블록 1 · 교차 인용 0").waitFor();
+  const connected = page.getByRole("button", { name: "고립 블록 숨김" });
+  await connected.click();
+  check("graph loads the labeled block and applies filtering",
+    (await connected.getAttribute("aria-pressed")) === "true");
+  await page.locator("#graph-back").click();
+  await page.locator("#documents").waitFor();
+  const pullResponse = page.waitForResponse(
+    (response) => response.url() === url + "api/home/documents",
+  );
+  await page.mouse.move(180, 240);
+  await page.mouse.wheel(0, -360);
+  await page.locator('#pull-refresh[data-state="armed"]').waitFor({ state: "attached" });
+  await (await pullResponse).finished();
+  await page.locator('#pull-refresh[data-state="idle"]').waitFor({ state: "attached" });
+  check("pull refresh returns to idle after fetching inventory", true);
   await mkdir(artifacts, { recursive: true });
   await page.screenshot({ path: `${artifacts}/desktop.png`, fullPage: true });
   await page.evaluate(() => {
@@ -229,7 +266,7 @@ try {
     ),
   );
   await control({ interrupted: true });
-  await page.evaluate(() => document.querySelector("#refresh").click());
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await page.locator("#login").waitFor({ state: "visible" });
   check(
     "interrupted login feedback",
@@ -245,7 +282,7 @@ try {
   await page.locator("#cancel").click();
   await page.locator("#login").waitFor({ state: "visible" });
   await control({ signedIn: true });
-  await page.evaluate(() => document.querySelector("#refresh").click());
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await page.waitForFunction(
     () => document.querySelector("#account-label").textContent === "연결됨",
   );
@@ -337,7 +374,7 @@ try {
     await oldGate;
     await route.fulfill({ response, body }).catch(() => {});
   });
-  await page.evaluate(() => document.querySelector("#refresh").click());
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await oldReady;
   const logoutRequest = page.waitForRequest(
     (request) => request.url() === url + "api/home/account" && request.method() === "POST",
@@ -366,23 +403,23 @@ try {
   );
   await second.close();
   await control({ mode: "timeout" });
-  await page.evaluate(() => document.querySelector("#refresh").click());
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await page.waitForFunction(
-    () => document.querySelector(".document-status").dataset.state === "stale",
+    () => document.querySelector(".status-glyph").dataset.state === "stale",
   );
   check(
     "stale observation labelled",
-    (await page.locator(".document-status").first().textContent()).includes("이전"),
+    (await page.locator(".status-glyph").first().getAttribute("aria-label")).includes("재확인 필요"),
   );
   await control({ mode: "empty" });
-  await page.evaluate(() => document.querySelector("#refresh").click());
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await page.waitForFunction(() => document.querySelectorAll(".document-card").length === 0);
   check(
     "empty configured inventory",
     (await page.locator("#inventory-message").textContent()).includes("등록된 문서"),
   );
   await control({ mode: "error" });
-  await page.evaluate(() => document.querySelector("#refresh").click());
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await page.waitForFunction(() =>
     document
       .querySelector("#inventory-message")
@@ -394,7 +431,7 @@ try {
   );
   await page.screenshot({ path: `${artifacts}/error-empty.png`, fullPage: true });
   await control({ mode: "ready" });
-  await page.evaluate(() => document.querySelector("#refresh").click());
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await page.locator(".document-card").first().waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   check(
@@ -418,17 +455,17 @@ try {
   const touch = await touchContext.newPage();
   await touch.goto(url);
   await touch.locator(".document-card").first().waitFor();
-  await touch.locator("#document-search").tap();
-  await touch.locator("#document-search").fill("기하");
-  check("touch title search", (await touch.locator(".document-card").count()) === 1);
-  await touch.locator("#document-search").fill("");
+  await touch.locator("#search-open").tap();
+  await touch.locator("#search-input").fill("기하");
+  check("touch title search", (await touch.locator("#search-results .search-group").count()) === 1);
+  await touch.locator("#search-close").tap();
   // Inventory changes can remove destinations. Measure current links together
   // after the response/rendering frame; retain 44px targets on both axes.
   const refreshedDocuments = touch.waitForResponse(
     (response) =>
       response.url() === url + "api/home/documents" && response.request().method() === "GET",
   );
-  await touch.locator("#refresh").tap();
+  await touch.evaluate(() => window.dispatchEvent(new Event("online")));
   await (await refreshedDocuments).finished();
   await touch.evaluate(() => new Promise(requestAnimationFrame));
   const touchTargets = await touch.evaluate(() =>
@@ -465,7 +502,7 @@ try {
   await page.locator(".document-card").first().waitFor();
   check("direct Reader navigation and history", page.url() === url);
   await context.setOffline(true);
-  await page.evaluate(() => document.querySelector("#refresh").click());
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await page.waitForFunction(
     () => document.querySelector("#account-label").textContent === "상태 미확인",
   );
@@ -485,14 +522,14 @@ try {
   await lifecycle.evaluate(() => {
     Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
     document.dispatchEvent(new Event("visibilitychange"));
-    document.querySelector("#refresh").click();
+    window.dispatchEvent(new Event("online"));
   });
   await lifecycle.waitForTimeout(50);
   check("hidden page does not poll", requestsAfterHide === 0);
   await lifecycle.evaluate(() => {
     window.dispatchEvent(new Event("pagehide"));
     Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
-    document.querySelector("#refresh").click();
+    window.dispatchEvent(new Event("online"));
   });
   await lifecycle.waitForTimeout(50);
   check("disposed page does not request or replay actions", requestsAfterHide === 0);

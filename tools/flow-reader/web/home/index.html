@@ -4,18 +4,12 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
-    <title>Lagrangian · 내 문서</title>
+    <title>Lagrangian</title>
     <link rel="icon" href="/favicon.png" type="image/png" />
     <script src="/features/appearance/theme.js"></script>
     <link rel="stylesheet" href="/vendor/basecoat-1.1.0/basecoat.cdn.min.css" />
-    <link rel="stylesheet" href="/vendor/webawesome-3.14.0/styles/themes/default.css" />
     <link rel="stylesheet" href="/theme.css" />
     <link rel="stylesheet" href="/home/home.css" />
-    <script type="module" src="/vendor/webawesome-3.14.0/components/dropdown/dropdown.js"></script>
-    <script
-      type="module"
-      src="/vendor/webawesome-3.14.0/components/dropdown-item/dropdown-item.js"
-    ></script>
     <script type="module" src="/home/home.js"></script>
   </head>
   <body>
@@ -40,60 +34,231 @@
           /></svg
         ><span>Lagrangian</span></a
       >
-      <button id="settings-open" type="button" aria-label="설정" title="설정">
-        <svg
-          class="settings-dial-icon"
-          viewBox="0 0 24 24"
-          width="20"
-          height="20"
-          aria-hidden="true"
+      <div class="header-actions" role="toolbar" aria-label="홈 도구">
+        <button
+          id="search-open"
+          class="header-icon-btn"
+          type="button"
+          aria-label="문서 및 본문 검색 (⌘K)"
+          title="검색 (⌘K)"
         >
-          <circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6" />
-          <ellipse
-            cx="12"
-            cy="12"
-            rx="10.2"
-            ry="4.4"
-            transform="rotate(-38 12 12)"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-          />
-          <circle cx="20" cy="5.7" r="1.55" fill="currentColor" />
-          <circle
-            class="settings-dial-accent"
-            cx="15.4"
-            cy="14.9"
-            r="2"
-            fill="var(--accent)"
-            stroke="currentColor"
-            stroke-width="1.25"
-          />
-        </svg>
-        <span class="sr-only">설정</span>
-      </button>
+          <svg class="header-svg" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <circle cx="10.5" cy="10.5" r="6.2" fill="none" stroke="currentColor" stroke-width="1.5" />
+            <path
+              d="M15.1 15.1L19.6 19.6"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+            />
+            <circle cx="8.4" cy="8.4" r="1.15" fill="var(--accent)" />
+          </svg>
+          <span class="sr-only">검색</span>
+        </button>
+        <button
+          id="graph-open"
+          class="header-icon-btn"
+          type="button"
+          aria-label="수식 연결 그래프 보기"
+          title="연결 그래프"
+          aria-pressed="false"
+        >
+          <svg class="header-svg" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <path
+              d="M6.5 16.5L12 7.5L18.2 14.2M6.5 16.5L18.2 14.2M12 7.5L17.5 6.2"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.4"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              opacity="0.72"
+            />
+            <circle cx="6.5" cy="16.5" r="2.1" fill="var(--surface)" stroke="currentColor" stroke-width="1.5" />
+            <circle cx="18.2" cy="14.2" r="2.1" fill="var(--surface)" stroke="currentColor" stroke-width="1.5" />
+            <circle cx="17.5" cy="6.2" r="1.5" fill="currentColor" />
+            <circle cx="12" cy="7.5" r="2.5" fill="var(--accent)" stroke="currentColor" stroke-width="1.35" />
+          </svg>
+          <span class="sr-only">연결 그래프</span>
+        </button>
+        <button
+          id="settings-open"
+          class="header-icon-btn"
+          type="button"
+          aria-label="설정"
+          title="설정"
+        >
+          <svg
+            class="settings-dial-icon"
+            viewBox="0 0 24 24"
+            width="20"
+            height="20"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+            <ellipse
+              cx="12"
+              cy="12"
+              rx="10.2"
+              ry="4.4"
+              transform="rotate(-38 12 12)"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+            />
+            <circle cx="20" cy="5.7" r="1.55" fill="currentColor" />
+            <circle
+              class="settings-dial-accent"
+              cx="15.4"
+              cy="14.9"
+              r="2"
+              fill="var(--accent)"
+              stroke="currentColor"
+              stroke-width="1.25"
+            />
+          </svg>
+          <span class="sr-only">설정</span>
+        </button>
+      </div>
     </header>
     <main>
-      <section id="documents" aria-labelledby="documents-title" tabindex="-1">
-        <div class="section-heading">
-          <h1 id="documents-title">내 문서<span id="document-count"></span></h1>
-          <label class="search"
-            ><span class="sr-only">문서 제목 검색</span
-            ><svg viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="10" cy="10" r="6.5" />
-              <path d="m15 15 5 5" /></svg
-            ><input
-              class="input"
-              id="document-search"
-              type="search"
-              placeholder="문서 제목으로 검색하기…"
-              autocomplete="off"
-          /></label>
-        </div>
+      <div id="pull-refresh" class="pull-refresh" data-state="idle" aria-hidden="true">
+        <svg class="ptr-orbital-svg" viewBox="0 0 40 40" width="32" height="32">
+          <circle
+            class="ptr-orbital-track"
+            cx="20"
+            cy="20"
+            r="14"
+            fill="none"
+            stroke="var(--line)"
+            stroke-width="2"
+          />
+          <circle
+            class="ptr-orbital-progress"
+            cx="20"
+            cy="20"
+            r="14"
+            pathLength="100"
+            fill="none"
+            stroke="var(--accent)"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            transform="rotate(-90 20 20)"
+          />
+          <circle class="ptr-orbital-dot" cx="20" cy="6" r="2.2" fill="var(--accent)" />
+        </svg>
+      </div>
+      <section id="documents" aria-label="문서 목록" tabindex="-1">
         <p id="inventory-message" class="feedback" role="status">문서 목록을 확인하는 중…</p>
         <div id="document-list"></div>
-        <button id="refresh" class="text-button" type="button">상태 새로고침</button>
       </section>
+      <section id="graph-view" class="graph-view" aria-label="수식 및 인용 연결 그래프" hidden>
+        <div class="graph-toolbar">
+          <div class="graph-toolbar-left">
+            <button id="graph-back" class="graph-back-btn" type="button">← 문서 목록</button>
+            <span id="graph-stats" class="graph-stats"></span>
+          </div>
+          <div class="graph-filters" role="group" aria-label="그래프 필터">
+            <button
+              class="filter-pill is-active"
+              type="button"
+              data-filter="all"
+              aria-pressed="true"
+            >
+              전체 블록
+            </button>
+            <button
+              class="filter-pill"
+              type="button"
+              data-filter="connected"
+              aria-pressed="false"
+            >
+              고립 블록 숨김
+            </button>
+            <button
+              class="filter-pill"
+              type="button"
+              data-filter="cross"
+              aria-pressed="false"
+            >
+              프로젝트 간 인용 강조
+            </button>
+          </div>
+        </div>
+        <div class="graph-stage">
+          <canvas id="graph-canvas"></canvas>
+          <p id="graph-status" class="graph-status" role="status"></p>
+          <div class="graph-zoom-controls" role="group" aria-label="확대 및 축소">
+            <button id="graph-zoom-in" type="button" aria-label="확대" title="확대">+</button>
+            <button id="graph-zoom-out" type="button" aria-label="축소" title="축소">−</button>
+            <button id="graph-zoom-reset" type="button" aria-label="전체 보기" title="전체 보기">
+              ⌖
+            </button>
+          </div>
+          <aside
+            id="graph-inspector"
+            class="graph-inspector"
+            aria-label="선택된 블록 상세"
+            hidden
+          ></aside>
+        </div>
+      </section>
+      <div
+        id="search-overlay"
+        class="search-overlay"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="search-title"
+        hidden
+      >
+        <div class="search-palette">
+          <h2 id="search-title" class="sr-only">문서 제목 및 순수 본문 검색</h2>
+          <div class="search-input-row">
+            <svg class="search-palette-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <circle cx="10.5" cy="10.5" r="6.2" fill="none" stroke="currentColor" stroke-width="1.5" />
+              <path
+                d="M15.1 15.1L19.6 19.6"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+              />
+            </svg>
+            <input
+              id="search-input"
+              type="search"
+              placeholder="문서 제목 또는 순수 본문 검색…"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="문서 제목 또는 순수 본문 검색"
+            />
+            <span id="search-elapsed" class="search-elapsed" aria-live="off"></span>
+            <button id="search-close" class="search-close-btn" type="button" aria-label="검색 닫기">
+              Esc
+            </button>
+          </div>
+          <div class="search-meta-row">
+            <div class="search-scopes" role="group" aria-label="검색 범위">
+              <button
+                class="filter-pill is-active"
+                type="button"
+                data-scope="all"
+                aria-pressed="true"
+              >
+                전체
+              </button>
+              <button class="filter-pill" type="button" data-scope="title" aria-pressed="false">
+                제목 일치
+              </button>
+              <button class="filter-pill" type="button" data-scope="body" aria-pressed="false">
+                본문 일치
+              </button>
+            </div>
+            <span class="search-caption">Typst 함수 제외 · 순수 본문 검색</span>
+          </div>
+          <p id="search-status" class="search-status" role="status"></p>
+          <div id="search-results" class="search-results"></div>
+        </div>
+      </div>
       <dialog id="settings" aria-labelledby="settings-title">
         <div class="settings-heading">
           <h2 id="settings-title">설정</h2>

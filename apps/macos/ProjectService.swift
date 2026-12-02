@@ -114,21 +114,52 @@ struct ProjectService {
   func updateProfile(_ updated: Profile, in settings: Settings) throws -> Settings {
     let old = try settings.profile(updated.id)
     let index = settings.profiles.firstIndex(where: { $0.id == updated.id })!
-    try updated.validate(checkFiles: true)
+    var sanitized = updated
+    let cleanName = Profile.sanitizedDisplayName(sanitized.name)
+    if !cleanName.isEmpty { sanitized.name = cleanName }
+    try sanitized.validate(checkFiles: true)
     var next = settings
-    next.profiles[index] = updated
+    next.profiles[index] = sanitized
     try next.validate()
 
     let running = launchAgents.jobPID(old.label) != nil
     if running { try launchAgents.control("stop", old) }
     do {
       try store.save(next)
-      if running { try launchAgents.control("start", updated) }
+      if running { try launchAgents.control("start", sanitized) }
     } catch {
       try? store.save(settings)
       if running { try? launchAgents.control("start", old) }
       throw error
     }
+    return next
+  }
+
+  /// Validates and atomically persists lightweight metadata (`name` and/or `defaultViewer`)
+  /// without stopping or restarting running LaunchAgents.
+  func updateMetadata(
+    id: String,
+    name: String? = nil,
+    defaultViewer: String? = nil,
+    in settings: Settings
+  ) throws -> Settings {
+    let existing = try settings.profile(id)
+    let index = settings.profiles.firstIndex(where: { $0.id == id })!
+    var updated = existing
+    if let name {
+      let cleaned = Profile.sanitizedDisplayName(name)
+      try require(!cleaned.isEmpty, "프로젝트 이름을 입력하세요.")
+      updated.name = cleaned
+    }
+    if let defaultViewer {
+      let normalized = defaultViewer.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      try require(normalized == "html" || normalized == "pdf", "기본 뷰어 설정이 올바르지 않습니다.")
+      updated.defaultViewer = normalized
+    }
+    var next = settings
+    next.profiles[index] = updated
+    try next.validate()
+    try store.save(next)
     return next
   }
 }

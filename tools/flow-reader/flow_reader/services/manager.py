@@ -22,6 +22,7 @@ from urllib.request import Request, HTTPRedirectHandler, build_opener
 from flow_reader.resources import READER_ROOT as HERE
 from flow_reader.compiler.project import document_identity
 from flow_reader.services.editor_sync import EditorAttachments, NativeEditorOperation
+from flow_reader.services.home_shared import ROUTE_ID_RE, atomic_write_bytes
 DEFAULT_DATA = Path.home() / "Library/Application Support/Lagrangian/reader"
 LABEL_PREFIX = "io.github.kimpossible-ty.lagrangian.reader."
 LEGACY_LABEL_PREFIX = "io.github.kimpossible-ty.tinymist-flow.reader."
@@ -40,17 +41,7 @@ def run(arguments, *, check=True, timeout=20):
 
 
 def atomic_write(path, content, mode=0o600):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + f".{os.getpid()}.tmp")
-    try:
-        with temporary.open("xb") as stream:
-            os.chmod(temporary, mode)
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    atomic_write_bytes(path, content, mode=mode)
 
 
 @dataclass(frozen=True)
@@ -147,6 +138,68 @@ class ReaderManager:
             raise ValueError("Invalid Flow profiles")
         return parents
 
+    def _resolve_change_file(self, config, parent_id, change_files):
+        if parent_id not in change_files:
+            plan = json.loads(run([config["flowManager"], "--launch-plan", parent_id]))
+            if not isinstance(plan, dict) or ("environment" in plan and not isinstance(plan["environment"], dict)):
+                raise ValueError("Invalid Flow parent launch plan")
+            environment = plan.get("environment", {})
+            change_file = environment.get("TINYMIST_PREVIEW_CHANGE_FILE")
+            if "TINYMIST_PREVIEW_CHANGE_FILE" in environment:
+                if not isinstance(change_file, str) or not Path(change_file).is_absolute():
+                    raise ValueError("Flow parent changeFile must be absolute")
+                change_file = str(Path(change_file).resolve())
+            change_files[parent_id] = change_file
+        return change_files[parent_id]
+
+    @staticmethod
+    def _parent_sources_valid(parent):
+        try:
+            root = Path(parent["root"])
+            entry = root / parent["entry"]
+            if not root.is_dir() or not entry.resolve().is_relative_to(root.resolve()) or not entry.is_file():
+                return False
+            if not Path(parent["packages"]).is_dir():
+                return False
+            for font in parent.get("fonts", []):
+                if not (root / font).exists():
+                    return False
+            return True
+        except (OSError, ValueError, TypeError, KeyError):
+            return False
+
+    def _build_profile(self, parent, *, identifier, port, focus_file, label, public_url,
+                       development=False, semantic_canvases=False, extra_fonts=(),
+                       default_viewer=None, change_file=None, shared=False,
+                       legacy_port=None, legacy_public_url="", auto_provisioned=False):
+        profile = {
+            **parent,
+            "id": identifier,
+            "parentID": parent["id"],
+            "name": parent["name"] + " · Reader",
+            "port": port,
+            "focusFile": str(focus_file.resolve()),
+            "label": label,
+            "publicURL": public_url,
+            "originalURL": parent.get("publicURL") or f"http://127.0.0.1:{parent['port']}/",
+            "development": development,
+            "semanticCanvases": semantic_canvases,
+            "fonts": list(dict.fromkeys([*parent.get("fonts", []), *extra_fonts])),
+        }
+        if shared:
+            profile.update(
+                shared=True,
+                legacyPort=legacy_port,
+                legacyPublicURL=legacy_public_url,
+            )
+        if auto_provisioned:
+            profile["autoProvisioned"] = True
+        if default_viewer is not None:
+            profile["defaultViewer"] = default_viewer
+        if change_file:
+            profile["changeFile"] = change_file
+        return profile
+
     def profiles(self):
         config = self.config()
         parents = self.parent_profiles()
@@ -156,7 +209,7 @@ class ReaderManager:
         change_files = {}
         for service in config["services"]:
             identifier, parent_id = service.get("id"), service.get("parentID")
-            if not isinstance(identifier, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", identifier) or identifier in ids:
+            if not isinstance(identifier, str) or not ROUTE_ID_RE.fullmatch(identifier) or identifier in ids:
                 raise ValueError("Invalid or duplicate reader ID")
             if parent_id not in by_id:
                 raise ValueError(f"Missing Flow parent profile: {parent_id}")
@@ -181,27 +234,23 @@ class ReaderManager:
             if (not isinstance(extra_fonts, list) or len(extra_fonts) > 32
                     or any(not isinstance(font, str) or not font.strip() for font in extra_fonts)):
                 raise ValueError("Reader extraFonts must contain at most 32 font paths")
-            if parent_id not in change_files:
-                plan = json.loads(run([config["flowManager"], "--launch-plan", parent_id]))
-                if not isinstance(plan, dict) or ("environment" in plan and not isinstance(plan["environment"], dict)):
-                    raise ValueError("Invalid Flow parent launch plan")
-                environment = plan.get("environment", {})
-                change_file = environment.get("TINYMIST_PREVIEW_CHANGE_FILE")
-                if "TINYMIST_PREVIEW_CHANGE_FILE" in environment:
-                    if not isinstance(change_file, str) or not Path(change_file).is_absolute():
-                        raise ValueError("Flow parent changeFile must be absolute")
-                    change_file = str(Path(change_file).resolve())
-                change_files[parent_id] = change_file
-            profile = {**parent, "id": identifier, "parentID": parent_id,
-                       "name": parent["name"] + " · Reader", "port": port,
-                       "focusFile": str(focus_file.resolve()),
-                       "label": self.reader_label(identifier), "publicURL": url,
-                       "originalURL": parent.get("publicURL") or f"http://127.0.0.1:{parent['port']}/",
-                       "development": bool(service.get("development", False)),
-                       "semanticCanvases": semantic_canvases,
-                       "fonts": list(dict.fromkeys([*parent["fonts"], *extra_fonts]))}
-            if change_files[parent_id]:
-                profile["changeFile"] = change_files[parent_id]
+            default_viewer = service.get("defaultViewer")
+            if default_viewer is not None and default_viewer not in {"html", "pdf"}:
+                raise ValueError("Reader defaultViewer must be 'html' or 'pdf'")
+            change_file = self._resolve_change_file(config, parent_id, change_files)
+            profile = self._build_profile(
+                parent,
+                identifier=identifier,
+                port=port,
+                focus_file=focus_file,
+                label=self.reader_label(identifier),
+                public_url=url,
+                development=bool(service.get("development", False)),
+                semantic_canvases=semantic_canvases,
+                extra_fonts=extra_fonts,
+                default_viewer=default_viewer,
+                change_file=change_file,
+            )
             result.append(profile)
             ids.add(identifier)
             ports.add(port)
@@ -214,6 +263,43 @@ class ReaderManager:
                 profile.update(legacyPort=profile["port"], legacyPublicURL=profile["publicURL"],
                                port=shared["port"], publicURL=shared["publicURL"], shared=True,
                                label=LABEL_PREFIX + "shared")
+            covered_parents = {profile["parentID"] for profile in result}
+            for parent in parents:
+                parent_id = parent["id"]
+                if parent_id in covered_parents:
+                    continue
+                if not self._parent_sources_valid(parent):
+                    continue
+                base = parent_id[:57] + "-reader"
+                identifier = base
+                suffix = 2
+                while identifier in ids:
+                    tag = f"-{suffix}"
+                    identifier = f"{parent_id[:64 - len('-reader') - len(tag)]}-reader{tag}"
+                    suffix += 1
+                focus_file = Path(self.data / "documents" / identifier / "focus.json")
+                if str(focus_file.resolve()) in focus_files:
+                    raise ValueError("Reader focusFile must be absolute and separate from other services")
+                try:
+                    change_file = self._resolve_change_file(config, parent_id, change_files)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    continue
+                focus_files.add(str(focus_file.resolve()))
+                profile = self._build_profile(
+                    parent,
+                    identifier=identifier,
+                    port=shared["port"],
+                    focus_file=focus_file,
+                    label=LABEL_PREFIX + "shared",
+                    public_url=shared["publicURL"],
+                    change_file=change_file,
+                    shared=True,
+                    legacy_port=None,
+                    legacy_public_url="",
+                    auto_provisioned=True,
+                )
+                result.append(profile)
+                ids.add(identifier)
         return result
 
     def reader_label(self, identifier):

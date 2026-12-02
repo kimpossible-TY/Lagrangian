@@ -139,6 +139,10 @@ struct CrossProjectCatalog: Equatable {
   }
 
   func matchProfile(for projectKey: String, in profiles: [Profile]) -> Profile? {
+    Self.matchProfile(for: projectKey, in: profiles)
+  }
+
+  static func matchProfile(for projectKey: String, in profiles: [Profile]) -> Profile? {
     guard !Self.normalized(projectKey).isEmpty else { return nil }
     let explicit = profiles.filter { $0.projectRefKey == projectKey && $0.projectRefKey?.isEmpty == false }
     if !explicit.isEmpty { return explicit.count == 1 ? explicit[0] : nil }

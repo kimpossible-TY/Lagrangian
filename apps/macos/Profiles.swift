@@ -28,6 +28,24 @@ struct Profile: Codable, Equatable {
   var publicURL: String
   var label: String
   var projectRefKey: String? = nil
+  var defaultViewer: String? = nil
+
+  static func sanitizedDisplayName(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    let stripped = trimmed.replacingOccurrences(
+      of: "^typst[- ]always[- ]preview\\s*[·:\\-–]\\s*",
+      with: "",
+      options: [.regularExpression, .caseInsensitive]
+    ).trimmingCharacters(in: .whitespacesAndNewlines)
+    return stripped.isEmpty ? trimmed : stripped
+  }
+
+  var displayName: String { Self.sanitizedDisplayName(name) }
+
+  var normalizedDefaultViewer: String {
+    defaultViewer == "pdf" ? "pdf" : "html"
+  }
 
   var url: String { publicURL.isEmpty ? "http://127.0.0.1:\(port)/" : publicURL }
 
@@ -45,6 +63,11 @@ struct Profile: Codable, Equatable {
       try require(
         matches(projectRefKey, "[a-z0-9][a-z0-9-]{0,63}"),
         "프로젝트 참조 키가 올바르지 않습니다.")
+    }
+    if let defaultViewer, !defaultViewer.isEmpty {
+      try require(
+        defaultViewer == "html" || defaultViewer == "pdf",
+        "기본 뷰어 설정이 올바르지 않습니다.")
     }
     try require(!name.trimmingCharacters(in: .whitespaces).isEmpty, "프로젝트 이름을 입력하세요.")
     try require(root.hasPrefix("/") && !entry.isEmpty, "프로젝트 폴더와 진입 파일을 지정하세요.")

@@ -26,17 +26,30 @@ struct SettingsStore: SettingsPersisting {
       guard fileManager.fileExists(atPath: file.path) else { return Settings() }
       data = try Data(contentsOf: file)
     }
-    let settings = try JSONDecoder().decode(Settings.self, from: data)
+    var settings = try JSONDecoder().decode(Settings.self, from: data)
+    for index in settings.profiles.indices {
+      let sanitized = Profile.sanitizedDisplayName(settings.profiles[index].name)
+      if !sanitized.isEmpty {
+        settings.profiles[index].name = sanitized
+      }
+    }
     try settings.validate()
     return settings
   }
 
   func save(_ settings: Settings) throws {
-    try settings.validate()
+    var normalized = settings
+    for index in normalized.profiles.indices {
+      let sanitized = Profile.sanitizedDisplayName(normalized.profiles[index].name)
+      if !sanitized.isEmpty {
+        normalized.profiles[index].name = sanitized
+      }
+    }
+    try normalized.validate()
     try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-    let data = try encoder.encode(settings)
+    let data = try encoder.encode(normalized)
     if localReplacement {
       // Fixture writes cannot ask Foundation for a volume/platform replacement
       // directory. Keep the private temporary file beside its owned destination.

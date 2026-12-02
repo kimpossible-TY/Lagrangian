@@ -1,13 +1,14 @@
 """One-origin composition of existing Homepage and document HTTP handlers."""
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-import re
-import unicodedata
 from urllib.parse import unquote, urlsplit
 
 from flow_reader.server.home import handler_for_home
 from flow_reader.server.http import handler_for, reject_get_body
 from flow_reader.services.homepage import document_prefix, preview_prefix, reader_url
+from flow_reader.services.home_search import HomeSearchIndex
+from flow_reader.services.home_graph import HomeGraphIndex
+from flow_reader.services.home_shared import match_profile_key, normalize_profile_key
 
 
 def peer_registry(documents, profiles=(), parents=()):
@@ -18,12 +19,9 @@ def peer_registry(documents, profiles=(), parents=()):
     are not aliases. Reader profiles recover the native name from their parent.
     Only the returned closure sees roots; the wire receives mounted routes.
     """
-    def normalized(value):
-        value = unicodedata.normalize("NFC", value)
-        return "-".join(filter(None, re.split(r"[\s_-]+", value.strip().lower())))
     configured = {p["id"]: p for p in profiles}
     parent_by_id = {p["id"]: p for p in parents}
-    peers = []
+    entries = []
     for identifier, state in documents.items():
         route = document_prefix(identifier)
         profile = configured.get(identifier, {})
@@ -32,18 +30,11 @@ def peer_registry(documents, profiles=(), parents=()):
         project = getattr(state, "project", None)
         root_value = profile.get("root") or getattr(project, "root", None)
         root = Path(root_value).name if root_value else ""
-        peers.append((identifier, profile.get("projectRefKey"),
-                      {normalized(root), normalized(name)}, state, route))
+        aliases = {a for a in (normalize_profile_key(root), normalize_profile_key(name)) if a}
+        entries.append(((state, route), profile.get("projectRefKey"), aliases))
 
     def lookup(key, title):
-        normalized_key = normalized(key)
-        if not normalized_key:
-            return None
-        matches = [p for p in peers if p[1] and
-                   unicodedata.normalize("NFC", p[1]) == unicodedata.normalize("NFC", key)]
-        if not matches:
-            matches = [p for p in peers if not p[1] and normalized_key in p[2]]
-        return (matches[0][3], matches[0][4]) if len(matches) == 1 else None
+        return match_profile_key(key, entries)
     return lookup
 
 
@@ -60,10 +51,14 @@ def redirect(handler, destination):
 
 
 def handler_for_reader(documents, inventory, account, *, capability, ingress="admin", public_origin=None,
-                       previews=None, preview_parents=None, peer_lookup=None):
+                       previews=None, preview_parents=None, peer_lookup=None,
+                       search_index=None, graph_index=None):
     """Documents map stable manager IDs to ReaderStates, never filesystem paths."""
+    search = search_index if search_index is not None else HomeSearchIndex(inventory, documents)
+    graph = graph_index if graph_index is not None else HomeGraphIndex(inventory, documents)
     home = handler_for_home(inventory, account, capability=capability,
-                            ingress=ingress, public_origin=public_origin)
+                            ingress=ingress, public_origin=public_origin,
+                            search_index=search, graph_index=graph)
     if peer_lookup is None:
         loaded = getattr(inventory, "loaded", None)
         peer_lookup = peer_registry(documents, loaded[1] if loaded else (), loaded[0] if loaded else ())
