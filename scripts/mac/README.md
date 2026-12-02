@@ -111,7 +111,11 @@ prune after install unless `--no-prune` is passed.
 During a Reader refresh, `refresh-reader-engine.sh` passes `--no-prune` to
 `tools/flow-reader/install.py` for each service and runs
 `tools/flow-reader/install.py --prune-only --data "$DATA"` once after all
-Readers start and pass HTTP verification. Even before the installed
+Readers start and pass HTTP verification. The updater preserves every
+previously mounted Reader's ID, port and shared mode. When the new manager
+automatically mounts additional registered projects on the shared Reader, it
+verifies their release, process and document route before committing the run.
+Even before the installed
 `refresh-reader-engine.sh` is updated, `install.py` preserves the prior rollback
 release (`previous-release.json`) across consecutive same-release installs.
 

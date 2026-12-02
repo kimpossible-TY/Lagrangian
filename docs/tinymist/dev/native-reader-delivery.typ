@@ -1120,3 +1120,8 @@ The Homepage prewarm cancellation correction registers 6 paths from
 `f59a55f61986a01379f0f06ad40b839880643697` →
 `fd070877be29a13ef8facf67ad95aeb8494c7738`.
 Managed Reader workers cancel their compiler processes before shutdown disposes the associated state.
+
+The Homepage updater inventory correction registers 3 paths from
+`d14ad3b9659534317be01dee7310e0d2d839b057` →
+`abafefb06254f95876f8bac2b8ef1e193d0e1654`.
+The updater preserves existing Reader bindings and verifies newly auto-provisioned shared Readers before recording a successful install.
