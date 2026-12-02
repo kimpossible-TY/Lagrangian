@@ -1044,3 +1044,10 @@ The Rust HTML kernel and reader pipeline optimization owner correction registers
 `tools/flow-reader/tests/test_html_kernel_parity.py`,
 `tools/flow-reader/tests/test_server_transport_perf.py`.
 Hashes are Git-derived.
+
+The Homepage redesign registers 60 paths from
+`18d1e98d9f2324f7e5e078bfc3a43c7dfcc2ecbd` →
+`3611e9f1c372e99f7bd9e5ab74c5e325d57439f6`.
+The Git-derived inventory in `backend-delivery.json` covers Homepage search,
+graph, project settings, Web and PDF provisioning, snapshot restoration, and
+the matching native app, web frontend, specifications, and tests.
