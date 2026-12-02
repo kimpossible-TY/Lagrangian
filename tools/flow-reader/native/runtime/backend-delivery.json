@@ -4854,6 +4854,27 @@
             "sha256": "e450053abf6c47b0503cbd50d96e88b72210d170e9089e2f613b5ce14ebe9c2f"
           }
         ]
+      },
+      {
+        "revision": "abafefb06254f95876f8bac2b8ef1e193d0e1654",
+        "baseRevision": "d14ad3b9659534317be01dee7310e0d2d839b057",
+        "files": [
+          {
+            "path": "scripts/mac/README.md",
+            "baseSHA256": "9202ab5f0484832b1914e1383a4ae7d8ff6daf991319ccba1f8af77d76948b9b",
+            "sha256": "de12129d08bfeb097397871239546014e1833b81bb2557bb0713246ba2c5d199"
+          },
+          {
+            "path": "scripts/mac/auto-update-engine.sh",
+            "baseSHA256": "e7a899bfb0c55f2f2305b4801fbcc08a438041c0b7351a2c947e4e061265b546",
+            "sha256": "46d208012a8b6737b0d02ff1c467828b6d3ea3615c3d1b3c1e196cbb7611033c"
+          },
+          {
+            "path": "scripts/mac/test-reader-refresh.py",
+            "baseSHA256": "44065b89241b4f0747dff9aabde3778db87dfc3491fcdc2df48552f6ed348ced",
+            "sha256": "1313e9c350abd231b22b689036e3d22efc94141b318225012ebee6b9822aafed"
+          }
+        ]
       }
     ]
   }
