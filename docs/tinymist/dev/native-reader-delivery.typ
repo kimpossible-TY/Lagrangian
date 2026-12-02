@@ -1069,3 +1069,9 @@ The Homepage warmup correction registers 5 paths from
 `22f67f238bd7779d83ced871682647b7f2bcd377`.
 It bounds directory discovery in native search and graph. Web searches use
 in-memory results while the background job indexes the fallback sources.
+
+The Homepage native and web parity correction registers 6 paths from
+`43da80ad1feb9f136b94c7cc3ac719ee66706a9e` →
+`c20497219493a9468314fd4cf3d1a5a21be541c1`.
+Mounted projects observe current native display names and viewer preferences.
+The shared search fixture covers the Typst loop and conditional code exclusions.
