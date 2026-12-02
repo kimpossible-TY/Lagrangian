@@ -4293,6 +4293,122 @@
             "sha256": "be0054a01a487fd7e54586cb2ea2ebe4ef7615b23fd36f4be3b15faa8fb50186"
           }
         ]
+      },
+      {
+        "revision": "7d314884a6f18665a177a43137f218771471b425",
+        "baseRevision": "1eb8512643c7c871db14ad5a8617cf5d6d0f0b47",
+        "files": [
+          {
+            "path": "apps/macos/FlowApp.swift",
+            "baseSHA256": "540c99c1091f5924c75fd416bd5fec194c79c5d7669c6ccf75ab78eb982b4640",
+            "sha256": "8ed176fff2e2fe19c3a3e30957e81302dcb53c9d330477fa1227b1f244066509"
+          },
+          {
+            "path": "apps/macos/NativeHomeGraphView.swift",
+            "baseSHA256": "ce8ff1fcc21dce5a1aeb152a156dc41339d9dfd25ec9265f727b1e98b26ca51e",
+            "sha256": "629737a8a5074006d214e74a63f32be937f2d698da26a3d7283781e16ab92c4a"
+          },
+          {
+            "path": "apps/macos/NativeHomeView.swift",
+            "baseSHA256": "bd0688cbb8b2e0951b510e7518bac4e338a513bd184ce3b5d0e5f815635e0026",
+            "sha256": "3ff00fa978f5ff42097122ea48cc7afde7df422bf7dd45cc5cfd3b675a73c80c"
+          },
+          {
+            "path": "apps/macos/ProjectService.swift",
+            "baseSHA256": "5db5a4ed0f4c48475ff54a0e66cb6aa65bce3db789fb37e04b460eaa1f03a934",
+            "sha256": "2e3cb87ec369257cc64e8c6065d3669e111d6651f5e0423f3fd81b9aa1ef3153"
+          },
+          {
+            "path": "apps/macos/SettingsStore.swift",
+            "baseSHA256": "1ee84f227c38fdcb396ee7d6f4a01ab3adc966054323de7011171dc2cea1d35f",
+            "sha256": "a8db8ab4cd3e88be6cd1d7f19bfcac12d0dce9ff9eb39ce2a1e8069cd4fbdb27"
+          },
+          {
+            "path": "docs/tinymist/dev/reader-architecture.typ",
+            "baseSHA256": "ef45d11ef6cd59528a2942d3432366ba32a5caf27355dedefc27f392b9940951",
+            "sha256": "28990103492bbd3c315945e878bd20f5dd37743fb75141c818c4c2eff2214d86"
+          },
+          {
+            "path": "openspec/changes/redesign-homepage-ux/design.md",
+            "baseSHA256": "11e70489c87eeaf5ede71353c50b23dc2213c297971e8e32d64edb9855364333",
+            "sha256": "75a5225e45f818410d9296e706bb2ab1a7f3dc9b084a83f28eadf1a774b869df"
+          },
+          {
+            "path": "openspec/changes/redesign-homepage-ux/tasks.md",
+            "baseSHA256": "48b816df87683f195083e5d2fbf597ca6ca5065a50dd8adf28bd983681f94fda",
+            "sha256": "5855a31715e6b809f154b727746319ad8f3ac140e286a2791070f6ef9349bb03"
+          },
+          {
+            "path": "tests/flow-app/FlowAppTests.swift",
+            "baseSHA256": "de0dc67dc9369df9350f58f30a47d8fc2b5dcbb259c4a12abd1970b8ac612b54",
+            "sha256": "879c775bda4a4b1df0401b8e3c2b21e20270986eb09efb2741a203082da06523"
+          },
+          {
+            "path": "tests/flow-app/ProjectServiceTests.swift",
+            "baseSHA256": "0dcde7e282ebbfa95312c624abad49d48d6ca1bdf99463eccadcda46c1224e0b",
+            "sha256": "d204d3ef586a8398568812c3c6577938c09a2275aaa8f1440e857ab0172c1d8b"
+          },
+          {
+            "path": "tools/flow-reader/AGENTS.md",
+            "baseSHA256": "69880358cf39cb2a8cf28947504d57a9afcb85f3bcee562432df88c4f5d6a0cd",
+            "sha256": "a189193de6f63ca145ad72ab75979c38534c9fd2429bb90aa6203cbea72cde0f"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/server/home.py",
+            "baseSHA256": "6293e0ce52508a4ba84f2e99c576d3a6a065575ac932bad4d1df423e7338dbb8",
+            "sha256": "89c6f378f15fe4591844a56d92dec5484dafedc7f2f2164626fdaef492ad5508"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/services/home_graph.py",
+            "baseSHA256": "c5d13d57b90083050c57c7810dc1d0ec9569a2cf5e2e95a683e48abc3f1f1b36",
+            "sha256": "1e3e4e8bea401a50cfaab3e2f8fa147a90b1b8b542891cb687d62c28ff161309"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/services/home_search.py",
+            "baseSHA256": "4a0888db32b6fa17272fbe66161640fc52d292e339e17beac206a3fa09cd1802",
+            "sha256": "df3e99efcfa8336dc475248bfdb1e300047d6e15877e1db0a57ab9b8d7a54253"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/services/home_shared.py",
+            "baseSHA256": "0ea306cc93e4013f77d9acdc3a0e91a0085440e5344ddf2b795fbc9c79d9a73e",
+            "sha256": "de55ac442bb62f17f0f08ffacfe7ca427f20c6af6884e9280df85302fe4c1d12"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/services/homepage.py",
+            "baseSHA256": "ed2613670e63c9bd637857721efe97d43e485d413398001cce88fa6312ba83c5",
+            "sha256": "27ec2876232dd5765a4b636c741667635379210fc50802ab2a59cc7ae64d65b8"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/services/manager.py",
+            "baseSHA256": "4cf8bab49f183335f9a04f72c02762c841e769ad266c507cc165a090e664534e",
+            "sha256": "e03ff7b1bd37e895be8070aa9ecbb10a078cb7acfb7b186c4b520c7c0670bcc5"
+          },
+          {
+            "path": "tools/flow-reader/tests/home-browser.mjs",
+            "baseSHA256": "e5fb11d186942188ae12f12d7a08e8e2ca414ffb2a4903c8621ca47734cf7a99",
+            "sha256": "9dbfb5590b7ae699d0626486e556219683c13b2f9b4b464c904ace90d2056256"
+          },
+          {
+            "path": "tools/flow-reader/tests/preview-proxy-browser.mjs",
+            "baseSHA256": "9d98b31b4a46b9d1d0fdad4201d6678d36591d8e97b7f9835914f9d7122384f7",
+            "sha256": "ef533d9b6e26f310fca95096d1658d97281f208fb1ce40b61df64d4ce4f2ef26"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_home_assets.mjs",
+            "baseSHA256": "e7ac5ec2d49db643be94f9140004f4b4a97d67b9a5c405f3eacb79702759b40e",
+            "sha256": "2a66edf1f52f2f2ca777af95aa76470d694c34c427cfa56c85850a29fbfc4822"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_home_graph.py",
+            "baseSHA256": "3fd7184d95bacbb3b7ab22b933d5c4b7510b0daa8b539fa1df39b4e1561eef74",
+            "sha256": "07b362a82334204bc5dc58a25e815e0719d363dbdc91deae094323da35504052"
+          },
+          {
+            "path": "tools/flow-reader/web/home-assets.json",
+            "baseSHA256": "94ea635cab92ba7738dd27c00d1536f87a7495ee555664c0ad5c26d616a715f9",
+            "sha256": "6d83e78d471d9e21c82925154e90b3543da31b96ed46b1b17966b957c57ad7c6"
+          }
+        ]
       }
     ]
   }
