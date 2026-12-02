@@ -31,6 +31,15 @@ const control = async (body) => {
   assert.ok(response.ok);
   return response.json();
 };
+const unlockHome = async (page) => {
+  const disclosure = page.locator("#unlock details");
+  await disclosure.waitFor();
+  if (!(await disclosure.evaluate((element) => element.open))) {
+    await disclosure.locator("summary").click();
+  }
+  await page.locator("#host-proof").fill("fixture-host-proof");
+  await page.locator("#unlock button").click();
+};
 const artifacts = process.env.FLOW_HOME_ARTIFACTS || "/tmp/lagrangian-home-artifacts";
 try {
   browser = await chromium.launch({
@@ -192,8 +201,7 @@ try {
     );
     const retainedPage = await retainedContext.newPage();
     await retainedPage.goto(url + "#connection");
-    await retainedPage.locator("#host-proof").fill("fixture-host-proof");
-    await retainedPage.locator("#unlock button").click();
+    await unlockHome(retainedPage);
     await retainedPage.locator("#unlock").waitFor({ state: "hidden" });
     const managementCookie = (await retainedContext.cookies()).find(
       (cookie) => cookie.name === "ReaderHomeAdmin",
@@ -256,8 +264,7 @@ try {
     () => document.querySelector("#account-label").textContent === "로그인 대기 중",
   );
   check("cancel still needs management unlock", await page.locator("#cancel").isHidden());
-  await page.locator("#host-proof").fill("fixture-host-proof");
-  await page.locator("#unlock button").click();
+  await unlockHome(page);
   await page.locator("#cancel").waitFor({ state: "visible" });
   check(
     "host proof stays out of storage",
@@ -276,8 +283,7 @@ try {
   await page.waitForURL("https://auth.openai.com/**");
   await page.goBack();
   await page.locator("#settings-open").click();
-  await page.locator("#host-proof").fill("fixture-host-proof");
-  await page.locator("#unlock button").click();
+  await unlockHome(page);
   await page.locator("#cancel").waitFor({ state: "visible" });
   await page.locator("#cancel").click();
   await page.locator("#login").waitFor({ state: "visible" });
