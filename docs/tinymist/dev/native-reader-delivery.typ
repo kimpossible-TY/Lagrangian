@@ -1110,3 +1110,8 @@ The Homepage graph entry correction registers 5 paths from
 `db955f24e9139155990caeb928d933bcc2fe9b49` →
 `a97a9e1a03d4b213031572ec4af5a6edb9afd7d5`.
 Graph links keep navigation queries and both implementations cap labels at 200 Unicode scalars.
+
+The Homepage search highlight correction registers 4 paths from
+`689a6b55ff4b603f057bdf190e8cc0ccbdab717f` →
+`7a8f8c15c9d27f44d02552d2e0739f72f15e1a96`.
+Web uses the accepted UTF-16 span for casefolded matches, including multi-character expansions.
