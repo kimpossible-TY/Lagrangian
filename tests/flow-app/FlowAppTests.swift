@@ -1998,6 +1998,16 @@ struct FlowAppTests {
       let p2Typ = root.appendingPathComponent("graph2")
       try FileManager.default.createDirectory(at: p1Typ, withIntermediateDirectories: true)
       try FileManager.default.createDirectory(at: p2Typ, withIntermediateDirectories: true)
+      let wide = root.appendingPathComponent("wide-typst-tree")
+      for index in 0..<6 {
+        let child = wide.appendingPathComponent(String(index))
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        try "Bounded scan".write(to: child.appendingPathComponent("doc.typ"), atomically: true, encoding: .utf8)
+      }
+      check(NativeTypstScannerSupport.collectTypstFiles(in: wide.path, maxEntries: 2).isEmpty,
+          "candidate budget stops discovery before descending into wide trees")
+      check(NativeTypstScannerSupport.collectTypstFiles(in: wide.path).count == 6,
+          "the default scan discovers normal project subdirectories")
       let oversized = "Oversized fixture <thm:oversized>\n" + String(repeating: "x", count: 256 * 1024)
       try oversized.write(to: p1Typ.appendingPathComponent("oversized.typ"), atomically: true, encoding: .utf8)
       try """

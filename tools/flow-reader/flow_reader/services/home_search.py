@@ -190,6 +190,9 @@ class HomeSearchIndex:
             else list(docs_map.items())
         )
         for key, state in targets:
+            bundle, revision = capture_bundle_revision(state)
+            if bundle is not None and revision:
+                continue
             project = getattr(state, "project", None)
             root = getattr(project, "root", None)
             if not root:
@@ -229,12 +232,6 @@ class HomeSearchIndex:
                 self._fallback_cache.pop(doc_key, None)
             return entries
 
-        with self._lock:
-            cached = self._fallback_cache.get(doc_key)
-            if cached is not None:
-                return cached[1]
-        # Populate once on cold miss so repeated queries perform zero disk I/O.
-        self.refresh_fallback(doc_key)
         with self._lock:
             cached = self._fallback_cache.get(doc_key)
             return cached[1] if cached is not None else []

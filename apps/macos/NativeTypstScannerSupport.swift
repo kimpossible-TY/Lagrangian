@@ -11,20 +11,25 @@ enum NativeTypstScannerSupport {
     return String(data: data, encoding: .utf8)
   }
 
-  static func collectTypstFiles(in root: String, maxFiles: Int = 40) -> [URL] {
+  static func collectTypstFiles(in root: String, maxFiles: Int = 40, maxEntries: Int = 4096) -> [URL] {
     let fm = FileManager.default
     let rootURL = URL(fileURLWithPath: root, isDirectory: true).standardizedFileURL
     let resolvedRoot = rootURL.resolvingSymlinksInPath().path
+    let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isHiddenKey, .isSymbolicLinkKey]
     var files: [URL] = []
+    var remaining = maxEntries
     func scan(_ dir: URL, depth: Int) {
-      guard depth <= 3, files.count < maxFiles else { return }
-      guard let entries = try? fm.contentsOfDirectory(
-        at: dir,
-        includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isHiddenKey, .isSymbolicLinkKey]
-      ) else { return }
+      guard depth <= 3, files.count < maxFiles, remaining > 0,
+            let directory = fm.enumerator(at: dir, includingPropertiesForKeys: Array(keys),
+                                          options: .skipsSubdirectoryDescendants) else { return }
+      var entries: [URL] = []
+      while remaining > 0, let entry = directory.nextObject() as? URL {
+        remaining -= 1
+        entries.append(entry)
+      }
       for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
         guard files.count < maxFiles else { return }
-        guard let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isHiddenKey, .isSymbolicLinkKey]),
+        guard let values = try? entry.resourceValues(forKeys: keys),
               values.isHidden != true, values.isSymbolicLink != true else { continue }
         let resolvedEntry = entry.resolvingSymlinksInPath().path
         guard pathIsInside(resolvedEntry, directory: resolvedRoot) else { continue }

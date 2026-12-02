@@ -246,8 +246,8 @@ class ReaderRuntime:
                         state.compile()
                         self._start_watcher(key, state, plan)
                     self.prewarm_pool.submit(prewarm_and_watch)
-                if getattr(self, "search_index", None) is not None:
-                    self.search_index.warm_fallback_async()
+            if getattr(self, "search_index", None) is not None:
+                self.search_index.warm_fallback_async()
         return {"url": self.origin, "documents": {key: self.origin + document_prefix(key).lstrip("/")
                 for key in self.documents}, "capabilityFile": str(self.capability_path)}
 

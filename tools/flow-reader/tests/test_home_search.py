@@ -101,6 +101,7 @@ class HomeSearchTests(unittest.TestCase):
         self.inventory.started = time.time()
         self.addCleanup(self.inventory.close)
         self.index = HomeSearchIndex(self.inventory, documents)
+        self.index.refresh_fallback()
 
     def test_typst_prose_extractor_skips_code_keywords_comments_and_canvas(self):
         source = (self.fallback_dir / "main.typ").read_text(encoding="utf-8")
@@ -205,7 +206,6 @@ class HomeSearchTests(unittest.TestCase):
         self.assertEqual(read_typ_source(growing), "")
 
     def test_repeated_queries_perform_zero_per_query_directory_walks(self):
-        self.index.refresh_fallback()
         with patch("flow_reader.services.home_search._iter_typ_files",
                    side_effect=AssertionError("search() must not walk disk")) as walker:
             first = self.index.search("Plancherel", local=True)
@@ -215,6 +215,15 @@ class HomeSearchTests(unittest.TestCase):
         self.assertEqual(first["totalMatches"], 1)
         self.assertEqual(second["totalMatches"], 1)
         self.assertEqual(third["totalMatches"], 1)
+
+    def test_cold_search_returns_memory_hits_without_walking_disk(self):
+        cold = HomeSearchIndex(self.inventory)
+        with patch("flow_reader.services.home_search._iter_typ_files",
+                   side_effect=AssertionError("cold search must not walk disk")):
+            self.assertEqual(cold.search("Plancherel", local=True)["totalMatches"], 0)
+            self.assertEqual(cold.search("Lax-Milgram", local=True)["totalMatches"], 1)
+        cold.refresh_fallback()
+        self.assertEqual(cold.search("Plancherel", local=True)["totalMatches"], 1)
 
     def test_title_search_preserves_default_viewer_and_utf16_match_offsets(self):
         self.inventory.update_project("pde", default_viewer="pdf")
