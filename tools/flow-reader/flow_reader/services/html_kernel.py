@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import threading
 
-from flow_reader.compiler.execution import CompileCancelled
+from flow_reader.compiler.execution import CompileCancellation, CompileCancelled
 from flow_reader.document.sections import SectionBundle
 
 PROTOCOL_VERSION = "reader-html-v1"
@@ -55,11 +55,10 @@ def _probe_capability(executable: str) -> bool:
         return cached
     capable = False
     try:
-        result = subprocess.run(
+        result = CompileCancellation().run(
             [executable, "reader-html", "--help"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
+            input=None,
+            cwd=None,
             timeout=PROBE_TIMEOUT_SECONDS,
         )
         capable = result.returncode == 0 and PROTOCOL_VERSION in (result.stdout + "\n" + result.stderr)
@@ -121,20 +120,10 @@ class HtmlKernelClient:
     ) -> dict:
         command = [self.executable, "reader-html", *arguments]
         subcommand = arguments[0] if arguments else "reader-html"
-        if cancellation is not None:
-            cancellation.check()
+        runner = cancellation if cancellation is not None else CompileCancellation()
+        runner.check()
         try:
-            if cancellation is not None:
-                result = cancellation.run(command, input=None, cwd=None, timeout=timeout)
-            else:
-                result = subprocess.run(
-                    command,
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout,
-                    start_new_session=True,
-                )
+            result = runner.run(command, input=None, cwd=None, timeout=timeout)
         except CompileCancelled:
             raise
         except subprocess.TimeoutExpired as error:

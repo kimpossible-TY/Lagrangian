@@ -583,6 +583,44 @@ time.sleep(30)
         worker.join(5)
         self.assertLess(time.monotonic() - started, 5.0)
 
+    def test_timeout_without_cancellation_terminates_process_group_and_fails_closed(self):
+        child_pid_file = self.root / "grandchild.pid"
+        engine = _write_fake_engine(
+            self.root,
+            "timeout-pg-engine",
+            f"""
+import subprocess, sys, time
+from pathlib import Path
+if sys.argv[1:3] == ["reader-html", "--help"]:
+    print("{PROTOCOL_VERSION}")
+    sys.exit(0)
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"])
+Path({str(child_pid_file)!r}).write_text(str(child.pid), encoding="utf-8")
+time.sleep(15)
+""",
+        )
+        kernel = resolve_kernel(str(engine))
+        self.assertIsNotNone(kernel)
+        sample = self.root / "timeout.html"
+        sample.write_text("<html><body><p>Hello</p></body></html>", encoding="utf-8")
+        with patch("flow_reader.compiler.execution.os.killpg", wraps=os.killpg) as killpg_spy:
+            with self.assertRaises(HtmlKernelError) as context:
+                kernel.passage_texts_kernel(sample, timeout=0.8, cancellation=None)
+        self.assertIn("timed out", str(context.exception))
+        self.assertTrue(killpg_spy.called)
+        self.assertTrue(child_pid_file.exists(), "engine did not spawn grandchild before timeout")
+        grandchild_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+        deadline = time.monotonic() + 2.0
+        alive = True
+        while time.monotonic() < deadline:
+            try:
+                os.kill(grandchild_pid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            time.sleep(0.02)
+        self.assertFalse(alive, f"grandchild process {grandchild_pid} survived timeout killpg")
+
     def test_capable_engine_end_to_end_wiring_through_build_state_and_sourcemap(self):
         # A fake reader-html-v1 engine implemented by delegating to the Python reference
         # proves the full file-backed IPC, --gzip publication, timing tags, and exit-0
