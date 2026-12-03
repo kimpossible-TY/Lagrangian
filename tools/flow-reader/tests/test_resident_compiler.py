@@ -117,7 +117,15 @@ if args[1:2] == ["serve"]:
             continue
         op = req["op"]
         if op == "ping":
-            sys.stdout.write(json.dumps({{"ok": True, "id": req_id, "protocol": "{PROTOCOL_VERSION}", "mode": MODE}}) + "\\n")
+            response = json.dumps({{"ok": True, "id": req_id, "protocol": "{PROTOCOL_VERSION}", "mode": MODE}}) + "\\n"
+            if MODE == "split-frame":
+                sys.stdout.write(response[:8])
+                sys.stdout.flush()
+                time.sleep(0.02)
+                response = response[8:]
+            if MODE == "extra-frame":
+                response += "unexpected\\n"
+            sys.stdout.write(response)
             sys.stdout.flush()
             continue
         root = pathlib.Path(req["root"])
@@ -293,6 +301,18 @@ class ResidentCompilerContractTests(unittest.TestCase):
                 daemon._send_transaction({"op": "ping", "payload": "a" * 1024 * 1024},
                                          timeout=0.2)
             self.assertIsNone(daemon._process)
+
+    def test_partial_stdout_frame_is_buffered_and_extra_frame_retires_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            split = ResidentCompileDaemon(str(_make_mock_engine(work, "split-frame")))
+            extra = ResidentCompileDaemon(str(_make_mock_engine(work, "extra-frame")))
+            self.addCleanup(split.close)
+            self.addCleanup(extra.close)
+            self.assertTrue(split._send_transaction({"op": "ping"}, timeout=5)["ok"])
+            with self.assertRaisesRegex(ResidentCompileError, "Extra bytes"):
+                extra._send_transaction({"op": "ping"}, timeout=5)
+            self.assertIsNone(extra._process)
 
     def test_capable_daemon_fails_closed_without_cli_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -586,6 +606,15 @@ class ResidentCompilerContractTests(unittest.TestCase):
                 # Subsequent clean compile still matches original revision.
                 r_res_clean = compile_project(res_project, res_out, map_sources=False)
                 self.assertEqual(r_res_clean["revision"], r_cli["revision"])
+
+                if os.name != "nt":
+                    (root / "alias.typ").symlink_to("main.typ")
+                    request = CompileRequest(typst_bin, root, packages, "html", entry=Path("alias.typ"),
+                                             overlays=(("alias.typ", b"Aliased entry."),))
+                    for execute in (local_compile, daemon):
+                        result = execute(request)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn(b"Aliased entry.", result.artifact)
 
                 pdf_dest = work / "candidate.pdf"
                 with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "0"}):

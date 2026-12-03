@@ -1031,7 +1031,13 @@ fn resolve_workspace_member(canonical_root: &Path, candidate: &Path) -> Result<P
         candidate.display(),
         canonical_root.display()
     );
-    Ok(resolved)
+    // VFS paths identify the names Typst reads, including an in-root alias.
+    // The resolved path above is used for containment.
+    if joined.starts_with(canonical_root) {
+        Ok(joined.components().collect())
+    } else {
+        Ok(resolved)
+    }
 }
 
 fn decode_overlay_bytes(item: &OverlaySpec) -> Result<Bytes> {
@@ -1405,6 +1411,33 @@ mod tests {
         let date = b"/CreationDate(D:19700101000000Z)";
         assert!(pdf.starts_with(b"%PDF"));
         assert!(pdf.windows(date.len()).any(|window| window == date));
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("part.typ", root.join("alias.typ")).unwrap();
+            let raw = out.join("alias.html");
+            let alias = serde_json::json!({
+                "op": "compile",
+                "id": "alias",
+                "root": root,
+                "packagePath": packages,
+                "target": "html",
+                "source": "#include \"/alias.typ\"",
+                "outputPath": raw,
+                "overlays": [{"path": "alias.typ", "content": "Read through the alias."}],
+            });
+            let response = server.handle_line(&alias.to_string());
+            assert_eq!(response.returncode, Some(0), "{response:?}");
+            assert!(
+                fs::read_to_string(&raw)
+                    .unwrap()
+                    .contains("Read through the alias.")
+            );
+            assert_eq!(
+                fs::read_to_string(root.join("alias.typ")).unwrap(),
+                "Recovered after saving."
+            );
+        }
 
         // 6. Traversal outside workspace root is rejected.
         let bad_overlay = serde_json::json!({

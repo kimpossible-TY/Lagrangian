@@ -1215,12 +1215,12 @@ The CLI shadow root entry containment correction registers 1 paths from
 `c41a134180c4653f49dcefcaefd2d0c72d7538a9`.
 materialize the original entry when an overlay changes a different source file
 
-The incremental Reader source maps and exact preliminary source spans correction registers 17 paths from
+The reader compiler alias and response framing checks correction registers 4 paths from
 `a5685c177784a9b628ce17ef9132a869ed785b32` →
-`177fa07f162b7a72f2353f9f5be74ce0a27ae7be`.
-cache warm source maps and verify preliminary source identities
+`d05edb44bbe4aa86ce093644d86e5b7fcac5a21e`.
+use the requested in-root alias and require a single complete response frame
 
-The incremental Reader live revisions and offline snapshots correction registers 15 paths from
-`a0ca93e9b08e07131f7f41fcdcd1e90b977c8c7c` →
-`cbdf44b06d263664f4f326ee71e9d08f18d10f58`.
-apply stable live blocks and cache only changed immutable sections
+The incremental Reader source maps and exact preliminary source spans correction registers 17 paths from
+`08994de949fb60f754611fcbb6a4e8ea91a22401` →
+`8fc5e3a4b71fecd60618a42eb44d8b403dfbb2b8`.
+cache warm source maps and verify preliminary source identities
