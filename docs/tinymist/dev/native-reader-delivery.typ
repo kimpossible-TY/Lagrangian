@@ -1204,3 +1204,8 @@ The incremental Reader source maps and exact preliminary source spans correction
 `b78c2fd354839076c99ba119dcfc19f662e56205` →
 `1845b1581b5a717d56a7e63ff190cb7ff2fc92c9`.
 cache warm source maps and verify preliminary source identities
+
+The incremental Reader live revisions and offline snapshots correction registers 15 paths from
+`7deb1ec5bcbe09127627fb57a9288dc788987642` →
+`69affada37032cadbe32b7c260c4c92bb66188df`.
+apply stable live blocks and cache only changed immutable sections
