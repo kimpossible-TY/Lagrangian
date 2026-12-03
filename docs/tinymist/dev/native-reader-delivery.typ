@@ -1189,3 +1189,8 @@ The resident Reader input compatibility correction registers 4 paths from
 `7d51a1004f57e01dff7661a1b263cb41da49ac37` →
 `a241747753e6fa34510094bd47612d879ed67c4b`.
 Compiler freshness tracks the engine and effective font paths, relative inputs are normalized once, and worker reaping shares the compile cancellation policy.
+
+The incremental Reader source maps and exact preliminary source spans correction registers 17 paths from
+`7202ac274facba25279c2f4b83bad7009051df39` →
+`9e1939d71bb0a6abfd6f89d97ed961485e9a2235`.
+cache warm source maps and verify preliminary source identities
