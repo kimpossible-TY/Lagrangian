@@ -1214,3 +1214,8 @@ The CLI shadow root entry containment correction registers 1 paths from
 `5cef48d3af50af704df5ad90de2259e8efa18fae` →
 `c41a134180c4653f49dcefcaefd2d0c72d7538a9`.
 materialize the original entry when an overlay changes a different source file
+
+The reader compiler alias and response framing checks correction registers 4 paths from
+`a5685c177784a9b628ce17ef9132a869ed785b32` →
+`d05edb44bbe4aa86ce093644d86e5b7fcac5a21e`.
+use the requested in-root alias and require a single complete response frame
