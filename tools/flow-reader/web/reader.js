@@ -1130,11 +1130,8 @@ async function refresh(signal, current, pushedState) {
     }
     if (pending && !sameSession(pending, state)) pending = null;
   }
-  if (
-    typeof state.browserCompilerEnabled === "boolean" &&
-    state.browserCompilerEnabled !== serverState?.browserCompilerEnabled
-  )
-    updateCompilerAvailability(state.browserCompilerEnabled);
+  if (state.browserCompilerEnabled !== serverState?.browserCompilerEnabled)
+    updateCompilerAvailability(state.browserCompilerEnabled !== false);
   serverState = state;
   crossProjects.update();
   activity.state.update(state);
