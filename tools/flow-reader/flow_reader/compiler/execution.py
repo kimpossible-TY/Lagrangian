@@ -149,6 +149,14 @@ class CompileRequest:
             normalized[key] = bytes(payload)
         object.__setattr__(self, "overlays", tuple(normalized.items()))
         object.__setattr__(self, "fonts", compiler_fonts(self.root, self.fonts))
+        if self.timestamp is None and (epoch := os.environ.get("SOURCE_DATE_EPOCH")) is not None:
+            digits = epoch[1:] if epoch.startswith(("-", "+")) else epoch
+            if not digits.isascii() or not digits.isdecimal():
+                raise ValueError("SOURCE_DATE_EPOCH must be an integer timestamp")
+            timestamp = int(epoch)
+            if not -(2 ** 63) <= timestamp < 2 ** 63:
+                raise ValueError("SOURCE_DATE_EPOCH is out of range")
+            object.__setattr__(self, "timestamp", timestamp)
 
 
 @dataclass(frozen=True)

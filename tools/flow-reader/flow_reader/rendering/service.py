@@ -8,6 +8,7 @@ import threading
 import time
 from flow_reader.compiler.build import compile_project
 from flow_reader.compiler.dynamic import DynamicCompiler
+from flow_reader.compiler.execution import CompileCancellation, CompileCancelled
 from flow_reader.compiler.inputs import source_signature
 from flow_reader.errors import RevisionChanged
 from flow_reader.rendering.graphics import extract_graphics, validate_geometry
@@ -25,6 +26,7 @@ class DynamicRenderer:
         self.dynamic_compiler = None
         self.dynamic_revision = None
         self.closed = False
+        self._cancellation = CompileCancellation()
 
     def invalidate(self):
         """Called while holding the accepted state's lock."""
@@ -79,6 +81,7 @@ class DynamicRenderer:
 
     def close(self):
         self.closed = True
+        self._cancellation.cancel()
         worker = self.dynamic_compiler
         if worker is not None and worker.process is not None and worker.process.poll() is None:
             worker.process.terminate()
@@ -130,10 +133,13 @@ class DynamicRenderer:
                 if content is None:
                     if self.closed:
                         raise ValueError("Reader is stopping")
-                    report = compile_project(
-                        self.state.project, work, package_cache_dir=self.state.output,
-                        map_sources=False, **arguments,
-                    )
+                    try:
+                        report = compile_project(
+                            self.state.project, work, package_cache_dir=self.state.output,
+                            map_sources=False, cancellation=self._cancellation, **arguments,
+                        )
+                    except CompileCancelled as error:
+                        raise ValueError("Reader is stopping") from error
                     if not report["contentGatePassed"]:
                         raise ValueError(f"{kind.capitalize()} compilation failed")
                     content = (work / "document.html").read_text()
