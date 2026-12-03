@@ -1153,7 +1153,14 @@ The HTML Reader warning correction registers 2 paths from
 `cc10b6f74aa8bc540dfeb50cf36235beae318245`.
 Both HTML audits accept font fallback and layout-only export warnings.
 
-The resident Reader compiler correction registers 24 paths from
+The graph focus layout registers 9 paths from
 `6e959722dfb3b17af21f9a938aed53f4c0600187` →
-`29eb9325bbff988687f652a7ab2521a828814482`.
-`flow-engine reader-compile` (`reader-compile-v1`) supplies incremental native compilation and fused HTML audits while managed services keep browser WASM worker pools disabled unless explicitly requested.
+`2129a820d86b94fa91e171e0f1582a39d1eb570a`.
+
+The graph focus layout registers 2 paths from
+`2285daf7dd2d543bbf94c826c6b7a51ca72e8400` →
+`a66619445becb3344f53284ad31e7a4f10c9335f`.
+
+The graph focus layout registers 1 paths from
+`b1028211a94091fed8e1c5c091f2e75c2bf7b767` →
+`1ed4af4106e0f40ade0bede4ad05c7f3f1394797`.

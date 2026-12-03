@@ -170,7 +170,11 @@ try {
   const graph = page.locator("#graph-canvas");
   await graph.evaluate((canvas) => {
     const ctx = canvas.getContext("2d");
-    const { arc, fill, createLinearGradient } = ctx;
+    const { arc, fill, fillText, createLinearGradient } = ctx;
+    ctx.fillText = function (text, ...args) {
+      if (text.includes("본문 인용")) window.proseEdgeLabel = true;
+      return fillText.call(this, text, ...args);
+    };
     let sourceHull;
     ctx.fill = function (...args) {
       if (!sourceHull && args[0] instanceof Path2D) sourceHull = args[0];
@@ -207,6 +211,17 @@ try {
     await page.evaluate(() => window.proseGraphStartsAtBoundary));
   await mkdir(artifacts, { recursive: true });
   await page.screenshot({ path: `${artifacts}/graph-prose.png` });
+  const inset = await page.locator(".brand").evaluate(el => el.getBoundingClientRect().left);
+  check("graph header and toolbar share the outer inset",
+    inset === await page.locator("#graph-back").evaluate(el => el.getBoundingClientRect().left));
+  const anchor = await page.evaluate(() => window.proseGraphNode);
+  const canvasBox = await graph.boundingBox();
+  await page.mouse.move(canvasBox.x + anchor.x, canvasBox.y + anchor.y);
+  for (let step = 0; step < 4; step++) await page.mouse.wheel(0, -100);
+  await page.waitForFunction(() => window.proseEdgeLabel);
+  const zoomed = await page.evaluate(() => window.proseGraphNode);
+  check("wheel zoom preserves the off-center block under the cursor",
+    Math.hypot(zoomed.x-anchor.x, zoomed.y-anchor.y) < 2);
   await graph.click({ position: await page.evaluate(() => window.proseGraphNode) });
   const proseCitation = page.locator("#graph-inspector").getByText("← 편미분방정식 · 본문");
   await proseCitation.waitFor();

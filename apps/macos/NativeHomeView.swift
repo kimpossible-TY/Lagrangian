@@ -363,7 +363,9 @@ final class NativeHomeView: NSView {
     let width = scrollView.contentSize.width
     let padding: CGFloat = width < 600 ? 20 : 24
     let columnWidth = max(0, min(880, width - padding * 2)), x = (width - columnWidth) / 2
-    headerLeading.constant = x; headerTrailing.constant = -x
+    let headerInset = isGraphMode ? 16 : x
+    headerLeading.constant = headerInset
+    headerTrailing.constant = -headerInset
 
     let pullProgress = max(0, min(1, pullIndicator.pullProgress))
     let pullActive = isRefreshing || pullProgress > 0.01

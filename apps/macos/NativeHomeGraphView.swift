@@ -945,6 +945,7 @@ final class NativeHomeGraphCanvasView: NSView {
   private(set) var cachedVisibleNodes: [NativeHomeGraphData.Node] = []
   private(set) var spatialIndex = NativeGraphQuadtree.build(from: [])
   private var panOffset = CGPoint.zero
+  private var focus = CGPoint.zero
   private var zoomScale: CGFloat = 1.0
   private var dragOrigin: CGPoint?
   private var panOrigin = CGPoint.zero
@@ -972,24 +973,42 @@ final class NativeHomeGraphCanvasView: NSView {
     needsDisplay = true
   }
 
-  func adjustZoom(factor: CGFloat) {
-    zoomScale = min(3.5, max(0.35, zoomScale * factor))
+  func adjustZoom(factor: CGFloat, at anchor: CGPoint? = nil) {
+    let next = min(3.5, max(0.35, zoomScale * factor))
+    guard next != zoomScale else { return }
+    let anchor = anchor ?? CGPoint(x: bounds.midX, y: bounds.midY)
+    focus = viewToWorld(anchor)
+    zoomScale = next
+    panOffset = CGPoint(x: anchor.x - bounds.midX - focus.x * next,
+                        y: anchor.y - bounds.midY - focus.y * next)
     onZoomChanged?(zoomScale)
     needsDisplay = true
   }
 
-  func worldToView(_ pt: CGPoint) -> CGPoint {
-    CGPoint(
+  private func project(_ pt: CGPoint, inverse: Bool = false) -> CGPoint {
+    let strength = min(1.5, max(0, zoomScale - 1) * 0.45)
+    guard strength > 0 else { return pt }
+    let dx = pt.x - focus.x, dy = pt.y - focus.y, distance = hypot(dx, dy)
+    let radius: CGFloat = 135
+    let b = radius * (1 + strength) - distance
+    let scale = inverse ? 2 * radius / (sqrt(b*b + 4*radius*distance) + b)
+                        : 1 + strength * radius / (radius + distance)
+    return CGPoint(x: focus.x + dx * scale, y: focus.y + dy * scale)
+  }
+
+  func worldToView(_ point: CGPoint) -> CGPoint {
+    let pt = project(point)
+    return CGPoint(
       x: bounds.midX + (pt.x * zoomScale) + panOffset.x,
       y: bounds.midY + (pt.y * zoomScale) + panOffset.y
     )
   }
 
   func viewToWorld(_ pt: CGPoint) -> CGPoint {
-    CGPoint(
+    project(CGPoint(
       x: (pt.x - bounds.midX - panOffset.x) / zoomScale,
       y: (pt.y - bounds.midY - panOffset.y) / zoomScale
-    )
+    ), inverse: true)
   }
 
   func hitTestNode(at viewPoint: CGPoint) -> NativeHomeGraphData.Node? {
@@ -1009,12 +1028,12 @@ final class NativeHomeGraphCanvasView: NSView {
   }
 
   override func magnify(with event: NSEvent) {
-    adjustZoom(factor: 1.0 + event.magnification)
+    adjustZoom(factor: 1.0 + event.magnification, at: convert(event.locationInWindow, from: nil))
   }
 
   override func scrollWheel(with event: NSEvent) {
     if event.modifierFlags.contains(.command) {
-      adjustZoom(factor: event.scrollingDeltaY > 0 ? 1.08 : 0.92)
+      adjustZoom(factor: event.scrollingDeltaY > 0 ? 1.08 : 0.92, at: convert(event.locationInWindow, from: nil))
     } else {
       panOffset.x += event.scrollingDeltaX
       panOffset.y += event.scrollingDeltaY
@@ -1082,9 +1101,45 @@ final class NativeHomeGraphCanvasView: NSView {
     let nodes = cachedVisibleNodes
     let nodeMap = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
 
+    let cell: CGFloat = 48
+    let columns = Int(ceil(bounds.width / cell)) + 1
+    var buckets: [Int: [CGRect]] = [:]
+    func visitCells(_ box: CGRect, visit: (Int) -> Bool) -> Bool {
+      let clipped = box.intersection(bounds)
+      guard !clipped.isNull else { return false }
+      let firstX = Int(floor((clipped.minX - bounds.minX) / cell))
+      let lastX = Int(floor((clipped.maxX - bounds.minX) / cell))
+      let firstY = Int(floor((clipped.minY - bounds.minY) / cell))
+      let lastY = Int(floor((clipped.maxY - bounds.minY) / cell))
+      for y in firstY...lastY {
+        for x in firstX...lastX where visit(y * columns + x) { return true }
+      }
+      return false
+    }
+    func reserve(_ box: CGRect) {
+      _ = visitCells(box) { key in
+        buckets[key, default: []].append(box)
+        return false
+      }
+    }
+    for node in nodes {
+      let point = worldToView(node.position), r = max(2.5, node.radius * zoomScale)
+      reserve(CGRect(x: point.x-r, y: point.y-r, width: 2*r, height: 2*r))
+    }
+    func place(_ title: NSAttributedString, at origin: CGPoint) -> Bool {
+      let rect = CGRect(origin: origin, size: title.size()).insetBy(dx: -2, dy: -1)
+      guard bounds.contains(rect), !visitCells(rect, visit: { key in
+        buckets[key]?.contains(where: { $0.intersects(rect) }) == true
+      }) else { return false }
+      reserve(rect)
+      title.draw(at: origin)
+      return true
+    }
+    var edgeLabels: [(start: CGPoint, control: CGPoint, tip: CGPoint, name: String, priority: Int)] = []
+
     // 2. Mention Edges (Internal hairline + Cross-project accent Bézier bridges)
     func drawEdge(from a: CGPoint, to b: CGPoint, crossProject: Bool,
-                  fade: Bool = false, arrow: Bool = false, targetRadius: CGFloat = 0, focused: Bool = false) {
+                  fade: Bool = false, arrow: Bool = false, targetRadius: CGFloat = 0, focused: Bool = false, count: Int = 1) {
       let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
       let dx = b.x - a.x, dy = b.y - a.y
       let curveOffset: CGFloat = crossProject ? 0.18 : 0.08
@@ -1092,6 +1147,13 @@ final class NativeHomeGraphCanvasView: NSView {
       let heading = atan2(b.y - ctrl.y, b.x - ctrl.x)
       let tip = CGPoint(x: b.x - cos(heading) * targetRadius, y: b.y - sin(heading) * targetRadius)
       let highlighted = filterMode == .highlightCrossProject
+      if zoomScale >= 1.3 && (crossProject || !highlighted || focused),
+         max(a.x, ctrl.x, tip.x) >= bounds.minX, min(a.x, ctrl.x, tip.x) <= bounds.maxX,
+         max(a.y, ctrl.y, tip.y) >= bounds.minY, min(a.y, ctrl.y, tip.y) <= bounds.maxY {
+        var name = fade ? "본문 인용" : "블록 인용"
+        if count > 1 { name += " ×\(count)" }
+        edgeLabels.append((a, ctrl, tip, name, focused ? 2 : crossProject ? 1 : 0))
+      }
       let accent = p.accent.withAlphaComponent(focused ? 0.98 : highlighted ? 0.92 : 0.72)
       context.saveGState()
       if crossProject {
@@ -1133,7 +1195,8 @@ final class NativeHomeGraphCanvasView: NSView {
 
     for edge in graphData.edges {
       guard let src = nodeMap[edge.sourceID], let dst = nodeMap[edge.targetID] else { continue }
-      drawEdge(from: worldToView(src.position), to: worldToView(dst.position), crossProject: edge.crossProject)
+      drawEdge(from: worldToView(src.position), to: worldToView(dst.position), crossProject: edge.crossProject,
+               focused: selectedNodeID == src.id || selectedNodeID == dst.id)
     }
     for edge in graphData.projectEdges {
       guard let source = areaGeometry[edge.source], let target = areaGeometry[edge.target] else { continue }
@@ -1146,7 +1209,7 @@ final class NativeHomeGraphCanvasView: NSView {
       let radius = targetNode.map { max(2.5, $0.radius * zoomScale) } ?? 0
       let focused = selectedNodeID.map { $0 == sourceNode?.id || $0 == targetNode?.id } ?? false
       drawEdge(from: a, to: b, crossProject: true, fade: sourceNode == nil, arrow: true,
-               targetRadius: radius, focused: focused)
+               targetRadius: radius, focused: focused, count: edge.count)
     }
 
     for area in graphData.areas {
@@ -1156,7 +1219,9 @@ final class NativeHomeGraphCanvasView: NSView {
         attributes: [.font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
                      .foregroundColor: p.secondaryInk, .strokeColor: p.paper, .strokeWidth: -14]
       )
-      title.draw(at: CGPoint(x: label.x - title.size().width / 2, y: label.y))
+      let origin = CGPoint(x: label.x - title.size().width / 2, y: label.y)
+      reserve(CGRect(origin: origin, size: title.size()).insetBy(dx: -2, dy: -1))
+      title.draw(at: origin)
     }
 
     // 3. Math-Block / Equation Nodes
@@ -1181,7 +1246,23 @@ final class NativeHomeGraphCanvasView: NSView {
           string: node.title,
           attributes: [.font: NSFont.systemFont(ofSize: 10, weight: isSelected ? .semibold : .regular), .foregroundColor: p.ink]
         )
-        attr.draw(at: CGPoint(x: pt.x + r + 4, y: pt.y - 6))
+        if !place(attr, at: CGPoint(x: pt.x + r + 4, y: pt.y - 6)) {
+          _ = place(attr, at: CGPoint(x: pt.x - r - 4 - attr.size().width, y: pt.y - 6))
+        }
+      }
+    }
+    for edge in edgeLabels.sorted(by: { $0.priority > $1.priority }) {
+      let title = NSAttributedString(string: edge.name, attributes: [
+        .font: NSFont.systemFont(ofSize: 11), .foregroundColor: p.ink,
+        .strokeColor: p.paper, .strokeWidth: -12
+      ])
+      let size = title.size()
+      for t: CGFloat in [0.5, 0.35, 0.65] {
+        let u = 1-t
+        let x = u*u*edge.start.x + 2*u*t*edge.control.x + t*t*edge.tip.x - size.width/2
+        let y = u*u*edge.start.y + 2*u*t*edge.control.y + t*t*edge.tip.y
+        if place(title, at: CGPoint(x: x, y: y-size.height-2)) ||
+           place(title, at: CGPoint(x: x, y: y+2)) { break }
       }
     }
   }
