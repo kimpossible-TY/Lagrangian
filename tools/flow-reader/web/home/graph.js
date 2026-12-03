@@ -575,18 +575,46 @@ export function initGraphView({
 
     const positions = new Map(layout.nodes.map(node => [node, project(node)]));
     const labels = [];
-    const occupied = [];
+    const buckets = new Map();
+    const cell = 48 / camera.zoom;
     const left = camera.x - width / (2 * camera.zoom), top = camera.y - height / (2 * camera.zoom);
     const right = 2 * camera.x - left, bottom = 2 * camera.y - top;
+    const columns = Math.ceil(width / 48) + 1;
+    function visitCells(box, visit) {
+      const x0 = Math.max(0, Math.floor((box.x - left) / cell));
+      const y0 = Math.max(0, Math.floor((box.y - top) / cell));
+      const x1 = Math.floor((Math.min(right, box.x + box.w) - left) / cell);
+      const y1 = Math.floor((Math.min(bottom, box.y + box.h) - top) / cell);
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          if (visit(y * columns + x)) return true;
+        }
+      }
+      return false;
+    }
+    function reserve(box) {
+      visitCells(box, key => {
+        if (!buckets.has(key)) buckets.set(key, []);
+        buckets.get(key).push(box);
+      });
+    }
     function fits(box) {
-      return box.x >= left && box.y >= top && box.x + box.w <= right && box.y + box.h <= bottom &&
-        !occupied.some(b => box.x < b.x + b.w && box.x + box.w > b.x && box.y < b.y + b.h && box.y + box.h > b.y);
+      if (box.x < left || box.y < top || box.x + box.w > right || box.y + box.h > bottom) return false;
+      return !visitCells(box, key => buckets.get(key)?.some(b =>
+        box.x < b.x + b.w && box.x + box.w > b.x && box.y < b.y + b.h && box.y + box.h > b.y));
+    }
+    function queueLabel(s, c, t, name, priority) {
+      if (camera.zoom / fitZoom < 1.3) return;
+      // A quadratic curve stays inside the bounds of its three control points.
+      if (Math.max(s.x, c.x, t.x) < left || Math.min(s.x, c.x, t.x) > right ||
+          Math.max(s.y, c.y, t.y) < top || Math.min(s.y, c.y, t.y) > bottom) return;
+      labels.push({ s, c, t, name, priority });
     }
     for (const node of layout.nodes) {
       if (!isNodeVisible(node)) continue;
       const { x, y } = positions.get(node), r = node.r;
       if (x + r >= left && x - r <= right && y + r >= top && y - r <= bottom)
-        occupied.push({ x: x-r, y: y-r, w: 2*r, h: 2*r });
+        reserve({ x: x-r, y: y-r, w: 2*r, h: 2*r });
     }
 
     // 1. Project Territory Areas (organic padded hulls)
@@ -629,7 +657,7 @@ export function initGraphView({
       const s = positions.get(edge.sourceNode), t = positions.get(edge.targetNode);
       ctx.moveTo(s.x, s.y);
       ctx.lineTo(t.x, t.y);
-      labels.push({ s, t, c: { x: (s.x+t.x)/2, y: (s.y+t.y)/2 }, name: "블록 인용", priority: isFocused ? 2 : 0 });
+      queueLabel(s, { x: (s.x + t.x)/2, y: (s.y + t.y)/2 }, t, "블록 인용", isFocused ? 2 : 0);
       ctx.strokeStyle = isFocused ? accentColor : internalEdgeColor;
       ctx.lineWidth = (isFocused ? 1.5 : 0.85) / camera.zoom;
       ctx.stroke();
@@ -662,7 +690,7 @@ export function initGraphView({
         ctx.strokeStyle = gradient;
       }
       const name = fade ? "본문 인용" : "블록 인용";
-      labels.push({ s, t: tip, c: { x: cpx, y: cpy }, name: count > 1 ? `${name} ×${count}` : name, priority: isFocused ? 2 : 1 });
+      queueLabel(s, { x: cpx, y: cpy }, tip, count > 1 ? `${name} ×${count}` : name, isFocused ? 2 : 1);
       ctx.quadraticCurveTo(cpx, cpy, tip.x, tip.y);
       ctx.globalAlpha = isFocused ? 0.95 : filterMode === "cross" ? 0.82 : 0.52;
       ctx.lineWidth = (isFocused ? 2.4 : filterMode === "cross" ? 1.9 : 1.35) / camera.zoom;
@@ -710,7 +738,7 @@ export function initGraphView({
       const x = project({ x: area.cx, y: area.cy }).x;
       const w = ctx.measureText(area.name).width + 4;
       const h = Math.max(11, 13 / Math.sqrt(camera.zoom)) * 1.4;
-      occupied.push({ x: x-w/2, y: labelY-h, w, h });
+      reserve({ x: x-w/2, y: labelY-h, w, h });
       ctx.strokeText(area.name, x, labelY);
       ctx.fillText(area.name, x, labelY);
     }
@@ -766,7 +794,7 @@ export function initGraphView({
         for (const labelY of [y + node.r + 3.5, y - node.r - h - 3.5]) {
           const box = { x: x-w/2, y: labelY, w, h };
           if (!fits(box)) continue;
-          occupied.push(box);
+          reserve(box);
           ctx.fillText(short, x, labelY);
           break;
         }
@@ -790,7 +818,7 @@ export function initGraphView({
           for (const side of [-1, 1]) {
             const cy = y + side*h/2, box = { x: x-w/2, y: cy-h/2, w, h };
             if (!fits(box)) continue;
-            occupied.push(box);
+            reserve(box);
             ctx.strokeText(name, x, cy);
             ctx.fillText(name, x, cy);
             placed = true;
