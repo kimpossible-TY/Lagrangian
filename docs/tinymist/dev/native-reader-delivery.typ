@@ -1164,3 +1164,8 @@ The graph focus layout registers 2 paths from
 The graph focus layout registers 1 paths from
 `b1028211a94091fed8e1c5c091f2e75c2bf7b767` →
 `1ed4af4106e0f40ade0bede4ad05c7f3f1394797`.
+
+The resident Reader compiler correction registers 24 paths from
+`aa163606e0c05b8ee3fa60cb11431ebef11ce09d` →
+`ef2a72806ef2f1ea0732ec86422c9d75412e9a87`.
+The resident worker reuses native compiler state, and managed services require explicit opt-in for browser WASM workers.
