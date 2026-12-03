@@ -14,12 +14,15 @@ import unicodedata
 import uuid
 
 from flow_reader.compiler.build import compile_project
-from flow_reader.compiler.execution import CompileCancellation, CompileCancelled, CompileRequest
+from flow_reader.compiler.execution import (
+    CompileCancellation, CompileCancelled, CompileRequest,
+)
 from flow_reader.compiler.inputs import artifact_signature, shadow_sources, source_paths
 from flow_reader.document.passages import (
     PassageIndex, locate_passages, map_raw_range, normalized, normalized_offsets, occurrences, validate_fragments,
 )
 from flow_reader.document.sections import assign_block_ids
+from flow_reader.services.compile_daemon import resident_compile_available, selected_compile_executor
 from flow_reader.services.html_kernel import resolve_kernel
 from flow_reader.services.source_mapping import mapped_source_range
 
@@ -181,12 +184,14 @@ def math_hint(text):
     return "".join(result)
 
 
-def paged_candidate_compiles(project, destination, *, cancellation=None):
+def paged_candidate_compiles(project, destination, *, overlays=(), cancellation=None):
     """The shared source must also compile with the original paged packages."""
-    result = project.execute(CompileRequest(
+    executor = selected_compile_executor(project)
+    result = executor(CompileRequest(
         compiler=project.compiler, root=project.root, packages=project.packages.resolve(),
         target="pdf", entry=project.root / project.relative_entry(),
         fonts=tuple((project.root / font).resolve() for font in project.fonts),
+        overlays=tuple(overlays),
         cancellation=cancellation))
     if result.returncode == 0:
         destination.write_bytes(result.artifact)
@@ -295,6 +300,7 @@ def apply_highlight(project, output, bundle, dependencies, fragments, fresh, wri
     final_compile_total = paged_compile_total = parallel_verify_total = final_check_total = 0.0
     attempts = 0
     kernel = resolve_kernel(getattr(project, "engine", None))
+    resident_active = resident_compile_available(project)
     for path, original, source, start, end in candidates:
         for function in (["highlighted"] if mathematical else ["highlighted", "highlight"]):
             attempts += 1
@@ -306,15 +312,27 @@ def apply_highlight(project, output, bundle, dependencies, fragments, fresh, wri
                           f'"data-flow-source-edit-edge": "end"), []);')
             marked = f"{start_marker}{highlighted}{end_marker}"
             updated = source[:start] + marked + source[end:]
+            rel_posix = path.relative_to(root).as_posix()
             with tempfile.TemporaryDirectory(prefix="source-highlight-", dir=output) as temporary:
                 work = Path(temporary)
-                shadow = work / "project"
-                shadow_project(root, project.relative_entry(), path.relative_to(root), shadow, updated)
-                # An absolute entry must still point into the verified shadow project.
-                candidate_project = replace(project, root=shadow,
-                                            entry=Path(project.relative_entry()))
+                shadow = None
+                if resident_active:
+                    candidate_project = project
+                    marked_overlays = ((rel_posix, updated.encode("utf-8")),)
+                else:
+                    shadow = work / "project"
+                    shadow_project(root, project.relative_entry(), path.relative_to(root), shadow, updated)
+                    # An absolute entry must still point into the verified shadow project.
+                    candidate_project = replace(project, root=shadow,
+                                                entry=Path(project.relative_entry()))
+                    marked_overlays = ()
                 t0 = time.monotonic()
-                report = compile_project(candidate_project, work / "marked", map_sources=False)
+                report = compile_project(
+                    candidate_project, work / "marked",
+                    overlays=marked_overlays,
+                    package_cache_dir=output if resident_active else None,
+                    map_sources=False,
+                )
                 marked_compile_total += time.monotonic() - t0
                 fresh()
                 if not report["contentGatePassed"]:
@@ -348,56 +366,80 @@ def apply_highlight(project, output, bundle, dependencies, fragments, fresh, wri
                 if not marked_ok:
                     continue
                 final = source[:start] + highlighted + source[end:]
-                (shadow / path.relative_to(root)).write_text(final, encoding="utf-8")
-                html_cancel = CompileCancellation()
-                pdf_cancel = CompileCancellation()
-
-                def run_final_html():
+                if resident_active:
+                    final_overlays = ((rel_posix, final.encode("utf-8")),)
+                    t_parallel = time.monotonic()
                     t_html = time.monotonic()
-                    try:
-                        final_report = compile_project(
-                            candidate_project, work / "final", map_sources=False,
-                            cancellation=html_cancel)
-                    except CompileCancelled:
-                        return False, None, None, time.monotonic() - t_html
-                    if not final_report["contentGatePassed"]:
-                        return False, final_report, None, time.monotonic() - t_html
-                    final_bytes = (work / "final/document.html").read_bytes()
-                    return True, final_report, final_bytes, time.monotonic() - t_html
-
-                def run_paged_pdf():
-                    t_pdf = time.monotonic()
-                    try:
-                        ok = paged_candidate_compiles(
+                    final_report = compile_project(
+                        candidate_project, work / "final",
+                        overlays=final_overlays,
+                        package_cache_dir=output,
+                        map_sources=False,
+                    )
+                    final_compile_total += time.monotonic() - t_html
+                    html_ok = bool(final_report["contentGatePassed"])
+                    final_bytes = (work / "final/document.html").read_bytes() if html_ok else None
+                    pdf_ok = False
+                    if html_ok:
+                        t_pdf = time.monotonic()
+                        pdf_ok = paged_candidate_compiles(
                             candidate_project, work / "candidate.pdf",
-                            cancellation=pdf_cancel)
-                    except CompileCancelled:
-                        return False, time.monotonic() - t_pdf
-                    return ok, time.monotonic() - t_pdf
+                            overlays=final_overlays,
+                        )
+                        paged_compile_total += time.monotonic() - t_pdf
+                    parallel_verify_total += time.monotonic() - t_parallel
+                else:
+                    assert shadow is not None
+                    (shadow / path.relative_to(root)).write_text(final, encoding="utf-8")
+                    html_cancel = CompileCancellation()
+                    pdf_cancel = CompileCancellation()
 
-                t_parallel = time.monotonic()
-                html_ok = pdf_ok = False
-                final_report = final_bytes = None
-                with ThreadPoolExecutor(max_workers=2) as pool:
-                    html_future = pool.submit(run_final_html)
-                    pdf_future = pool.submit(run_paged_pdf)
-                    try:
-                        for done in as_completed((html_future, pdf_future)):
-                            if done is html_future:
-                                html_ok, final_report, final_bytes, dt = done.result()
-                                final_compile_total += dt
-                                if not html_ok:
-                                    pdf_cancel.cancel()
-                            else:
-                                pdf_ok, dt = done.result()
-                                paged_compile_total += dt
-                                if not pdf_ok:
-                                    html_cancel.cancel()
-                    except BaseException:
-                        html_cancel.cancel()
-                        pdf_cancel.cancel()
-                        raise
-                parallel_verify_total += time.monotonic() - t_parallel
+                    def run_final_html():
+                        t_html = time.monotonic()
+                        try:
+                            final_report_local = compile_project(
+                                candidate_project, work / "final", map_sources=False,
+                                cancellation=html_cancel)
+                        except CompileCancelled:
+                            return False, None, None, time.monotonic() - t_html
+                        if not final_report_local["contentGatePassed"]:
+                            return False, final_report_local, None, time.monotonic() - t_html
+                        final_bytes_local = (work / "final/document.html").read_bytes()
+                        return True, final_report_local, final_bytes_local, time.monotonic() - t_html
+
+                    def run_paged_pdf():
+                        t_pdf = time.monotonic()
+                        try:
+                            ok = paged_candidate_compiles(
+                                candidate_project, work / "candidate.pdf",
+                                cancellation=pdf_cancel)
+                        except CompileCancelled:
+                            return False, time.monotonic() - t_pdf
+                        return ok, time.monotonic() - t_pdf
+
+                    t_parallel = time.monotonic()
+                    html_ok = pdf_ok = False
+                    final_report = final_bytes = None
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        html_future = pool.submit(run_final_html)
+                        pdf_future = pool.submit(run_paged_pdf)
+                        try:
+                            for done in as_completed((html_future, pdf_future)):
+                                if done is html_future:
+                                    html_ok, final_report, final_bytes, dt = done.result()
+                                    final_compile_total += dt
+                                    if not html_ok:
+                                        pdf_cancel.cancel()
+                                else:
+                                    pdf_ok, dt = done.result()
+                                    paged_compile_total += dt
+                                    if not pdf_ok:
+                                        html_cancel.cancel()
+                        except BaseException:
+                            html_cancel.cancel()
+                            pdf_cancel.cancel()
+                            raise
+                    parallel_verify_total += time.monotonic() - t_parallel
                 fresh()
                 if not (html_ok and pdf_ok and final_bytes is not None and final_report is not None):
                     continue
@@ -414,7 +456,11 @@ def apply_highlight(project, output, bundle, dependencies, fragments, fresh, wri
                 if not passages_match:
                     continue
                 fresh()
-                rebased_report = _rebase_candidate_report(final_report, shadow, root)
+                rebased_report = (
+                    {**final_report, "root": str(root), "dependencies": sorted(set(final_report.get("dependencies", ())))}
+                    if shadow is None
+                    else _rebase_candidate_report(final_report, shadow, root)
+                )
                 compile_log = (work / "final/compile.log").read_text() if (work / "final/compile.log").exists() else ""
                 verified.append((path, original, final, final_bytes, rebased_report, compile_log))
                 break

@@ -8,11 +8,13 @@ import threading
 import time
 from flow_reader.compiler.build import compile_project
 from flow_reader.compiler.dynamic import DynamicCompiler
+from flow_reader.compiler.execution import CompileCancellation, CompileCancelled
 from flow_reader.compiler.inputs import source_signature
 from flow_reader.errors import RevisionChanged
 from flow_reader.rendering.graphics import extract_graphics, validate_geometry
 from flow_reader.rendering.canvases import extract_canvases, validate_canvases
 from flow_reader.rendering.decorations import extract_decorations, validate_decorations
+from flow_reader.services.compile_daemon import resident_compile_available
 
 
 class DynamicRenderer:
@@ -24,6 +26,7 @@ class DynamicRenderer:
         self.dynamic_compiler = None
         self.dynamic_revision = None
         self.closed = False
+        self._cancellation = CompileCancellation()
 
     def invalidate(self):
         """Called while holding the accepted state's lock."""
@@ -31,7 +34,7 @@ class DynamicRenderer:
         self.component_cache.clear()
 
     def warm(self):
-        if self.state.compiler_pool and self.state.compiler_pool.available():
+        if (self.state.compiler_pool and self.state.compiler_pool.available()) or resident_compile_available(self.state.project):
             return
         with self.graphic_lock:
             if self.closed or self.dynamic_revision == self.state.revision:
@@ -78,6 +81,7 @@ class DynamicRenderer:
 
     def close(self):
         self.closed = True
+        self._cancellation.cancel()
         worker = self.dynamic_compiler
         if worker is not None and worker.process is not None and worker.process.poll() is None:
             worker.process.terminate()
@@ -120,7 +124,8 @@ class DynamicRenderer:
                 work = Path(temporary)
                 arguments = {"geometry" if kind == "graphics" else kind: geometry}
                 content = None
-                if not (self.state.compiler_pool and self.state.compiler_pool.available()):
+                if not ((self.state.compiler_pool and self.state.compiler_pool.available())
+                        or resident_compile_available(self.state.project)):
                     try:
                         content = self.compile_dynamic(revision, kind, **arguments)
                     except (OSError, ValueError, TimeoutError):
@@ -128,7 +133,13 @@ class DynamicRenderer:
                 if content is None:
                     if self.closed:
                         raise ValueError("Reader is stopping")
-                    report = compile_project(self.state.project, work, **arguments)
+                    try:
+                        report = compile_project(
+                            self.state.project, work, package_cache_dir=self.state.output,
+                            map_sources=False, cancellation=self._cancellation, **arguments,
+                        )
+                    except CompileCancelled as error:
+                        raise ValueError("Reader is stopping") from error
                     if not report["contentGatePassed"]:
                         raise ValueError(f"{kind.capitalize()} compilation failed")
                     content = (work / "document.html").read_text()

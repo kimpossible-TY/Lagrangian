@@ -23,7 +23,14 @@ python3 tools/flow-reader/build-browser-compiler.py
 ```
 
 Pass `--browser-compiler /absolute/path/to/dist/reader-compiler` to `serve.py`
-to enable the protocol. The Reader settings control whether this browser offers
+to enable the protocol (when running `--managed` alongside a `reader-compile-v1`
+native engine, also pass `--enable-browser-compiler` to keep browser WASM worker
+offloading enabled; otherwise native resident compilation serves the runtime
+directly and `/api/compiler/config` reports `enabled: false`). Explicit
+`CompilerAssets` instances validate manifests on startup and share lazy raw/gzip
+buffers across documents, while `client.js` pins `?engine=<hash>` on
+`compiler_bg.wasm` for immutable caching and `offline-worker.js` exempts large
+compiler, asset and section transfers from the five-second metadata timeout. The Reader settings control whether this browser offers
 capacity through *이 기기 계산 부하*, a two-position Low/High slider. New viewers
 start at Low: raw document compilation stays on the server while existing local
 math, decorations and figure composition remain active. High offers the local WASM

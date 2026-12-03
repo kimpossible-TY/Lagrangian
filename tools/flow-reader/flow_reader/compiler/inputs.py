@@ -45,32 +45,52 @@ def source_paths(project, dependencies):
 
 
 def shadow_sources(root, destination, sources):
-    """Copy changed sources only; other project inputs remain read-only links."""
+    """Copy overlay files first, then link untouched workspace inputs."""
     destination.mkdir()
-    def populate(original, target, prefix=Path()):
+    for name, content in sources.items():
+        if name.is_absolute() or ".." in name.parts:
+            raise ValueError(f"Invalid shadow path: {name}")
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content.encode("utf-8") if isinstance(content, str) else content)
+
+    def link_untouched(original, target):
         for child in original.iterdir():
-            name = prefix / child.name
-            if name in sources:
-                (target / child.name).write_text(sources[name], encoding="utf-8")
-            elif any(name in path.parents for path in sources):
-                (target / child.name).mkdir()
-                populate(child, target / child.name, name)
-            else:
-                (target / child.name).symlink_to(child, target_is_directory=child.is_dir())
-    populate(root, destination)
+            new = target / child.name
+            if new.is_dir():
+                link_untouched(child, new)
+            elif not new.exists():
+                new.symlink_to(child, target_is_directory=child.is_dir())
+
+    link_untouched(root, destination)
+
+
+def compiler_fonts(root, fonts):
+    """Resolve Typst's explicit font paths, or its inherited paths when absent."""
+    inherited = os.environ.get("TYPST_FONT_PATHS", "")
+    return tuple((root / font).resolve()
+                 for font in (fonts or tuple(Path(path) for path in inherited.split(os.pathsep) if path)))
+
+
+def executable_identity(stat):
+    return (stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size)
 
 
 def source_signature(project, dependencies=()):
     """Stat compiler inputs; never recursively enumerate the user's project."""
     result = []
     paths = {Path(path) for path in dependencies} | {project.root / project.entry}
-    compiler = shutil.which(project.compiler)
-    if compiler:
-        paths.add(Path(compiler))
+    executables = set()
+    for executable in (
+        project.compiler,
+        getattr(project, "engine", None) or os.environ.get("FLOW_TEST_ENGINE") or os.environ.get("FLOW_ENGINE_PATH"),
+    ):
+        if executable and (resolved := shutil.which(str(Path(executable).expanduser()))):
+            executables.add(Path(resolved).resolve())
+    paths.update(executables)
     # Fonts are not included in Typst's dependency JSON. Enumerate only the
     # explicitly configured font roots, pruning ignored folders before descent.
-    for font in project.fonts:
-        root = project.root / font
+    for root in compiler_fonts(project.root, project.fonts):
         paths.add(root)
         for folder, directories, files in os.walk(root):
             directories[:] = [name for name in directories if not name.startswith(".")]
@@ -83,7 +103,9 @@ def source_signature(project, dependencies=()):
     for path in paths:
         try:
             stat = path.stat()
-            if path.is_dir():
+            if path in executables:
+                result.append((str(path), "executable", executable_identity(stat)))
+            elif path.is_dir():
                 with os.scandir(path) as entries:
                     names = sorted(entry.name for entry in entries if entry.name != ".DS_Store")
                 digest = hashlib.sha256(json.dumps(names).encode()).hexdigest()

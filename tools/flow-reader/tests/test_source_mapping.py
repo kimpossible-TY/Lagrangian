@@ -22,7 +22,7 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from flow_reader.compiler.build import Project, compile_project
-from flow_reader.compiler.execution import CompileResult, local_compile
+from flow_reader.compiler.execution import CompileResult, local_compile, stop_compile_process
 from flow_reader.compiler.pool import BrowserCompilePool
 from flow_reader.compiler.source_map import SourceCarriers, markup_ranges
 from flow_reader.document.passages import PassageIndex, validate_fragments
@@ -574,14 +574,13 @@ class RecoveryCancellationTests(unittest.TestCase):
         revision, document = state.revision, state.document
         stopping, finish = threading.Event(), threading.Event()
         cancellation = requests[0].cancellation
-        stop = cancellation._stop
         errors = []
 
         def paused_stop(process):
             stopping.set()
             if not finish.wait(10):
                 raise AssertionError("Process teardown was not released")
-            stop(process)
+            stop_compile_process(process)
 
         def cancel():
             try:
@@ -595,7 +594,7 @@ class RecoveryCancellationTests(unittest.TestCase):
                 errors.append(error)
 
         version = state.event_version
-        with patch.object(cancellation, "_stop", side_effect=paused_stop):
+        with patch("flow_reader.compiler.execution.stop_compile_process", side_effect=paused_stop):
             thread = threading.Thread(target=cancel, daemon=True)
             thread.start()
             try:

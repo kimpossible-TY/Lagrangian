@@ -9,12 +9,13 @@ import tempfile
 import threading
 import time
 from flow_reader.compiler.build import compile_document_source_map, compile_project
-from flow_reader.compiler.execution import CompileCancellation, CompileCancelled
+from flow_reader.compiler.execution import CompileCancellation, CompileCancelled, local_compile
 from flow_reader.compiler.inputs import artifact_signature, input_fingerprint, source_signature
 from flow_reader.compiler.project import document_identity
 from flow_reader.document.sections import attach_source_map, split_document
 from flow_reader.rendering.service import DynamicRenderer
 from flow_reader.services.codex_context import FocusStore
+from flow_reader.services.compile_daemon import ResidentCompileDaemon, resolve_compile_executable
 from flow_reader.services.selection import SelectionActions
 from flow_reader.services.editor_sync import EditorAttachments, NeovimEditor, UNSPECIFIED_EDITOR
 from flow_reader.services.navigation import SavedSourceNavigation
@@ -54,7 +55,7 @@ class ReaderState:
 
     def __init__(self, project, output, original_url, allow_incomplete, focus_file=None,
                  *, editor_server=None, nvim="nvim", change_file=None, source_history=None,
-                 browser_compiler=None, chat_provider=None, chat_data=None,
+                 browser_compiler=None, compile_daemon=None, chat_provider=None, chat_data=None,
                  source_map_retry_delay=0.0):
         self.project = project
         self.output = output
@@ -109,16 +110,28 @@ class ReaderState:
         self.dependencies = set()
         self.accepted_dependencies = set()
         self.watch_stamp = None
-        self.compiler_assets = CompilerAssets(browser_compiler) if browser_compiler else None
+        self._owned_compile_daemon = None
+        if compile_daemon is None and project.execute is local_compile:
+            resolved_daemon = resolve_compile_executable(project.engine)
+            if resolved_daemon is not None:
+                self._owned_compile_daemon = ResidentCompileDaemon(resolved_daemon)
+                compile_daemon = self._owned_compile_daemon
+        native_executor = compile_daemon or project.execute
+        self.compiler_assets = (browser_compiler if isinstance(browser_compiler, CompilerAssets)
+                                else CompilerAssets(browser_compiler) if browser_compiler else None)
         self.compiler_pool = None
         self.compiler_diagnostics = None
         if self.compiler_assets:
             def dependencies():
                 with self.lock:
                     return set(self.dependencies)
-            self.compiler_pool = BrowserCompilePool(project, dependencies, self.compiler_assets.engine)
+            self.compiler_pool = BrowserCompilePool(
+                project, dependencies, self.compiler_assets.engine, fallback=native_executor,
+            )
             self.project = replace(project, execute=self.compiler_pool)
             self.compiler_diagnostics = CompilerDiagnostics(self)
+        elif compile_daemon is not None and project.execute is local_compile:
+            self.project = replace(project, execute=compile_daemon)
         try:
             self.dependencies.update(json.loads((output / "report.json").read_text()).get("dependencies", []))
         except (OSError, ValueError):
@@ -690,6 +703,8 @@ class ReaderState:
             self._paragraph_chat.close()
         if self.compiler_pool:
             self.compiler_pool.close()
+        if getattr(self, "_owned_compile_daemon", None) is not None:
+            self._owned_compile_daemon.close()
         try:
             if self.source_history:
                 self.source_history.close()

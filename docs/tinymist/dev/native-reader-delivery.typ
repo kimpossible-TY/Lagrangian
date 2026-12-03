@@ -1164,3 +1164,63 @@ The graph focus layout registers 2 paths from
 The graph focus layout registers 1 paths from
 `b1028211a94091fed8e1c5c091f2e75c2bf7b767` →
 `1ed4af4106e0f40ade0bede4ad05c7f3f1394797`.
+
+The resident Reader compiler correction registers 24 paths from
+`aa163606e0c05b8ee3fa60cb11431ebef11ce09d` →
+`ef2a72806ef2f1ea0732ec86422c9d75412e9a87`.
+The resident worker reuses native compiler state, and managed services require explicit opt-in for browser WASM workers.
+
+The resident Reader compiler recovery correction registers 7 paths from
+`f8bc3cec4b19dde1265ed3145a60d5305af4c8fa` →
+`0f9dd1f9125c872d94cd7ffc00923466ed8dea9d`.
+Disk observations are refreshed before compilation, failed universes are replaced, and pipe writes honor the request deadline.
+
+The resident Reader compiler validation correction registers 11 paths from
+`8d999c42b04ea49f91f07523193aaebe7ac6113e` →
+`0199ae550a136e67a873cde9813270956269b234`.
+Managed services resolve the installed engine before assigning a worker, and fused audits verify the report and normalized bytes before publishing.
+
+The resident Reader response validation correction registers 4 paths from
+`4f15e4e137a94208884da7865d027c7897031b61` →
+`85082eacccc36f113650ad33acd5405cfe7f531d`.
+Resident operations share a checked response schema, and CLI compilation reuses the existing shadow workspace builder.
+
+The resident Reader input compatibility correction registers 4 paths from
+`7d51a1004f57e01dff7661a1b263cb41da49ac37` →
+`a241747753e6fa34510094bd47612d879ed67c4b`.
+Compiler freshness tracks the engine and effective font paths, relative inputs are normalized once, and worker reaping shares the compile cancellation policy.
+
+The compiler process exit on macOS correction registers 1 paths from
+`7202ac274facba25279c2f4b83bad7009051df39` →
+`a316d5153fa05fc1c487b563c724b6a0b3d7be7d`.
+reap a macOS worker that exits before it can be signalled
+
+The resident worker identity across engine replacement correction registers 4 paths from
+`a045fb4ca46c4cf336385310111c3a322111946f` →
+`4f4dfbb1bf2fbcbe6e77225079703f6624836dff`.
+check executable identity for worker ownership and capability caching
+
+The source-map recovery teardown fixtures correction registers 1 paths from
+`b78c2fd354839076c99ba119dcfc19f662e56205` →
+`5c1513e205415c2c02ea6f225fd62e3a87a64603`.
+observe cancellation through the shared process group teardown
+
+The resident PDF timestamps, package cache freshness, and renderer shutdown correction registers 6 paths from
+`ca33079a2d9fc38ba2716526eb262796e27b4dba` →
+`4b0bbf62799738ec50d7e6ac6cc42c2f3de510e2`.
+preserve PDF export options and invalidate changed managed inputs
+
+The CLI shadow root entry containment correction registers 1 paths from
+`5cef48d3af50af704df5ad90de2259e8efa18fae` →
+`c41a134180c4653f49dcefcaefd2d0c72d7538a9`.
+materialize the original entry when an overlay changes a different source file
+
+The reader compiler alias and response framing checks correction registers 4 paths from
+`a5685c177784a9b628ce17ef9132a869ed785b32` →
+`d05edb44bbe4aa86ce093644d86e5b7fcac5a21e`.
+use the requested in-root alias and require a single complete response frame
+
+The browser compiler asset loading under concurrent requests correction registers 2 paths from
+`08994de949fb60f754611fcbb6a4e8ea91a22401` →
+`994bca67373326494bb7690093341aa3622fab0c`.
+share the first verified raw and gzip buffers across all Reader states

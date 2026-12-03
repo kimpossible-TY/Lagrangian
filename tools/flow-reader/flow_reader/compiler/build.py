@@ -13,26 +13,40 @@ import time
 from flow_reader.compiler.audit import audit_compiled_html
 from flow_reader.compiler.project import Project
 from flow_reader.compiler.execution import CompileRequest
-from flow_reader.compiler.packages import prepare_packages
+from flow_reader.compiler.packages import ensure_prepared_packages, prepare_packages
 from flow_reader.compiler.source_map import compile_source_map
 from flow_reader.resources import READER_ROOT as HERE
+from flow_reader.services.compile_daemon import (
+    ResidentCompileError, resident_compile_available, selected_compile_executor,
+)
 from flow_reader.services.html_kernel import HtmlKernelError, resolve_kernel
 
 
 @contextmanager
 def document_request(project: Project, output: Path, *, geometry=None, canvases=None,
-                     decorations=None, timestamp=None, system_fonts=None):
-    """Own the prepared HTML request and its temporary package overlay lifetime."""
+                     decorations=None, overlays=(), package_cache_dir: Path | None = None,
+                     reuse_packages: bool | None = None, timestamp=None, system_fonts=None):
+    """Own the prepared HTML request and its temporary or cached package overlay lifetime."""
     root = project.root.resolve()
     entry = project.relative_entry()
     output.mkdir(parents=True, exist_ok=True)
+    if reuse_packages is None:
+        reuse_packages = resident_compile_available(project)
     wrapper = ('#import "@local/flow-reader:0.1.0": apply-reader\n'
                '#show: apply-reader\n'
                f'#include {json.dumps("/" + entry, ensure_ascii=False)}\n')
     # The temporary package overlay lives beside the result, outside the source.
     with tempfile.TemporaryDirectory(prefix="compile-", dir=output) as temporary:
         work = Path(temporary)
-        prepare_packages(project.packages.resolve(), work / "packages")
+        if reuse_packages:
+            packages_dir = ensure_prepared_packages(
+                project.packages.resolve(),
+                (package_cache_dir or output).resolve(),
+                preparer=prepare_packages,
+            )
+        else:
+            packages_dir = work / "packages"
+            prepare_packages(project.packages.resolve(), packages_dir)
         inputs = [("flow-reader", "true")]
         if project.semantic_canvases:
             inputs.append(("flow-native-labels", "true"))
@@ -43,8 +57,9 @@ def document_request(project: Project, output: Path, *, geometry=None, canvases=
         purpose = ("graphics" if geometry is not None else "canvases" if canvases is not None
                    else "decorations" if decorations is not None else "document")
         request = CompileRequest(
-            compiler=project.compiler, root=root, packages=work / "packages", target="html",
+            compiler=project.compiler, root=root, packages=packages_dir, target="html",
             source=wrapper, fonts=tuple((root / font).resolve() for font in project.fonts),
+            overlays=tuple(overlays),
             timestamp=timestamp if timestamp is not None else int(time.time()),
             system_fonts=True if system_fonts is None else system_fonts,
             inputs=tuple(inputs), purpose=purpose, timeout=180 if purpose == "document" else 90)
@@ -60,6 +75,9 @@ def compile_document_source_map(project: Project, output: Path, dependencies, ba
                                 baseline_passages=None) -> dict:
     """Compile optional correspondence with the same inputs as an ordinary document."""
     try:
+        executor = selected_compile_executor(project)
+        if executor is not project.execute:
+            project = replace(project, execute=executor)
         if cancellation is not None:
             cancellation.check()
         if request is not None:
@@ -79,7 +97,7 @@ def compile_document_source_map(project: Project, output: Path, dependencies, ba
                 project, dependencies, request, baseline, work,
                 baseline_path=baseline_path, baseline_passages=baseline_passages,
             )
-    except HtmlKernelError:
+    except (HtmlKernelError, ResidentCompileError):
         raise
     except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
         return {"sourceMap": {}, "sourceMapStatus": "unavailable"}
@@ -104,6 +122,8 @@ def _audit_artifact(artifact: bytes, diagnostic: str, work: Path, kernel, cancel
 
 def compile_project(project: Project, output: Path, *, geometry: dict | None = None,
                     canvases: dict | None = None, decorations: dict | None = None,
+                    overlays: tuple[tuple[str, bytes], ...] = (),
+                    package_cache_dir: Path | None = None,
                     map_sources: bool = True, cancellation=None) -> dict:
     if cancellation is not None:
         cancellation.check()
@@ -111,13 +131,23 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
     entry = project.relative_entry()
     started = time.monotonic()
     kernel = resolve_kernel(project.engine)
+    executor = selected_compile_executor(project)
     with document_request(project, output, geometry=geometry, canvases=canvases,
-                          decorations=decorations) as (request, work):
+                          decorations=decorations, overlays=overlays,
+                          package_cache_dir=package_cache_dir) as (request, work):
         if cancellation is not None:
             request = replace(request, cancellation=cancellation)
         compile_started = time.monotonic()
-        result = project.execute(request)
         pre_audited = None
+        compile_and_audit = getattr(executor, "compile_and_audit", None)
+        if callable(compile_and_audit):
+            result, fused_rev, fused_audit, fused_audit_sec = compile_and_audit(
+                request, work / "document.html",
+            )
+            if result.returncode == 0:
+                pre_audited = ("rust", None, fused_rev, fused_audit, fused_audit_sec)
+        else:
+            result = executor(request)
         if result.returncode == 0 and result.executor == "browser":
             retry = getattr(project.execute, "fallback_after_rejection", None)
             if callable(retry):
@@ -126,7 +156,7 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
                         result.artifact, result.stderr, work, kernel, cancellation,
                     )
                     accepted = pre_audited[3]["contentGatePassed"]
-                except HtmlKernelError:
+                except (HtmlKernelError, ResidentCompileError):
                     raise
                 except (AttributeError, UnicodeDecodeError, ValueError, RecursionError):
                     pre_audited = None
@@ -138,7 +168,10 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
             cancellation.check()
         document_compile_seconds = round(time.monotonic() - compile_started, 3)
         (output / "compile.log").write_text(result.stderr)
-        timings = {"documentCompileSeconds": document_compile_seconds}
+        timings = {
+            "documentCompileSeconds": document_compile_seconds,
+            "compileExecutor": "resident-rust" if result.executor == "resident" else (result.executor or "cli"),
+        }
         report = {
             "schemaVersion": 1,
             "root": str(root),
@@ -153,15 +186,15 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
             "timings": timings,
         }
         dependencies = {str((root / entry).resolve())}
+        overlay_root = request.packages.resolve()
         for filename in result.dependencies:
             path = Path(filename)
             if path.name == "<stdin>":
                 continue
             if not path.is_absolute():
                 path = root / path
-            # Map the temporary overlay back to the maintained package files.
+            # Map the prepared overlay back to the maintained package files.
             path = path.resolve()
-            overlay_root = (work / "packages").resolve()
             if path.is_relative_to(overlay_root):
                 relative = path.relative_to(overlay_root)
                 adapter = HERE / "packages" / relative
