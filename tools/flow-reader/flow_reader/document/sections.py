@@ -266,6 +266,7 @@ class BodyIndex(SvgRanges):
         self.stack = []
         self.starts = []
         self.anchors = {}
+        self.flow_labels = {}
         self.blocks = {}
         self.marks = {}
         self.canvas_identities = {}
@@ -289,6 +290,8 @@ class BodyIndex(SvgRanges):
         if in_body and index >= 0:
             if (identifier := attributes.get("id")) and "svg" not in self.stack:
                 self.anchors.setdefault(identifier, index)
+            if "svg" not in self.stack and "id" in attributes and "data-flow-label" in attributes:
+                self.flow_labels.setdefault(attributes["data-flow-label"], (attributes["id"], index))
             if key := attributes.get("data-reader-key"):
                 self.blocks[key] = index
             if identity := attributes.get("data-flow-canvas-identity"):
@@ -335,6 +338,7 @@ class SectionBundle:
     assets: dict[str, bytes]
     passages: list[dict]
     navigation_ranges: list[dict] = field(default_factory=list)
+    flow_labels: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def split_document(source, revision, max_chars=180000, max_blocks=140, *, source_map=None, source_navigation_map=None):
@@ -396,7 +400,9 @@ def split_document(source, revision, max_chars=180000, max_blocks=140, *, source
     bundle = SectionBundle({"revision": revision, "language": index.language,
                             "sections": sections, "anchors": anchors,
                             "blocks": blocks, "canvasIdentities": canvas_sections, "outline": outline},
-                           documents, assets, passages)
+                           documents, assets, passages,
+                           flow_labels={label: {"target": target, "section": block_sections[block]}
+                                        for label, (target, block) in index.flow_labels.items()})
     if source_map is None and source_navigation_map is None:
         return bundle
     return attach_source_map(bundle, source_map, source_navigation_map)
@@ -425,4 +431,5 @@ def attach_source_map(bundle: SectionBundle, source_map, source_navigation_map) 
         bundle.assets,
         passages,
         navigation_ranges,
+        dict(bundle.flow_labels),
     )

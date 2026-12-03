@@ -59,8 +59,10 @@ def file_gzip(path):
 
 
 def etag_matches(headers, etag):
-    """Match strong, weak, or wildcard If-None-Match validators."""
-    return any(tag.strip() in {etag, "W/" + etag, "*"} for tag in headers.get("If-None-Match", "").split(","))
+    """Use RFC 9110 weak comparison for If-None-Match, including wildcard."""
+    opaque = etag.strip().removeprefix("W/")
+    return any(tag.strip() == "*" or tag.strip().removeprefix("W/") == opaque
+               for tag in headers.get("If-None-Match", "").split(","))
 
 
 def static_asset_payload(asset, headers, *, suffixes=COMPRESSIBLE_STATIC_SUFFIXES):
@@ -468,6 +470,28 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                 return self.state_events()
             if path == "/api/state":
                 return self.respond(json.dumps(state.public()).encode(), "application/json")
+            if path == "/api/flow":
+                revisions = parse_qs(url.query, keep_blank_values=True).get("revision", [])
+                if len(revisions) > 1:
+                    return self.respond(b'{"error":"Expected one revision"}', "application/json", 400)
+                requested = revisions[0] if revisions else None
+                try:
+                    with state.lock:
+                        if state.bundle is None:
+                            return self.respond(b"No accepted document is available", "text/plain", 503)
+                        payload = state.flow_payload(requested)
+                except RevisionChanged:
+                    return self.respond(b'{"error":"Document revision changed"}', "application/json", 409)
+                if payload is None:
+                    return self.respond(b'{"available": false}', "application/json", 404)
+                data, compressed_data, etag = payload
+                compressed = accepts_gzip(self.headers)
+                cache = "no-cache" if revisions else "no-store"
+                if revisions and etag_matches(self.headers, etag):
+                    return self.respond(b"", "application/json", 304, compressed=compressed,
+                                        cache=cache, etag=etag)
+                return self.respond(compressed_data if compressed else data, "application/json",
+                                    compressed=compressed, cache=cache, etag=etag)
             if path == "/api/focus":
                 try:
                     return self.respond(json.dumps(state.read_focus(), ensure_ascii=False).encode(),
