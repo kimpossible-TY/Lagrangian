@@ -1151,6 +1151,7 @@ function readerRefreshHarness(transport, offline, initialManifest = null) {
     const noop = () => {};
     const activity = { state: { cancel: noop, update: noop }, refresh: noop };
     const crossProjects = { update: noop }, terminalEditor = { update: noop };
+    const flow = { update: noop };
     const selectionActions = { updateActions: noop, connectionChanged: noop };
     const sectionCache = new Map(), footnoteSections = new Map();
     const changes = { queue: noop, afterRender: noop };
@@ -1199,6 +1200,7 @@ test("open SSE retries failed section publication and respects selection holds",
     const activity = { state: { cancel: noop, update: noop, begin: noop, error: onError }, refresh: noop };
     const article = { setAttribute: noop }, sections = { entries: new Map() }, annotations = {};
     const changes = { queue: noop }, crossProjects = { update: noop, pendingReturn: () => null };
+    const flow = { update: noop };
     const terminalEditor = { update: noop }, selectionActions = { updateActions: noop, connectionChanged: noop };
     const sectionCache = new Map(), footnoteSections = new Map(), status = { dataset: {} };
     const document = { querySelector: () => ({}) }, offline = { save: async () => {} };
@@ -1256,6 +1258,7 @@ test("open SSE retries failed section publication and respects selection holds",
     const noop = () => {};
     const activity = { state: { cancel: noop, update: noop }, refresh: noop };
     const crossProjects = { update: noop }, terminalEditor = { update: noop };
+    const flow = { update: noop };
     const selectionActions = { updateActions: noop, connectionChanged: noop };
     const sectionCache = new Map(), footnoteSections = new Map(), status = { dataset: {} };
     const document = { querySelector: () => ({}) }, offline = { save: async () => {} };
@@ -1907,6 +1910,7 @@ function navigationHarness(initial, ops = {}) {
     const showCompilerLevel = noop, appearance = { restore: noop };
     const terminalEditor = { update: noop }, selectionActions = { onDocument: noop, updateActions: noop, connectionChanged: noop };
     const crossProjects = { update: noop, pendingReturn: () => null };
+    const flow = { update: noop };
     const sectionCache = new Map(), footnoteSections = new Map(), status = { dataset: {} };
     const selectionActive = () => held, reusableSectionSlice = () => false;
     const textSelectionActive = selectionActive, scheduleFontLayout = noop;

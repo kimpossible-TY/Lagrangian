@@ -14,6 +14,8 @@
   "features/appearance/reading-settings.js": "features/appearance/reading-settings.js",
   "features/appearance/theme.js": "features/appearance/theme.js",
   "features/editor-sync/terminal-bridge.js": "features/editor-sync/terminal-bridge.js",
+  "features/flow/controller.js": "features/flow/controller.js",
+  "features/flow/model.js": "features/flow/model.js",
   "features/navigation/change-navigation.js": "features/navigation/change-navigation.js",
   "features/navigation/cross-project-preview.js": "features/navigation/cross-project-preview.js",
   "features/navigation/logo-home-swipe.js": "features/navigation/logo-home-swipe.js",
