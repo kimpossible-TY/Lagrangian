@@ -1179,3 +1179,8 @@ The incremental Reader revisions correction registers 14 paths from
 `8d999c42b04ea49f91f07523193aaebe7ac6113e` →
 `7f4d987ea93a87173d0fb2641406b13c4326d3e6`.
 Compatible live sections keep their rendered blocks and offline snapshots reuse unchanged content.
+
+The Reader compiler availability correction registers 5 paths from
+`8c884978d72dabf2134da9c6b3677e0ff62720c9` →
+`71c85619c8f7b01d57cddfb02a68b80d164b1f99`.
+The Reader disables High and hides browser compiler diagnostics when the service disables browser compilation.
