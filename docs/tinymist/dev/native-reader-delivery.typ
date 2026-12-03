@@ -1175,9 +1175,14 @@ The resident Reader compiler recovery correction registers 7 paths from
 `0f9dd1f9125c872d94cd7ffc00923466ed8dea9d`.
 Disk observations are refreshed before compilation, failed universes are replaced, and pipe writes honor the request deadline.
 
-The incremental Reader source mapping correction registers 15 paths from
+The resident Reader compiler validation correction registers 11 paths from
 `8d999c42b04ea49f91f07523193aaebe7ac6113e` →
-`0882ffc3bc8cdae8e99bfacaf1e06f72bf2cd318`.
+`0199ae550a136e67a873cde9813270956269b234`.
+Managed services resolve the installed engine before assigning a worker, and fused audits verify the report and normalized bytes before publishing.
+
+The incremental Reader source mapping correction registers 15 paths from
+`4f15e4e137a94208884da7865d027c7897031b61` →
+`637adff2dd90d39200abc3de77edb7fd92d75532`.
 File-local carriers and a resident extraction slot provide complete correspondence after an initial exact-text map.
 
 The incremental Reader revisions correction registers 15 paths from

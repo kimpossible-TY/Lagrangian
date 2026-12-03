@@ -20,6 +20,7 @@ from flow_reader.server.home import claim_host
 from flow_reader.server.routing import handler_for_reader, handler_for_legacy, peer_registry
 from flow_reader.server.preview_proxy import PreviewProxy
 from flow_reader.services.compile_daemon import ResidentCompileDaemon, resolve_compile_executable
+from flow_reader.services.edit_location import resolve_engine
 from flow_reader.services.source_history import SourceHistoryClient
 from flow_reader.services.manager import ReaderManager
 from flow_reader.services.homepage import HomeInventory, LOOPBACK_HOST, document_prefix
@@ -152,34 +153,23 @@ class ReaderRuntime:
         for key, plan in plans.items():
             document_prefix(key)
             if default_factory:
-                daemon = None
-                resolved_daemon = resolve_compile_executable(plan.engine)
-                if resolved_daemon is not None:
-                    daemon = shared_daemons.get(resolved_daemon)
-                    if daemon is None:
-                        daemon = ResidentCompileDaemon(resolved_daemon)
-                        shared_daemons[resolved_daemon] = daemon
-                        self.stack.callback(daemon.close)
-                effective_plan = plan
+                effective_plan = argparse.Namespace(**vars(plan))
+                effective_plan.engine = resolve_engine(plan.engine)
+                resolved_daemon = resolve_compile_executable(effective_plan.engine)
+                daemon = shared_daemons.get(resolved_daemon)
+                if resolved_daemon is not None and daemon is None:
+                    daemon = ResidentCompileDaemon(resolved_daemon)
+                    shared_daemons[resolved_daemon] = daemon
+                    self.stack.callback(daemon.close)
+                if daemon is not None and not (args.enable_browser_compiler or plan.enable_browser_compiler):
+                    effective_plan.browser_compiler = None
                 shared_assets = None
-                if plan.browser_compiler is not None:
-                    if daemon is not None and not (args.enable_browser_compiler or plan.enable_browser_compiler):
-                        # Validate the configured manifest while keeping WASM offloading disabled
-                        # when the resident native compiler serves this runtime directly.
-                        bc_key = str(Path(plan.browser_compiler).resolve())
-                        if bc_key not in shared_assets_cache:
-                            shared_assets_cache[bc_key] = CompilerAssets(plan.browser_compiler)
-                        effective_plan = replace(plan, browser_compiler=None) if hasattr(plan, "__dataclass_fields__") else plan
-                        if effective_plan is plan:
-                            import copy as _copy
-                            effective_plan = _copy.copy(plan)
-                            effective_plan.browser_compiler = None
-                    else:
-                        bc_key = str(Path(plan.browser_compiler).resolve())
-                        shared_assets = shared_assets_cache.get(bc_key)
-                        if shared_assets is None:
-                            shared_assets = CompilerAssets(plan.browser_compiler)
-                            shared_assets_cache[bc_key] = shared_assets
+                if effective_plan.browser_compiler is not None:
+                    bc_key = str(Path(effective_plan.browser_compiler).resolve())
+                    shared_assets = shared_assets_cache.get(bc_key)
+                    if shared_assets is None:
+                        shared_assets = CompilerAssets(effective_plan.browser_compiler)
+                        shared_assets_cache[bc_key] = shared_assets
                 state = create_state(
                     effective_plan, provider, self.directory,
                     compile_daemon=daemon, shared_compiler_assets=shared_assets,

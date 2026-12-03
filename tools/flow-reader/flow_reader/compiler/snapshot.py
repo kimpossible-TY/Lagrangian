@@ -116,13 +116,13 @@ def capture_snapshot(request: CompileRequest, project, dependencies, engine: str
                                      if path.is_file() and path.suffix.lower() in FONT_SUFFIXES))
         else:
             raise SnapshotUnavailable("Configured font path is unavailable")
-    if len(paths) + len(font_paths) + (request.source is not None) > MAX_FILES:
-        raise SnapshotUnavailable("Compiler input file limit exceeded")
-
     overlay_bytes = {"/workspace/" + rel: bytes(payload) for rel, payload in request.overlays}
     for virtual_name in overlay_bytes:
         rel = virtual_name.removeprefix("/workspace/")
         paths.setdefault(virtual_name, request.root.resolve() / rel)
+
+    if len(paths) + len(font_paths) + (request.source is not None) > MAX_FILES:
+        raise SnapshotUnavailable("Compiler input file limit exceeded")
 
     captured = []
     total = 0

@@ -75,6 +75,9 @@ def compile_document_source_map(project: Project, output: Path, dependencies, ba
                                 baseline_passages=None, carrier_cache=None) -> dict:
     """Compile optional correspondence with the same inputs as an ordinary document."""
     try:
+        executor = selected_compile_executor(project)
+        if executor is not project.execute:
+            project = replace(project, execute=executor)
         if cancellation is not None:
             cancellation.check()
         if request is not None:
@@ -212,8 +215,7 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
             if map_sources and report["contentGatePassed"] and all(
                     value is None for value in (geometry, canvases, decorations)):
                 sm_started = time.monotonic()
-                source_project = replace(project, execute=executor)
-                mapped = compile_document_source_map(source_project, output, dependencies, content,
+                mapped = compile_document_source_map(project, output, dependencies, content,
                                                      request=request, work=work,
                                                      cancellation=cancellation,
                                                      baseline_path=work / "document.html")
