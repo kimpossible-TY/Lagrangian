@@ -48,6 +48,7 @@ try {
   });
   const context = await browser.newContext({
     viewport: { width: 1360, height: 960 },
+    deviceScaleFactor: 2,
     reducedMotion: "reduce",
   });
   const page = await context.newPage(),
@@ -169,7 +170,27 @@ try {
   const graph = page.locator("#graph-canvas");
   await graph.evaluate((canvas) => {
     const ctx = canvas.getContext("2d");
-    const arc = ctx.arc;
+    const { arc, fill, createLinearGradient } = ctx;
+    let sourceHull;
+    ctx.fill = function (...args) {
+      if (!sourceHull && args[0] instanceof Path2D) sourceHull = args[0];
+      return fill.apply(this, args);
+    };
+    ctx.createLinearGradient = function (x, y, endX, endY) {
+      if (sourceHull) {
+        const length = Math.hypot(endX - x, endY - y);
+        const dx = (endX - x) / length;
+        const dy = (endY - y) / length;
+        this.save();
+        this.resetTransform();
+        window.proseGraphStartsAtBoundary =
+          this.isPointInPath(sourceHull, x - dx, y - dy) &&
+          !this.isPointInPath(sourceHull, x + dx, y + dy);
+        this.restore();
+        sourceHull = undefined;
+      }
+      return createLinearGradient.call(this, x, y, endX, endY);
+    };
     ctx.arc = function (x, y, radius, ...angles) {
       if (radius > 1) {
         const point = this.getTransform().transformPoint({ x, y });
@@ -182,6 +203,8 @@ try {
   const connected = page.getByRole("button", { name: "고립 블록 숨김" });
   await connected.click();
   await page.waitForFunction(() => Boolean(window.proseGraphNode));
+  check("the citation fades in at the drawn project boundary at high pixel density",
+    await page.evaluate(() => window.proseGraphStartsAtBoundary));
   await mkdir(artifacts, { recursive: true });
   await page.screenshot({ path: `${artifacts}/graph-prose.png` });
   await graph.click({ position: await page.evaluate(() => window.proseGraphNode) });

@@ -397,7 +397,7 @@ function roundedHullPath(hullPoints, pad) {
   return path;
 }
 
-function areaBoundary(ctx, transform, { path, center, radius }, toward) {
+function areaBoundary(ctx, { path, center, radius }, toward) {
   const dx = toward.x - center.x;
   const dy = toward.y - center.y;
   const length = Math.hypot(dx, dy);
@@ -406,13 +406,15 @@ function areaBoundary(ctx, transform, { path, center, radius }, toward) {
   const uy = dy / length;
   let inside = 0;
   let outside = radius;
-  // Test the same rounded path drawn on the canvas, using device coordinates.
+  // Test the rendered hull and the sample points in the same world coordinates.
+  ctx.save();
+  ctx.resetTransform();
   for (let step = 0; step < 12; step++) {
     const distance = (inside + outside) / 2;
-    const point = transform.transformPoint({ x: center.x + ux * distance, y: center.y + uy * distance });
-    if (ctx.isPointInPath(path, point.x, point.y)) inside = distance;
+    if (ctx.isPointInPath(path, center.x + ux * distance, center.y + uy * distance)) inside = distance;
     else outside = distance;
   }
+  ctx.restore();
   return { x: center.x + ux * inside, y: center.y + uy * inside };
 }
 
@@ -645,12 +647,11 @@ export function initGraphView({
       if (!isNodeVisible(s) || !isNodeVisible(t)) continue;
       drawCrossBridge(s, t, s === activeNode || t === activeNode);
     }
-    const transform = ctx.getTransform();
     for (const { sourceArea, targetArea, sourceNode, targetNode } of layout.projectEdges) {
       const source = areaGeometry.get(sourceArea);
       const target = areaGeometry.get(targetArea);
-      const s = sourceNode || areaBoundary(ctx, transform, source, targetNode || target.center);
-      const t = targetNode || areaBoundary(ctx, transform, target, sourceNode || source.center);
+      const s = sourceNode || areaBoundary(ctx, source, targetNode || target.center);
+      const t = targetNode || areaBoundary(ctx, target, sourceNode || source.center);
       drawCrossBridge(s, t, sourceNode === activeNode || targetNode === activeNode, {
         fade: !sourceNode,
         arrow: true,
