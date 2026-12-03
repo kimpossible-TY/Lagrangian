@@ -1204,3 +1204,8 @@ The source-map recovery teardown fixtures correction registers 1 paths from
 `b78c2fd354839076c99ba119dcfc19f662e56205` →
 `5c1513e205415c2c02ea6f225fd62e3a87a64603`.
 observe cancellation through the shared process group teardown
+
+The resident PDF timestamps, package cache freshness, and renderer shutdown correction registers 6 paths from
+`ca33079a2d9fc38ba2716526eb262796e27b4dba` →
+`4b0bbf62799738ec50d7e6ac6cc42c2f3de510e2`.
+preserve PDF export options and invalidate changed managed inputs
