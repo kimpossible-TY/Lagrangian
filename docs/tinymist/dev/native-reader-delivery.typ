@@ -1210,12 +1210,12 @@ The resident PDF timestamps, package cache freshness, and renderer shutdown corr
 `4b0bbf62799738ec50d7e6ac6cc42c2f3de510e2`.
 preserve PDF export options and invalidate changed managed inputs
 
-The incremental Reader source maps and exact preliminary source spans correction registers 17 paths from
+The CLI shadow root entry containment correction registers 1 paths from
 `5cef48d3af50af704df5ad90de2259e8efa18fae` →
-`3315f02e86d4c494ee7b76ebaa1fe11366d71cb2`.
-cache warm source maps and verify preliminary source identities
+`c41a134180c4653f49dcefcaefd2d0c72d7538a9`.
+materialize the original entry when an overlay changes a different source file
 
-The incremental Reader live revisions and offline snapshots correction registers 15 paths from
-`822625d6c57383b562f379ae035c4b4bb60e9806` →
-`c3168da3a00103acb89b8a646fe45992ec31afe2`.
-apply stable live blocks and cache only changed immutable sections
+The incremental Reader source maps and exact preliminary source spans correction registers 17 paths from
+`a5685c177784a9b628ce17ef9132a869ed785b32` →
+`177fa07f162b7a72f2353f9f5be74ce0a27ae7be`.
+cache warm source maps and verify preliminary source identities
