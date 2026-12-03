@@ -72,16 +72,22 @@ def compiler_fonts(root, fonts):
                  for font in (fonts or tuple(Path(path) for path in inherited.split(os.pathsep) if path)))
 
 
+def executable_identity(stat):
+    return (stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size)
+
+
 def source_signature(project, dependencies=()):
     """Stat compiler inputs; never recursively enumerate the user's project."""
     result = []
     paths = {Path(path) for path in dependencies} | {project.root / project.entry}
+    executables = set()
     for executable in (
         project.compiler,
         getattr(project, "engine", None) or os.environ.get("FLOW_TEST_ENGINE") or os.environ.get("FLOW_ENGINE_PATH"),
     ):
         if executable and (resolved := shutil.which(str(Path(executable).expanduser()))):
-            paths.add(Path(resolved).resolve())
+            executables.add(Path(resolved).resolve())
+    paths.update(executables)
     # Fonts are not included in Typst's dependency JSON. Enumerate only the
     # explicitly configured font roots, pruning ignored folders before descent.
     for root in compiler_fonts(project.root, project.fonts):
@@ -97,7 +103,9 @@ def source_signature(project, dependencies=()):
     for path in paths:
         try:
             stat = path.stat()
-            if path.is_dir():
+            if path in executables:
+                result.append((str(path), "executable", executable_identity(stat)))
+            elif path.is_dir():
                 with os.scandir(path) as entries:
                     names = sorted(entry.name for entry in entries if entry.name != ".DS_Store")
                 digest = hashlib.sha256(json.dumps(names).encode()).hexdigest()

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 
 from flow_reader.compiler.execution import CompileCancellation
+from flow_reader.compiler.inputs import executable_identity
 
 
 def resolve_capable_engine(explicit, subcommand, protocol, *, allow_default=False, describe=False):
@@ -33,14 +34,16 @@ def resolve_capable_engine(explicit, subcommand, protocol, *, allow_default=Fals
 def engine_operations(executable, subcommand, protocol, *, describe=False):
     """Return operations when capable, an empty set for help-only support, or None."""
     try:
-        info = Path(executable).stat()
+        path = Path(executable)
+        identity = executable_identity(path.stat())
+        operations = _probe(executable, subcommand, protocol, describe, identity)
+        return operations if executable_identity(path.stat()) == identity else None
     except OSError:
         return None
-    return _probe(executable, subcommand, protocol, describe, info.st_mtime_ns, info.st_size)
 
 
 @lru_cache(maxsize=128)
-def _probe(executable, subcommand, protocol, describe, mtime_ns, size):
+def _probe(executable, subcommand, protocol, describe, identity):
     def run(argument):
         return CompileCancellation().run(
             [executable, subcommand, argument], input=None, cwd=None, timeout=10,

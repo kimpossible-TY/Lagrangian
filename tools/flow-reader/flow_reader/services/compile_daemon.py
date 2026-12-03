@@ -20,6 +20,7 @@ from flow_reader.compiler.execution import (
     local_compile,
     stop_compile_process,
 )
+from flow_reader.compiler.inputs import executable_identity
 from flow_reader.compiler.packages import package_cache_root
 from flow_reader.services.engine_capability import (
     clear_engine_probe_cache, engine_operations, resolve_capable_engine,
@@ -133,6 +134,7 @@ class ResidentCompileDaemon:
         self._request_lock = threading.Lock()
         self._proc_lock = threading.Lock()
         self._process: subprocess.Popen | None = None
+        self._process_identity = None
         self._idle_timer: threading.Timer | None = None
         self._last_used = 0.0
         self._sequence = 0
@@ -172,22 +174,37 @@ class ResidentCompileDaemon:
                 if time.monotonic() - self._last_used < self.idle_timeout * 0.95:
                     self._schedule_idle_timer_locked()
                     return
-                self._cancel_idle_timer_locked()
-                self._terminate_group(self._process)
-                self._process = None
+                self._discard_process_locked()
         finally:
             self._request_lock.release()
+
+    def _engine_identity(self):
+        try:
+            return executable_identity(Path(self.executable).stat())
+        except OSError as error:
+            raise ResidentCompileError(f"Cannot identify the reader-compile engine: {error}") from error
+
+    def _discard_process_locked(self) -> None:
+        self._cancel_idle_timer_locked()
+        if self._process is not None:
+            self._terminate_group(self._process)
+            self._process = None
+            self._process_identity = None
 
     def _ensure_process_locked(self) -> subprocess.Popen:
         with self._proc_lock:
             if self.closed:
                 raise ResidentCompileError("Resident compile daemon is closed")
-            if self._process is not None and self._process.poll() is None:
+            try:
+                identity = self._engine_identity()
+            except ResidentCompileError:
+                self._discard_process_locked()
+                raise
+            if (self._process is not None and self._process.poll() is None
+                    and self._process_identity == identity):
                 self._cancel_idle_timer_locked()
                 return self._process
-            if self._process is not None:
-                self._terminate_group(self._process)
-                self._process = None
+            self._discard_process_locked()
             command = [
                 self.executable,
                 "reader-compile",
@@ -211,14 +228,12 @@ class ResidentCompileDaemon:
             except OSError as error:
                 raise ResidentCompileError(f"Failed to start flow-engine reader-compile: {error}") from error
             self._process = proc
+            self._process_identity = identity
             return proc
 
     def _kill_current_process(self) -> None:
         with self._proc_lock:
-            self._cancel_idle_timer_locked()
-            if self._process is not None:
-                self._terminate_group(self._process)
-                self._process = None
+            self._discard_process_locked()
 
     def _send_transaction(
         self,
@@ -333,6 +348,8 @@ class ResidentCompileDaemon:
                     str(response.get("error") or "flow-engine reader-compile rejected request")
                 )
             try:
+                if self._engine_identity() != self._process_identity:
+                    raise ResidentCompileError("The reader-compile engine changed during the request")
                 if payload["op"] in {"compile", "compile-and-audit", "compile-source-map"}:
                     validate_compile_response(response)
                 if validate is not None:
@@ -342,13 +359,15 @@ class ResidentCompileDaemon:
                 raise
             return response
         finally:
-            if rotate_after:
-                self._kill_current_process()
-            else:
-                with self._proc_lock:
-                    self._last_used = time.monotonic()
-                    self._schedule_idle_timer_locked()
-            self._request_lock.release()
+            try:
+                if rotate_after:
+                    self._kill_current_process()
+                else:
+                    with self._proc_lock:
+                        self._last_used = time.monotonic()
+                        self._schedule_idle_timer_locked()
+            finally:
+                self._request_lock.release()
 
     @staticmethod
     def _build_common_fields(request: CompileRequest) -> dict:

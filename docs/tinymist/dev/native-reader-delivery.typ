@@ -1195,12 +1195,12 @@ The compiler process exit on macOS correction registers 1 paths from
 `a316d5153fa05fc1c487b563c724b6a0b3d7be7d`.
 reap a macOS worker that exits before it can be signalled
 
-The incremental Reader source maps and exact preliminary source spans correction registers 17 paths from
+The resident worker identity across engine replacement correction registers 4 paths from
 `a045fb4ca46c4cf336385310111c3a322111946f` →
-`8519583dff162a6c00800eebd806397e20a57faa`.
-cache warm source maps and verify preliminary source identities
+`4f4dfbb1bf2fbcbe6e77225079703f6624836dff`.
+check executable identity for worker ownership and capability caching
 
-The incremental Reader live revisions and offline snapshots correction registers 15 paths from
-`511eb5f0c3731032460aaf60c21e92c1d3b99e5f` →
-`5f50cc4f77fc72b42b807b2f16ba60f48f399d1d`.
-apply stable live blocks and cache only changed immutable sections
+The incremental Reader source maps and exact preliminary source spans correction registers 17 paths from
+`b78c2fd354839076c99ba119dcfc19f662e56205` →
+`1845b1581b5a717d56a7e63ff190cb7ff2fc92c9`.
+cache warm source maps and verify preliminary source identities
