@@ -1189,3 +1189,8 @@ The resident Reader input compatibility correction registers 4 paths from
 `7d51a1004f57e01dff7661a1b263cb41da49ac37` →
 `a241747753e6fa34510094bd47612d879ed67c4b`.
 Compiler freshness tracks the engine and effective font paths, relative inputs are normalized once, and worker reaping shares the compile cancellation policy.
+
+The compiler process exit on macOS correction registers 1 paths from
+`7202ac274facba25279c2f4b83bad7009051df39` →
+`a316d5153fa05fc1c487b563c724b6a0b3d7be7d`.
+reap a macOS worker that exits before it can be signalled
