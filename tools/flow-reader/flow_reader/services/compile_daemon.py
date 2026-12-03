@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import selectors
-import shutil
 import signal
 import subprocess
 import tempfile
@@ -22,17 +21,16 @@ from flow_reader.compiler.execution import (
     local_compile,
 )
 from flow_reader.compiler.packages import package_cache_root
+from flow_reader.services.engine_capability import clear_engine_probe_cache, resolve_capable_engine
+from flow_reader.services.html_kernel import HtmlKernelError, validate_normalized_artifact
 
 PROTOCOL_VERSION = "reader-compile-v1"
-PROBE_TIMEOUT_SECONDS = 10
 DEFAULT_IDLE_TIMEOUT_SECONDS = 300.0
 DEFAULT_MAX_UNIVERSES = 4
 DEFAULT_MAX_RSS_MB = 2560
 POLL_SLICE_SECONDS = 0.05
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
-_PROBE_LOCK = threading.Lock()
-_PROBE_CACHE: dict[tuple[str, int, int], bool] = {}
 
 _SHARED_LOCK = threading.Lock()
 _SHARED_DAEMONS: dict[str, "ResidentCompileDaemon"] = {}
@@ -44,8 +42,7 @@ class ResidentCompileError(ValueError):
 
 def clear_probe_cache() -> None:
     """Clear cached capability probes and shared test daemons."""
-    with _PROBE_LOCK:
-        _PROBE_CACHE.clear()
+    clear_engine_probe_cache()
     with _SHARED_LOCK:
         daemons = list(_SHARED_DAEMONS.values())
         _SHARED_DAEMONS.clear()
@@ -53,66 +50,11 @@ def clear_probe_cache() -> None:
         daemon.close()
 
 
-def _resolve_candidate_path(candidate: str) -> str | None:
-    expanded = str(Path(candidate).expanduser())
-    executable = shutil.which(expanded)
-    if not executable:
-        return None
-    try:
-        return str(Path(executable).resolve())
-    except OSError:
-        return None
-
-
-def _probe_capability(executable: str) -> bool:
-    try:
-        info = Path(executable).stat()
-    except OSError:
-        return False
-    cache_key = (executable, info.st_mtime_ns, info.st_size)
-    with _PROBE_LOCK:
-        cached = _PROBE_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-    capable = False
-    try:
-        result = CompileCancellation().run(
-            [executable, "reader-compile", "--help"],
-            input=None,
-            cwd=None,
-            timeout=PROBE_TIMEOUT_SECONDS,
-        )
-        capable = result.returncode == 0 and PROTOCOL_VERSION in (result.stdout + "\n" + result.stderr)
-    except (OSError, subprocess.SubprocessError):
-        capable = False
-    with _PROBE_LOCK:
-        _PROBE_CACHE[cache_key] = capable
-    return capable
-
-
 def resolve_compile_executable(explicit: str | None = None, *, allow_default: bool = False) -> str | None:
     """Resolve a `reader-compile-v1`-capable `flow-engine` path, or None if unavailable."""
-    candidates: list[str] = []
-    if explicit:
-        candidates.append(explicit)
-    else:
-        for env_var in ("FLOW_TEST_ENGINE", "FLOW_ENGINE_PATH"):
-            value = os.environ.get(env_var)
-            if value:
-                candidates.append(value)
-                break
-        if not candidates and allow_default:
-            from flow_reader.services.edit_location import resolve_engine
-            try:
-                candidates.append(resolve_engine(None))
-            except ValueError:
-                return None
-
-    for candidate in candidates:
-        resolved = _resolve_candidate_path(candidate)
-        if resolved and _probe_capability(resolved):
-            return resolved
-    return None
+    return resolve_capable_engine(
+        explicit, "reader-compile", PROTOCOL_VERSION, allow_default=allow_default, describe=True,
+    )
 
 
 def shared_compile_daemon(explicit: str | None = None, *, allow_default: bool = False) -> "ResidentCompileDaemon | None":
@@ -290,6 +232,7 @@ class ResidentCompileDaemon:
         *,
         timeout: float,
         cancellation: CompileCancellation | None = None,
+        validate=None,
     ) -> dict:
         if cancellation is not None:
             cancellation.check()
@@ -387,10 +330,16 @@ class ResidentCompileDaemon:
                 raise ResidentCompileError("Mismatched response frame from reader-compile")
 
             rotate_after = bool(response.get("restartRecommended"))
-            if not response.get("ok"):
+            if response.get("ok") is not True:
                 raise ResidentCompileError(
                     str(response.get("error") or "flow-engine reader-compile rejected request")
                 )
+            if validate is not None:
+                try:
+                    validate(response)
+                except ResidentCompileError:
+                    self._kill_current_process()
+                    raise
             return response
         finally:
             if rotate_after:
@@ -478,10 +427,23 @@ class ResidentCompileDaemon:
             "normalizedOutputPath": str(normalized_output),
             "validateOnly": bool(validate_only),
         }
+        def validate(response):
+            code = response.get("returncode")
+            if type(code) is not int:
+                raise ResidentCompileError("reader-compile returned an invalid status")
+            if code == 0:
+                try:
+                    validate_normalized_artifact(
+                        normalized_output, response.get("revision"), response.get("auditReport"),
+                    )
+                except HtmlKernelError as error:
+                    raise ResidentCompileError(str(error)) from error
+
         response = self._send_transaction(
             payload,
             timeout=request.timeout,
             cancellation=request.cancellation,
+            validate=validate,
         )
         returncode = int(response.get("returncode", 1))
         stderr = str(response.get("stderr") or "")
@@ -490,9 +452,6 @@ class ResidentCompileDaemon:
         audit_seconds = round((response.get("auditMillis") or 0) / 1000.0, 3)
         revision = response.get("revision")
         audit_report = response.get("auditReport")
-        if returncode == 0:
-            if not normalized_output.is_file() or not isinstance(revision, str) or not isinstance(audit_report, dict):
-                raise ResidentCompileError("reader-compile compile-and-audit returned incomplete audit metadata")
         result = CompileResult(
             returncode=returncode,
             stderr=stderr,

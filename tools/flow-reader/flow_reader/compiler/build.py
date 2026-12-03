@@ -75,6 +75,9 @@ def compile_document_source_map(project: Project, output: Path, dependencies, ba
                                 baseline_passages=None) -> dict:
     """Compile optional correspondence with the same inputs as an ordinary document."""
     try:
+        executor = selected_compile_executor(project)
+        if executor is not project.execute:
+            project = replace(project, execute=executor)
         if cancellation is not None:
             cancellation.check()
         if request is not None:

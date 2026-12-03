@@ -128,6 +128,8 @@ if args[1:2] == ["serve"]:
             norm_path.parent.mkdir(parents=True, exist_ok=True)
             norm_path.write_text(html, encoding="utf-8")
             rev = __import__("hashlib").sha256(html.encode("utf-8")).hexdigest()
+            if MODE == "tampered-audit":
+                rev = "0" * 64
             report = {{
                 "elements": {{"html": 1, "body": 1, "p": 1}},
                 "missingLinkTargets": [],
@@ -284,6 +286,22 @@ class ResidentCompilerContractTests(unittest.TestCase):
                         compile_project(project, out, map_sources=False)
                 finally:
                     daemon.close()
+
+    def test_fused_audit_rejects_unbound_output_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            engine = _make_mock_engine(work, "tampered-audit")
+            packages = work / "packages"
+            packages.mkdir()
+            (work / "main.typ").write_text("A paragraph.")
+            daemon = ResidentCompileDaemon(str(engine))
+            self.addCleanup(daemon.close)
+            project = Project(work, Path("main.typ"), packages, execute=daemon)
+            output = work / "out"
+            with self.assertRaisesRegex(ResidentCompileError, "output hash mismatch"):
+                compile_project(project, output, map_sources=False)
+            self.assertFalse((output / "document.html").exists())
+            self.assertIsNone(daemon._process)
 
     def test_cancellation_terminates_worker_process_group_and_recovers(self):
         with tempfile.TemporaryDirectory() as tmp:
