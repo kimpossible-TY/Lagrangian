@@ -5506,8 +5506,8 @@
         ]
       },
       {
-        "revision": "87f3e16c152be9f82335e6143d61e5dcef598446",
-        "baseRevision": "e057ceae1e99a32c7eb9c9a1d23616aee68ef9da",
+        "revision": "44f6952928c387fcaa2658f62ba39e84358adb76",
+        "baseRevision": "a9a7455f3900f2219bd4c290dac484e73441cc78",
         "files": [
           {
             "path": "docs/tinymist/dev/web-computation.typ",
