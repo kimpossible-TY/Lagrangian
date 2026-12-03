@@ -20,3 +20,13 @@ Offline snapshot publication SHALL reuse resources whose content identity matche
 - **WHEN** the previous committed snapshot contains a matching section content hash or an asset at the same content-addressed URL
 - **THEN** the service worker SHALL use that cached response while populating the staging snapshot
 - **AND** it SHALL commit the pointer only after all resources and the final inventory identity check succeed.
+
+### Requirement: Browser compiler availability follows accepted server state
+
+The Reader SHALL reflect whether the server offers browser compilation.
+
+#### Scenario: A managed server disables browser compilation
+
+- **WHEN** Reader state explicitly indicates the browser compiler is disabled
+- **THEN** the Viewer SHALL show Low with the setting disabled, hide browser compiler diagnostics and avoid contacting the browser compiler
+- **AND** the saved preference SHALL be restored when a server enables browser compilation.

@@ -24,12 +24,14 @@ let unavailable = false;
 let stateRequests = 0;
 let sectionRequests = 0;
 let savedSelection;
+let compilerRequests = 0;
 function documentManifest(revision = "r1", documentID = "book", startedAt = 1) {
   return {
     revision,
     documentID,
     service: { pid: 10, startedAt },
     sections: [{ id: "section-0" }],
+    ...(patchOnly ? { browserCompilerEnabled: false } : {}),
     outline: [],
     anchors: {},
     blocks: Object.fromEntries(
@@ -52,6 +54,7 @@ const server = createServer(async (request, response) => {
       response.writeHead(503).end();
       return;
     }
+    if (path === "api/compiler/config") compilerRequests++;
     if (path === "api/state") {
       stateRequests++;
       payload = JSON.stringify({ ...manifest, exitCode: 0, contentGatePassed: true });
@@ -134,9 +137,21 @@ try {
         });
         await phase("ready");
       };
+      if (patchOnly)
+        await page.addInitScript(() =>
+          localStorage.setItem("flow-reader:/:compiler-enabled", "true"),
+        );
+      const beforeCompilerRequests = compilerRequests;
       await page.goto(`http://127.0.0.1:${server.address().port}/`);
       await ready();
       if (patchOnly) {
+        check(
+          "managed server disables the saved High setting without probing compiler assets",
+          (await page.locator("#reader-compute-level").isDisabled()) &&
+            (await page.locator("#reader-compute-level").inputValue()) === "0" &&
+            (await page.locator("#reader-compiler-diagnostics").evaluate((node) => node.hidden)) &&
+            compilerRequests === beforeCompilerRequests,
+        );
         manifest = documentManifest("r3-patch-before", "book", 4);
         manifest.sections[0].contentHash = "a".repeat(16);
         await wake();

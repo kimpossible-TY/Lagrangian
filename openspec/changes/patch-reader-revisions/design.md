@@ -5,3 +5,5 @@ The continuous-section owner resolves a compatible mounted slice against the inc
 The service worker reads the previous committed manifest and copies matching section responses into revision-qualified keys in the staging cache. Content-addressed assets use their existing keys. Manifest and state are freshly committed after the final inventory identity check.
 
 The server includes a bounded advisory section delta for the most recent accepted revision change. The manifest remains authoritative. A separate Rust serving plane depends on measured transport bottlenecks after these changes.
+
+Reader state advertises browser compiler availability. The Viewer disables the High setting and hides browser compiler diagnostics before opening a worker connection on a server that has disabled browser compilation, while retaining the saved setting.

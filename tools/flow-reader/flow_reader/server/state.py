@@ -685,6 +685,7 @@ class ReaderState:
                    "editorAttachments": 1,
                   "originalURL": self.original_url, "development": self.allow_incomplete,
                   "semanticCanvases": self.project.semantic_canvases,
+                  "browserCompilerEnabled": self.compiler_pool is not None,
                   "graphics": self.graphics, "canvases": self.canvases, "decorations": self.decorations}
             if getattr(self, "changed_sections", None) is not None:
                 result["changedSections"] = self.changed_sections
