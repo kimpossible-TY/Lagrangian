@@ -8,17 +8,30 @@ import { createServer } from "node:http";
 const playwright = await import(process.env.FLOW_READER_PLAYWRIGHT_MODULE || "playwright");
 const web = new URL("../web/", import.meta.url);
 const assets = JSON.parse(await readFile(new URL("assets.json", web), "utf8"));
+const patchOnly = process.argv.includes("--patch-only");
+const equation = patchOnly
+  ? `<div class="flow-equation" id="equation" data-reader-key="equation">
+    <math display="block"><mfrac><mi>x</mi><mn>2</mn></mfrac></math>
+    </div>`
+  : "";
+if (patchOnly) {
+  const mathjax = "vendor/mathjax-4.1.3/";
+  const mathAssets = JSON.parse(await readFile(new URL(mathjax + "manifest.json", web), "utf8"));
+  for (const file of Object.keys(mathAssets.files)) assets[mathjax + file] = mathjax + file;
+}
 let manifest;
 let unavailable = false;
 let stateRequests = 0;
 let sectionRequests = 0;
 let savedSelection;
+let compilerRequests = 0;
 function documentManifest(revision = "r1", documentID = "book", startedAt = 1) {
   return {
     revision,
     documentID,
     service: { pid: 10, startedAt },
     sections: [{ id: "section-0" }],
+    ...(patchOnly ? { browserCompilerEnabled: false } : {}),
     outline: [],
     anchors: {},
     blocks: Object.fromEntries(
@@ -27,11 +40,16 @@ function documentManifest(revision = "r1", documentID = "book", startedAt = 1) {
   };
 }
 function body() {
-  return `<html lang="en"><body>${Array.from(
+  const styles = patchOnly
+    ? `<style>#reader-document { overflow-anchor: none; }
+       ${manifest.revision === "r3-patch-after" ? "#paragraph-19 { padding-bottom: 50px; }" : ""}
+       </style>`
+    : "";
+  return `<html lang="en"><head>${styles}</head><body>${Array.from(
     { length: 50 },
     (_, i) =>
       `<p id="paragraph-${i}" data-reader-key="paragraph-${i}">Passage ${i}: The reader preserves this exact selected text through a connection interruption. ${i === 49 ? manifest.revision + " " + manifest.documentID : "Reading stays at the same location."}</p>`,
-  ).join("")}</body></html>`;
+  ).join("")}${equation}</body></html>`;
 }
 const server = createServer(async (request, response) => {
   try {
@@ -41,6 +59,7 @@ const server = createServer(async (request, response) => {
       response.writeHead(503).end();
       return;
     }
+    if (path === "api/compiler/config") compilerRequests++;
     if (path === "api/state") {
       stateRequests++;
       payload = JSON.stringify({ ...manifest, exitCode: 0, contentGatePassed: true });
@@ -123,8 +142,93 @@ try {
         });
         await phase("ready");
       };
+      if (patchOnly)
+        await page.addInitScript(() =>
+          localStorage.setItem("flow-reader:/:compiler-enabled", "true"),
+        );
+      const beforeCompilerRequests = compilerRequests;
       await page.goto(`http://127.0.0.1:${server.address().port}/`);
       await ready();
+      if (patchOnly) {
+        check(
+          "managed server disables the saved High setting without probing compiler assets",
+          (await page.locator("#reader-compute-level").isDisabled()) &&
+            (await page.locator("#reader-compute-level").inputValue()) === "0" &&
+            (await page.locator("#reader-compiler-diagnostics").evaluate((node) => node.hidden)) &&
+            compilerRequests === beforeCompilerRequests,
+        );
+        manifest = documentManifest("r3-patch-before", "book", 4);
+        manifest.sections[0].contentHash = "a".repeat(16);
+        await wake();
+        await page.waitForFunction(() =>
+          document.querySelector("#paragraph-49").textContent.includes("r3-patch-before"),
+        );
+        await page.evaluate(() => document.querySelector("#equation").scrollIntoView());
+        await page.waitForSelector("#equation .flow-math-view mjx-container", {
+          state: "attached",
+        });
+        await page.evaluate(() => {
+          const node = document.querySelector("#paragraph-20");
+          scrollBy(0, node.getBoundingClientRect().top - 72);
+          const range = document.createRange();
+          range.setStart(node.firstChild, 12);
+          range.setEnd(node.firstChild, 52);
+          getSelection().removeAllRanges();
+          getSelection().addRange(range);
+          globalThis.recoveryTest = {
+            selected: getSelection().toString(),
+            equation: document.querySelector("#equation .flow-math-view mjx-container"),
+            edited: document.querySelector("#paragraph-49"),
+            anchor: node,
+            anchorTop: node.getBoundingClientRect().top,
+          };
+        });
+        manifest = documentManifest("r3-patch-after", "book", 4);
+        manifest.sections[0].contentHash = "b".repeat(16);
+        await wake();
+        await phase("selection-held");
+        check(
+          "a selected passage defers applying the changed section",
+          await page.evaluate(
+            () =>
+              getSelection().toString() === recoveryTest.selected &&
+              recoveryTest.edited === document.querySelector("#paragraph-49"),
+          ),
+        );
+        await page.evaluate(() => getSelection().removeAllRanges());
+        await wake();
+        await page.waitForFunction(() =>
+          document.querySelector("#paragraph-49").textContent.includes("r3-patch-after"),
+        );
+        await ready();
+        const observed = await page.evaluate(() => ({
+          equationPreserved:
+            recoveryTest.equation ===
+            document.querySelector("#equation .flow-math-view mjx-container"),
+          editedReplaced: recoveryTest.edited !== document.querySelector("#paragraph-49"),
+          anchorPreserved: recoveryTest.anchor === document.querySelector("#paragraph-20"),
+          anchorDelta: recoveryTest.anchor.getBoundingClientRect().top - recoveryTest.anchorTop,
+          cssApplied:
+            getComputedStyle(document.querySelector("#paragraph-19")).paddingBottom === "50px",
+        }));
+        assert.deepEqual(
+          { ...observed, anchorDelta: Math.abs(observed.anchorDelta) < 2 },
+          {
+            equationPreserved: true,
+            editedReplaced: true,
+            anchorPreserved: true,
+            anchorDelta: true,
+            cssApplied: true,
+          },
+          "revision styles and a changed block preserve the live MathJax and reading anchor",
+        );
+        checks++;
+
+        assert.deepEqual(errors, []);
+        console.log(`PASS ${engine} incremental Reader revision`);
+        await context.close();
+        continue;
+      }
       await page.evaluate(() => {
         const node = document.querySelector("#paragraph-20");
         scrollBy(0, node.getBoundingClientRect().top - 110);

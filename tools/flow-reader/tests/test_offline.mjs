@@ -24,11 +24,13 @@ class MemoryCaches {
   }
 }
 
-function fixture() {
+function fixture({ versionedResources = false } = {}) {
   const caches = new MemoryCaches();
   let revision = "r1";
   let generation = 0;
   let fail = null;
+  const requests = [];
+  const asset = versionedResources ? `${"a".repeat(64)}.svg` : "figure.svg";
   const snapshot = new OfflineSnapshots({
     caches,
     base,
@@ -36,15 +38,25 @@ function fixture() {
     nonce: () => String(++generation),
     fetch: async (url) => {
       const path = url.slice(base.length);
+      requests.push(path);
       if (fail?.(path)) return new Response("unavailable", { status: 409 });
       if (path === "api/offline")
         return Response.json({
           state: { documentID: "book", revision, offline: true, service: { pid: 1 } },
-          manifest: { documentID: "book", revision, sections: [{ id: "one" }, { id: "two" }] },
+          manifest: {
+            documentID: "book",
+            revision,
+            sections: versionedResources
+              ? [
+                  { id: "one", contentHash: "a".repeat(16) },
+                  { id: "two", contentHash: (revision === "r1" ? "b" : "c").repeat(16) },
+                ]
+              : [{ id: "one" }, { id: "two" }],
+          },
           resources: [
             `api/sections/one?revision=${revision}`,
             `api/sections/two?revision=${revision}`,
-            "api/assets/figure.svg",
+            `api/assets/${asset}`,
           ],
         });
       return new Response(`${revision}:${path}`);
@@ -53,6 +65,8 @@ function fixture() {
   return {
     caches,
     snapshot,
+    requests,
+    asset,
     revision: (value) => {
       revision = value;
     },
@@ -84,6 +98,21 @@ test("failed section download preserves last complete pointer and removes stagin
   assert.deepEqual(await f.snapshot.pointer(), before);
   assert.equal((await f.caches.keys()).filter((name) => name.includes("snapshot")).length, 1);
   assert.equal(await f.snapshot.match(base + "api/sections/one?revision=r2"), undefined);
+});
+
+test("copies matching section and digest-addressed asset into the new snapshot", async () => {
+  const f = fixture({ versionedResources: true });
+  await f.snapshot.save();
+  f.requests.length = 0;
+  f.revision("r2");
+  await f.snapshot.save();
+  assert.deepEqual(f.requests, ["api/offline", "api/sections/two?revision=r2", "api/offline"]);
+  const section = await f.snapshot.match(base + "api/sections/one?revision=r2");
+  assert.equal(await section.text(), "r1:api/sections/one?revision=r1");
+  assert.equal(
+    await (await f.snapshot.match(base + `api/assets/${f.asset}`)).text(),
+    `r1:api/assets/${f.asset}`,
+  );
 });
 
 test("quota failure during pointer publication cannot discard the accepted cache", async () => {

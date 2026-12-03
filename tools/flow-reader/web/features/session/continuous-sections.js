@@ -19,28 +19,61 @@ export function cacheSection(cache, key, html, rttMs) {
   while (cache.size > sectionCacheLimit(rttMs)) cache.delete(cache.keys().next().value);
 }
 
-/** Only unchanged ready content in the same contiguous slice can keep its DOM. */
-export function reusableSectionSlice(previous, next, entries, loadedFootnoteSections = []) {
-  if (!previous || previous.documentID !== next.documentID || !entries.length) return false;
+/** Find a compatible mounted slice and the ready sections that need fresh HTML. */
+export function sectionRevisionPlan(previous, next, entries, loadedFootnoteSections = []) {
+  if (!previous || previous.documentID !== next.documentID || !entries.length) return null;
+  const beforeByID = new Map(previous.sections.map((section) => [section.id, section]));
+  const nextByID = new Map(next.sections.map((section) => [section.id, section]));
   for (const id of loadedFootnoteSections) {
-    const before = previous.sections.find((item) => item.id === id);
-    const after = next.sections.find((item) => item.id === id);
-    if (!before?.contentHash || before.contentHash !== after?.contentHash) return false;
+    const before = beforeByID.get(id);
+    if (!before?.contentHash || before.contentHash !== nextByID.get(id)?.contentHash) return null;
   }
   const ordered = [...entries].sort((a, b) => a.index - b.index);
   const first = next.sections.findIndex(
     (item) => item.id === previous.sections[ordered[0].index]?.id,
   );
-  if (first < 0 || !ordered.some((entry) => entry.ready)) return false;
-  return ordered.every((entry, offset) => {
+  if (first < 0 || !ordered.some((entry) => entry.ready)) return null;
+  const changed = [];
+  for (const [offset, entry] of ordered.entries()) {
     const before = previous.sections[entry.index];
     const after = next.sections[first + offset];
-    return (
-      entry.index === ordered[0].index + offset &&
-      before?.id === after?.id &&
-      (!entry.ready || Boolean(before.contentHash && before.contentHash === after.contentHash))
-    );
+    if (entry.index !== ordered[0].index + offset || !before || before.id !== after?.id)
+      return null;
+    if (!entry.ready) continue;
+    if (!before.contentHash || !after.contentHash) return null;
+    if (before.contentHash !== after.contentHash) changed.push(after.id);
+  }
+  return changed;
+}
+
+export function reusableSectionSlice(previous, next, entries, loadedFootnoteSections = []) {
+  return sectionRevisionPlan(previous, next, entries, loadedFootnoteSections)?.length === 0;
+}
+
+/** Keep exact prepared blocks connected while inserting and removing their neighbors. */
+export function patchSectionBlocks(section, fragment, fingerprints) {
+  const retained = new Map();
+  for (const node of section.children) {
+    const fingerprint = fingerprints.get(node);
+    if (fingerprint !== undefined) retained.set(node.dataset.readerKey, node);
+  }
+  const desired = [...fragment.childNodes].map((node) => {
+    const fingerprint = fingerprints.get(node);
+    if (fingerprint === undefined) return node;
+    const previous = retained.get(node.dataset.readerKey);
+    if (previous && fingerprints.get(previous) === fingerprint) {
+      retained.delete(node.dataset.readerKey);
+      return previous;
+    }
+    return node;
   });
+  const keep = new Set(desired);
+  for (const node of [...section.childNodes]) if (!keep.has(node)) node.remove();
+  let cursor = section.firstChild;
+  for (const node of desired) {
+    if (node === cursor) cursor = cursor.nextSibling;
+    else section.insertBefore(node, cursor);
+  }
 }
 
 // Transport sections form one reading flow. Only distant, unselected sections
@@ -107,6 +140,24 @@ export class ContinuousSections {
     this.observer.observe(this.after);
     this.observer.observe(entry.node);
     this.updateBoundaries();
+  }
+
+  revisionPlan(manifest, dependencies) {
+    return sectionRevisionPlan(this.manifest, manifest, [...this.entries.values()], dependencies);
+  }
+
+  patchRevision(manifest, html, fingerprints) {
+    this.mutate(() => {
+      // Preparing a new shell can apply styles and change the old DOM's geometry.
+      const patches = [...this.entries.values()]
+        .filter((entry) => entry.ready && html.has(entry.node.dataset.readerSection))
+        .map(({ node }) => [
+          node,
+          this.prepare(html.get(node.dataset.readerSection), node.dataset.readerSection),
+        ]);
+      this.adoptManifest(manifest);
+      for (const [node, content] of patches) patchSectionBlocks(node, content, fingerprints);
+    });
   }
 
   adoptManifest(manifest) {

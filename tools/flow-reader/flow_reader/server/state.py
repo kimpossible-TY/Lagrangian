@@ -105,6 +105,7 @@ class ReaderState:
         self.decorations = {}
         self.bundle = None
         self.section_compressed = {}
+        self.changed_sections = None
         self.asset_snapshots = OrderedDict()
         self.asset_compressed_snapshots = OrderedDict()
         self.manifest_json = None
@@ -349,6 +350,15 @@ class ReaderState:
             cancellation = self._cancel_source_map_recovery()
             self.report = report
             if accepted:
+                if self.bundle and self.revision != report["revision"]:
+                    before = {item["id"]: item.get("contentHash")
+                              for item in self.bundle.manifest["sections"]}
+                    after = {item["id"]: item.get("contentHash")
+                             for item in bundle.manifest["sections"]}
+                    changed = sorted(identifier for identifier in before.keys() | after.keys()
+                                     if identifier not in before or identifier not in after
+                                     or before[identifier] != after[identifier])
+                    self.changed_sections = changed if len(changed) <= 8 else None
                 self.dependencies = set(active_deps)
                 self.document = document
                 self.compressed = compressed
@@ -681,7 +691,10 @@ class ReaderState:
                    "editorAttachments": 1,
                   "originalURL": self.original_url, "development": self.allow_incomplete,
                   "semanticCanvases": self.project.semantic_canvases,
+                  "browserCompilerEnabled": self.compiler_pool is not None,
                   "graphics": self.graphics, "canvases": self.canvases, "decorations": self.decorations}
+            if getattr(self, "changed_sections", None) is not None:
+                result["changedSections"] = self.changed_sections
             packages = self.project.packages
         result["viewer"] = self.viewer_capabilities(packages)
         return result
