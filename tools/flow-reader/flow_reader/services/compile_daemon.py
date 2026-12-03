@@ -322,6 +322,8 @@ class ResidentCompileDaemon:
                             raise ResidentCompileError("flow-engine reader-compile response exceeded size bound")
                         newline = buffer.find(b"\n")
                         if newline >= 0:
+                            if newline + 1 != len(buffer):
+                                raise ResidentCompileError("Extra bytes after reader-compile response")
                             raw_line = bytes(buffer[:newline])
                             break
             except (CompileCancelled, subprocess.TimeoutExpired, OSError, ResidentCompileError):

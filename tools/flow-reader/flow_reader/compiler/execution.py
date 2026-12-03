@@ -199,10 +199,14 @@ def local_compile(request: CompileRequest) -> CompileResult:
                            for rel, data in request.overlays}
             overlay_root = (work / "overlay-root").resolve()
             if effective_entry is not None:
-                rel_entry = (effective_root / effective_entry).resolve().relative_to(effective_root)
+                entry_path = effective_root / effective_entry
+                resolved_entry = entry_path.resolve()
+                rel_entry = resolved_entry.relative_to(effective_root)
+                if entry_path.is_relative_to(effective_root) and ".." not in entry_path.parts:
+                    rel_entry = entry_path.relative_to(effective_root)
                 # Typst canonicalizes its entry before checking the compiler root.
                 if rel_entry not in overlay_map:
-                    overlay_map[rel_entry] = (effective_root / rel_entry).read_bytes()
+                    overlay_map[rel_entry] = resolved_entry.read_bytes()
                 effective_entry = overlay_root / rel_entry
             shadow_sources(effective_root, overlay_root, overlay_map)
             effective_root = overlay_root
