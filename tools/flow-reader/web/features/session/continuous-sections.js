@@ -147,14 +147,15 @@ export class ContinuousSections {
   }
 
   patchRevision(manifest, html, fingerprints) {
-    const patches = [...this.entries.values()]
-      .filter((entry) => entry.ready && html.has(entry.node.dataset.readerSection))
-      .map(({ node }) => [
-        node,
-        this.prepare(html.get(node.dataset.readerSection), node.dataset.readerSection),
-      ]);
-    this.adoptManifest(manifest);
     this.mutate(() => {
+      // Preparing a new shell can apply styles and change the old DOM's geometry.
+      const patches = [...this.entries.values()]
+        .filter((entry) => entry.ready && html.has(entry.node.dataset.readerSection))
+        .map(({ node }) => [
+          node,
+          this.prepare(html.get(node.dataset.readerSection), node.dataset.readerSection),
+        ]);
+      this.adoptManifest(manifest);
       for (const [node, content] of patches) patchSectionBlocks(node, content, fingerprints);
     });
   }

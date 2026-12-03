@@ -40,7 +40,12 @@ function documentManifest(revision = "r1", documentID = "book", startedAt = 1) {
   };
 }
 function body() {
-  return `<html lang="en"><body>${Array.from(
+  const styles = patchOnly
+    ? `<style>#reader-document { overflow-anchor: none; }
+       ${manifest.revision === "r3-patch-after" ? "#paragraph-19 { padding-bottom: 50px; }" : ""}
+       </style>`
+    : "";
+  return `<html lang="en"><head>${styles}</head><body>${Array.from(
     { length: 50 },
     (_, i) =>
       `<p id="paragraph-${i}" data-reader-key="paragraph-${i}">Passage ${i}: The reader preserves this exact selected text through a connection interruption. ${i === 49 ? manifest.revision + " " + manifest.documentID : "Reading stays at the same location."}</p>`,
@@ -163,8 +168,8 @@ try {
           state: "attached",
         });
         await page.evaluate(() => {
-          const node = document.querySelector("#paragraph-47");
-          scrollBy(0, node.getBoundingClientRect().top - 110);
+          const node = document.querySelector("#paragraph-20");
+          scrollBy(0, node.getBoundingClientRect().top - 72);
           const range = document.createRange();
           range.setStart(node.firstChild, 12);
           range.setEnd(node.firstChild, 52);
@@ -196,18 +201,28 @@ try {
           document.querySelector("#paragraph-49").textContent.includes("r3-patch-after"),
         );
         await ready();
-        check(
-          "a changed section retains rendered MathJax and its reading anchor while replacing the edit",
-          await page.evaluate(
-            () =>
-              recoveryTest.equation ===
-                document.querySelector("#equation .flow-math-view mjx-container") &&
-              recoveryTest.edited !== document.querySelector("#paragraph-49") &&
-              recoveryTest.anchor === document.querySelector("#paragraph-47") &&
-              Math.abs(recoveryTest.anchor.getBoundingClientRect().top - recoveryTest.anchorTop) <
-                2,
-          ),
+        const observed = await page.evaluate(() => ({
+          equationPreserved:
+            recoveryTest.equation ===
+            document.querySelector("#equation .flow-math-view mjx-container"),
+          editedReplaced: recoveryTest.edited !== document.querySelector("#paragraph-49"),
+          anchorPreserved: recoveryTest.anchor === document.querySelector("#paragraph-20"),
+          anchorDelta: recoveryTest.anchor.getBoundingClientRect().top - recoveryTest.anchorTop,
+          cssApplied:
+            getComputedStyle(document.querySelector("#paragraph-19")).paddingBottom === "50px",
+        }));
+        assert.deepEqual(
+          { ...observed, anchorDelta: Math.abs(observed.anchorDelta) < 2 },
+          {
+            equationPreserved: true,
+            editedReplaced: true,
+            anchorPreserved: true,
+            anchorDelta: true,
+            cssApplied: true,
+          },
+          "revision styles and a changed block preserve the live MathJax and reading anchor",
         );
+        checks++;
 
         assert.deepEqual(errors, []);
         console.log(`PASS ${engine} incremental Reader revision`);
