@@ -5,7 +5,7 @@
 //! cleanup, `comemo` generation eviction, and optional fused in-memory HTML
 //! normalization and content auditing via `tinymist-reader-html`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -23,8 +23,8 @@ use tinymist::world::package::RegistryPathMapper;
 use tinymist::world::system::{SystemUniverseBuilder, TypstSystemUniverse, TypstSystemWorld};
 use tinymist::world::vfs::{FileChangeSet, Vfs, system::SystemAccessModel};
 use tinymist_reader_html::{
-    AuditReport, MappedSourceRange, SourceCarriersInput, SourceMapBlockEntry, assign_block_ids,
-    extract_passages, extract_source_map, normalize_and_audit, separate_assets, sha256_hex,
+    AuditReport, CarrierSourceRange, SourceCarriersInput, extract_source_map, normalize_and_audit,
+    sha256_hex,
 };
 use tinymist_std::ImmutPath;
 use tinymist_std::typst::{TypstHtmlDocument, TypstPagedDocument};
@@ -33,7 +33,7 @@ use typst::foundations::{Bytes, Dict, IntoValue};
 use typst::syntax::{FileId, Source, Span, SyntaxKind};
 use typst::utils::LazyHash;
 use typst::{Features, World};
-use typst_html::{HtmlElement, HtmlNode};
+use typst_html::{HtmlAttr, HtmlElement, HtmlNode, tag};
 
 /// Protocol identifier advertised by `flow-engine reader-compile --help` and `capability`.
 pub const PROTOCOL_VERSION: &str = "reader-compile-v1";
@@ -651,7 +651,7 @@ impl ResidentCompilerServer {
             .preliminary_map_path
             .as_ref()
             .filter(|_| fuse_audit && prepared_overlays.is_empty() && !req.validate_only);
-        let mut preliminary = HashMap::new();
+        let mut preliminary = None;
         let (ok, diagnostics, raw_html_or_pdf, depended_paths) = {
             let mut guard = ShadowCleanupGuard::new(&mut slot.universe);
             if let Some(source_text) = &req.source {
@@ -670,12 +670,22 @@ impl ResidentCompilerServer {
                 if html_target {
                     let compiled = CompilationTask::<TypstHtmlDocument>::execute(&world);
                     append_diagnostics(&mut diagnostics, "warning", &compiled.warnings);
-                    compiled.output.and_then(|doc| {
-                        if preliminary_path.is_some() {
-                            preliminary = preliminary_spans(doc.root(), &world, &root);
+                    compiled.output.and_then(|mut doc| {
+                        let options = typst_html::HtmlOptions::default();
+                        let html = typst_html::html(&doc, &options)?;
+                        if preliminary_path.is_some() && !html.contains(PRELIMINARY_ATTRIBUTE) {
+                            let carriers = preliminary_spans(
+                                Arc::make_mut(&mut doc).root_mut(),
+                                &world,
+                                &root,
+                            );
+                            if !carriers.ranges.is_empty()
+                                && let Ok(annotated) = typst_html::html(&doc, &options)
+                            {
+                                preliminary = Some((annotated, carriers));
+                            }
                         }
-                        typst_html::html(&doc, &typst_html::HtmlOptions::default())
-                            .map(EitherArtifact::Html)
+                        Ok(EitherArtifact::Html(html))
                     })
                 } else {
                     let compiled = CompilationTask::<TypstPagedDocument>::execute(&world);
@@ -757,11 +767,13 @@ impl ResidentCompilerServer {
                 .expect("checked normalizedOutputPath");
             write_atomic_or_direct(norm_out, audited.html.as_bytes())?;
             if let Some(path) = preliminary_path {
-                let mapping = if preliminary.is_empty() || !audited.report.content_gate_passed {
-                    BTreeMap::new()
-                } else {
-                    verified_preliminary_map(&audited.html, preliminary).unwrap_or_default()
-                };
+                let mapping = preliminary
+                    .filter(|_| audited.report.content_gate_passed)
+                    .and_then(|(annotated, carriers)| {
+                        extract_source_map(&audited.html, &annotated, &carriers, false).ok()
+                    })
+                    .map(|result| result.source_map)
+                    .unwrap_or_default();
                 write_atomic_or_direct(path, &serde_json::to_vec(&mapping)?)?;
             }
             Ok(DaemonResponse {
@@ -819,17 +831,24 @@ impl ResidentCompilerServer {
     }
 }
 
-type SpanCandidates = HashMap<String, Option<MappedSourceRange>>;
+const PRELIMINARY_ATTRIBUTE: &str = "data-flow-preliminary-source";
+const MAX_PRELIMINARY_RANGES: usize = 256;
 
 fn preliminary_spans(
-    element: &HtmlElement,
+    element: &mut HtmlElement,
     world: &TypstSystemWorld,
     root: &Path,
-) -> SpanCandidates {
+) -> SourceCarriersInput {
     let mut files = HashMap::new();
-    let mut candidates = HashMap::new();
-    collect_plain_spans(element, world, root, &mut files, &mut candidates);
-    candidates
+    let mut carriers = SourceCarriersInput {
+        attribute: PRELIMINARY_ATTRIBUTE.to_owned(),
+        navigation_attribute: "data-flow-unused-preliminary-navigation".to_owned(),
+        ranges: Default::default(),
+        navigation_sources: Default::default(),
+        annotated_normalized: false,
+    };
+    collect_plain_spans(element, world, root, &mut files, &mut carriers);
+    carriers
 }
 
 struct SavedSource {
@@ -889,17 +908,25 @@ impl SavedSource {
 }
 
 fn collect_plain_spans(
-    element: &HtmlElement,
+    element: &mut HtmlElement,
     world: &TypstSystemWorld,
     root: &Path,
     files: &mut HashMap<FileId, Option<SavedSource>>,
-    candidates: &mut SpanCandidates,
+    carriers: &mut SourceCarriersInput,
 ) {
-    let tag = element.tag.resolve();
-    if matches!(tag.as_ref(), "nav" | "math" | "svg" | "head") {
+    if carriers.ranges.len() >= MAX_PRELIMINARY_RANGES {
         return;
     }
-    if matches!(tag.as_ref(), "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
+    let name = element.tag.resolve();
+    let note_targets = HtmlAttr::intern("data-flow-targets").expect("valid attribute");
+    if matches!(
+        name.as_ref(),
+        "nav" | "math" | "svg" | "head" | "script" | "style"
+    ) || element.attrs.get(note_targets).is_some()
+    {
+        return;
+    }
+    if matches!(name.as_ref(), "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
         let mut children = element
             .children
             .iter()
@@ -907,17 +934,26 @@ fn collect_plain_spans(
         if let Some(HtmlNode::Text(text, span)) = children.next()
             && children.next().is_none()
             && !text.is_empty()
+            && let Some(range) = saved_text_range(text, *span, world, root, files)
         {
-            candidates
-                .entry(text.to_string())
-                .and_modify(|candidate| *candidate = None)
-                .or_insert_with(|| saved_text_range(text, *span, world, root, files));
+            let id = carriers.ranges.len().to_string();
+            let marker_attr = HtmlAttr::intern(PRELIMINARY_ATTRIBUTE).expect("valid marker");
+            let edge_attr = HtmlAttr::intern("data-flow-source-edge").expect("valid marker edge");
+            let marker = |edge| {
+                let mut span = HtmlElement::new(tag::span);
+                span.attrs.push(marker_attr, id.as_str());
+                span.attrs.push(edge_attr, edge);
+                HtmlNode::Element(span)
+            };
+            element.children.insert(0, marker("start"));
+            element.children.push(marker("end"));
+            carriers.ranges.insert(id, range);
         }
         return;
     }
-    for child in &element.children {
+    for child in element.children.make_mut() {
         if let HtmlNode::Element(child) = child {
-            collect_plain_spans(child, world, root, files, candidates);
+            collect_plain_spans(child, world, root, files, carriers);
         }
     }
 }
@@ -928,7 +964,7 @@ fn saved_text_range(
     world: &TypstSystemWorld,
     root: &Path,
     files: &mut HashMap<FileId, Option<SavedSource>>,
-) -> Option<MappedSourceRange> {
+) -> Option<CarrierSourceRange> {
     let id = span.id()?;
     let file = files
         .entry(id)
@@ -941,41 +977,13 @@ fn saved_text_range(
     }
     let start = file.char_offset(bytes.start)?;
     let length = text.chars().count();
-    Some(MappedSourceRange {
+    Some(CarrierSourceRange {
         path: file.path.to_str()?.to_owned(),
         source_hash: file.digest.clone(),
         start,
         end: start + length,
         kind: "text".to_owned(),
-        text_start: 0,
-        text_end: length,
     })
-}
-
-fn verified_preliminary_map(
-    html: &str,
-    mut candidates: SpanCandidates,
-) -> Result<BTreeMap<String, SourceMapBlockEntry>> {
-    let keyed = assign_block_ids(&separate_assets(html)?.0)?;
-    let passages = extract_passages(&keyed, None, "")?;
-    let mut seen = HashMap::new();
-    for passage in &passages {
-        *seen.entry(passage.text.as_str()).or_insert(0usize) += 1;
-    }
-    Ok(passages
-        .iter()
-        .filter(|passage| seen.get(passage.text.as_str()) == Some(&1))
-        .filter_map(|passage| {
-            let range = candidates.remove(&passage.text)??;
-            Some((
-                passage.key.clone(),
-                SourceMapBlockEntry {
-                    text: passage.text.clone(),
-                    ranges: vec![range],
-                },
-            ))
-        })
-        .collect())
 }
 
 enum EitherArtifact {

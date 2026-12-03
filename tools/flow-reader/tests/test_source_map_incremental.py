@@ -59,21 +59,29 @@ class IncrementalSourceMapTests(unittest.TestCase):
                 reference = replace(project, execute=compile_cold)
                 cache = source_map.SourceCarrierCache()
                 output = root / "output"
-                for index in range(3):
+                for index in range(4):
                     if index == 1:
                         child.write_text("Edited 한글 prose and $y^3$.\n")
                     if index == 2:
                         entry.write_text("= Overview <overview>\n\nA standalone paragraph.\n")
                         child.unlink()
+                    if index == 3:
+                        entry.write_text(
+                            '#html.elem("div", attrs: ("data-flow-targets": "[]"))[#html.elem("p")[Shared sentence.]]\n\n'
+                            '*Shared sentence.*\n\nA standalone paragraph.\n'
+                        )
                     with self.subTest(index=index):
                         report = compile_project(resident, output, map_sources=False)
                         self.assertTrue(report["contentGatePassed"])
-                        if index == 2:
+                        if index >= 2:
                             self.assertTrue(report.get("sourceMapProvisional"), report)
                             self.assertEqual(report["sourceMapStatus"], "partial")
-                            self.assertIn("A standalone paragraph.",
-                                          [part["text"] for part in report["sourceMap"].values()])
+                            texts = [part["text"] for part in report["sourceMap"].values()]
+                            self.assertIn("A standalone paragraph.", texts)
+                            if index == 3:
+                                self.assertNotIn("Shared sentence.", texts)
                         baseline = (output / "document.html").read_text()
+                        self.assertNotIn("data-flow-preliminary-source", baseline)
                         options = dict(timestamp=report["compileInputs"]["timestamp"],
                                        system_fonts=report["compileInputs"]["systemFonts"])
                         expected = compile_document_source_map(
