@@ -23,6 +23,7 @@ from flow_reader.compiler.execution import (
 from flow_reader.compiler.packages import package_cache_root
 
 PROTOCOL_VERSION = "reader-compile-v1"
+SOURCE_MAP_OPERATION = "compile-source-map"
 PROBE_TIMEOUT_SECONDS = 10
 DEFAULT_IDLE_TIMEOUT_SECONDS = 300.0
 DEFAULT_MAX_UNIVERSES = 4
@@ -31,7 +32,7 @@ POLL_SLICE_SECONDS = 0.05
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 _PROBE_LOCK = threading.Lock()
-_PROBE_CACHE: dict[tuple[str, int, int], bool] = {}
+_PROBE_CACHE: dict[tuple[str, int, int], frozenset[str]] = {}
 
 _SHARED_LOCK = threading.Lock()
 _SHARED_DAEMONS: dict[str, "ResidentCompileDaemon"] = {}
@@ -63,30 +64,45 @@ def _resolve_candidate_path(candidate: str) -> str | None:
         return None
 
 
-def _probe_capability(executable: str) -> bool:
+def _probe_capabilities(executable: str) -> frozenset[str]:
     try:
         info = Path(executable).stat()
     except OSError:
-        return False
+        return frozenset()
     cache_key = (executable, info.st_mtime_ns, info.st_size)
     with _PROBE_LOCK:
         cached = _PROBE_CACHE.get(cache_key)
     if cached is not None:
         return cached
-    capable = False
+    capabilities = frozenset()
     try:
-        result = CompileCancellation().run(
-            [executable, "reader-compile", "--help"],
-            input=None,
-            cwd=None,
+        cancellation = CompileCancellation()
+        result = cancellation.run(
+            [executable, "reader-compile", "capability"], input=None, cwd=None,
             timeout=PROBE_TIMEOUT_SECONDS,
         )
-        capable = result.returncode == 0 and PROTOCOL_VERSION in (result.stdout + "\n" + result.stderr)
+        if result.returncode == 0:
+            try:
+                payload = json.loads(result.stdout)
+                operations = payload.get("operations") if isinstance(payload, dict) else None
+                if (isinstance(operations, list) and payload.get("protocol") == PROTOCOL_VERSION
+                        and all(isinstance(operation, str) for operation in operations)):
+                    capabilities = frozenset([PROTOCOL_VERSION, *operations])
+            except ValueError:
+                pass
+        if not capabilities:
+            help_result = cancellation.run(
+                [executable, "reader-compile", "--help"], input=None, cwd=None,
+                timeout=PROBE_TIMEOUT_SECONDS,
+            )
+            if (help_result.returncode == 0
+                    and PROTOCOL_VERSION in (help_result.stdout + "\n" + help_result.stderr)):
+                capabilities = frozenset([PROTOCOL_VERSION])
     except (OSError, subprocess.SubprocessError):
-        capable = False
+        pass
     with _PROBE_LOCK:
-        _PROBE_CACHE[cache_key] = capable
-    return capable
+        _PROBE_CACHE[cache_key] = capabilities
+    return capabilities
 
 
 def resolve_compile_executable(explicit: str | None = None, *, allow_default: bool = False) -> str | None:
@@ -109,7 +125,7 @@ def resolve_compile_executable(explicit: str | None = None, *, allow_default: bo
 
     for candidate in candidates:
         resolved = _resolve_candidate_path(candidate)
-        if resolved and _probe_capability(resolved):
+        if resolved and PROTOCOL_VERSION in _probe_capabilities(resolved):
             return resolved
     return None
 
@@ -456,6 +472,10 @@ class ResidentCompileDaemon:
             "normalizedOutputPath": str(normalized_output),
             "validateOnly": bool(validate_only),
         }
+        preliminary_path = None
+        if self.supports_source_maps and not request.overlays and not validate_only:
+            preliminary_path = normalized_output.with_name("preliminary-source-map.json")
+            payload["preliminaryMapPath"] = str(preliminary_path)
         response = self._send_transaction(
             payload,
             timeout=request.timeout,
@@ -471,6 +491,16 @@ class ResidentCompileDaemon:
         if returncode == 0:
             if not normalized_output.is_file() or not isinstance(revision, str) or not isinstance(audit_report, dict):
                 raise ResidentCompileError("reader-compile compile-and-audit returned incomplete audit metadata")
+            if preliminary_path is not None:
+                try:
+                    preliminary = json.loads(preliminary_path.read_text(encoding="utf-8"))
+                    if not isinstance(preliminary, dict):
+                        raise ValueError("Invalid preliminary source-map schema")
+                except (OSError, ValueError) as error:
+                    raise ResidentCompileError("Invalid preliminary source map from resident compiler") from error
+                if preliminary:
+                    audit_report = {**audit_report, "sourceMap": preliminary,
+                                    "sourceMapStatus": "partial", "sourceMapProvisional": True}
         result = CompileResult(
             returncode=returncode,
             stderr=stderr,
@@ -480,6 +510,36 @@ class ResidentCompileDaemon:
             executor="resident",
         )
         return result, revision, audit_report, audit_seconds
+
+    @property
+    def supports_source_maps(self) -> bool:
+        return SOURCE_MAP_OPERATION in _probe_capabilities(self.executable)
+
+    def compile_source_map(self, request, sources, carriers_path, baseline_path, work):
+        """Compile carriers in an isolated warm universe and extract the map in memory."""
+        overlays = []
+        for index, (relative, source) in enumerate(sources.items()):
+            if request.cancellation is not None:
+                request.cancellation.check()
+            path = work / f"carrier-{index}.typ"
+            path.write_text(source, encoding="utf-8")
+            overlays.append({"path": relative.as_posix(), "contentPath": str(path)})
+        output = work / "source-map-result.json"
+        response = self._send_transaction(
+            {
+                **self._build_common_fields(request),
+                "op": SOURCE_MAP_OPERATION,
+                "overlays": overlays,
+                "sourceMap": {
+                    "baselinePath": str(baseline_path),
+                    "carriersPath": str(carriers_path),
+                },
+                "outputPath": str(output),
+            },
+            timeout=request.timeout,
+            cancellation=request.cancellation,
+        )
+        return response, output
 
     def close(self) -> None:
         self.closed = True

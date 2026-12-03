@@ -11,6 +11,7 @@ from html.parser import HTMLParser
 import hashlib
 import json
 import re
+from threading import Lock
 import time
 import uuid
 
@@ -20,25 +21,30 @@ from flow_reader.document.content import MathHtmlEmbedding, namespace_svg_ids, u
 from flow_reader.document.figures import stamp_canvas_identities
 from flow_reader.document.passages import PassageIndex, map_raw_range
 from flow_reader.document.sections import assign_block_ids, separate_assets
+from flow_reader.services.compile_daemon import ResidentCompileDaemon, ResidentCompileError
 from flow_reader.services.html_kernel import resolve_kernel
 
 MAX_RANGES = 100000
+MAX_CACHED_CARRIER_BYTES = 64 * 1024 * 1024
 SOURCE_MAP_TIMEOUT = 180
 
 
 def compile_source_map(project, dependencies, request, baseline, work, *,
-                       baseline_path=None, baseline_passages=None):
+                       baseline_path=None, baseline_passages=None, carrier_cache=None):
     """Build optional correspondence without making carrier failure a compile failure."""
     started = time.monotonic()
-    carriers = SourceCarriers()
     root = project.root.resolve()
-    sources = {path.relative_to(root): carriers.instrument(path)
-               for path in source_paths(project, dependencies)}
-    sources = {path: value for path, value in sources.items() if value is not None}
+    carriers, sources = (carrier_cache or SourceCarrierCache()).prepare(
+        root, source_paths(project, dependencies), request.cancellation,
+    )
+    request = replace(request, timeout=SOURCE_MAP_TIMEOUT, purpose="source-map")
+    executor = project.execute
+    if isinstance(executor, ResidentCompileDaemon) and executor.supports_source_maps:
+        return resident_source_map(executor, request, sources, carriers, baseline, baseline_path, work, started)
     shadow = work / "source-root"
     shadow_sources(root, shadow, sources)
     compile_started = time.monotonic()
-    result = project.execute(replace(request, root=shadow, timeout=SOURCE_MAP_TIMEOUT, purpose="source-map"))
+    result = executor(replace(request, root=shadow))
     compile_seconds = round(time.monotonic() - compile_started, 3)
     if result.returncode or unhandled_warnings(diagnostic_warnings(result.stderr)):
         return {
@@ -90,6 +96,33 @@ def compile_source_map(project, dependencies, request, baseline, work, *,
                 "totalSeconds": round(time.monotonic() - started, 3),
                 "htmlKernel": "python",
             }}
+
+
+def resident_source_map(executor, request, sources, carriers, baseline, baseline_path, work, started):
+    if baseline_path is None:
+        baseline_path = work / "source-map-baseline.html"
+        baseline_path.write_text(baseline, encoding="utf-8")
+    carriers_path = work / "source-map-carriers.json"
+    carriers_path.write_text(json.dumps(carriers.payload(), ensure_ascii=False), encoding="utf-8")
+    response, output = executor.compile_source_map(request, sources, carriers_path, baseline_path, work)
+    compile_seconds = round(response.get("compileMillis", 0) / 1000, 3)
+    extract_seconds = round(response.get("auditMillis", 0) / 1000, 3)
+    if response.get("returncode") != 0 or unhandled_warnings(diagnostic_warnings(response.get("stderr", ""))):
+        result = {"sourceMap": {}, "sourceMapStatus": "compiler-rejected"}
+    else:
+        try:
+            result = carriers.result(json.loads(output.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as error:
+            raise ResidentCompileError("Invalid source map from resident compiler") from error
+        result.pop("complete")
+        result.pop("verified")
+    result["sourceMapTimings"] = {
+        "compileSeconds": compile_seconds,
+        "extractSeconds": extract_seconds,
+        "totalSeconds": round(time.monotonic() - started, 3),
+        "htmlKernel": "resident-rust",
+    }
+    return result
 
 
 def markup_ranges(source, *, invocations=False, include_labels=True):
@@ -367,9 +400,9 @@ def markup_ranges(source, *, invocations=False, include_labels=True):
 class SourceCarriers:
     """Private carrier identities and their original saved source ranges."""
 
-    def __init__(self):
-        self.attribute = "data-flow-source-" + uuid.uuid4().hex
-        self.navigation_attribute = "data-flow-navigation-" + uuid.uuid4().hex
+    def __init__(self, attribute=None, navigation_attribute=None):
+        self.attribute = attribute or "data-flow-source-" + uuid.uuid4().hex
+        self.navigation_attribute = navigation_attribute or "data-flow-navigation-" + uuid.uuid4().hex
         self.ranges = {}
         self.navigation_sources = {}
         self.navigation = []
@@ -377,35 +410,40 @@ class SourceCarriers:
         self.complete = False
 
     def instrument(self, path):
-        raw = path.read_bytes()
-        try:
-            source = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            return None
-        digest = hashlib.sha256(raw).hexdigest()
-        events = []
-        for start, end, kind in markup_ranges(source, invocations=True):
-            if len(self.ranges) + len(self.navigation_sources) >= MAX_RANGES:
-                raise ValueError("Source range carrier limit exceeded")
-            navigation = kind == "invocation"
-            ranges = self.navigation_sources if navigation else self.ranges
-            identifier = str(len(ranges))
-            ranges[identifier] = {"path": str(path), "source_hash": digest,
-                                 "start": start, "end": end, "kind": kind}
-            body = source[start:end]
-            tag = "div" if (kind == "math" and body[1:2].isspace()
-                            and body.rsplit("$", 1)[0][-1:].isspace()) else "span"
-            def edge(name):
-                attribute = self.navigation_attribute if navigation else self.attribute
-                return (f'#html.elem("{tag}", attrs: ({json.dumps(attribute)}: "{identifier}", '
-                        f'"data-flow-source-edge": "{name}"), []);')
-            events.extend(((start, 1, -end, edge("start")), (end, 0, -start, edge("end"))))
-        pieces, previous = [], 0
-        for position, _, _, marker in sorted(events):
-            pieces.extend((source[previous:position], marker))
-            previous = position
-        pieces.append(source[previous:])
-        return "".join(pieces)
+        _, content, ranges, navigation_sources = instrument_source(
+            path, path.read_bytes(), self.attribute, self.navigation_attribute, str(path),
+        )
+        self.register(ranges, navigation_sources)
+        return content
+
+    def register(self, ranges, navigation_sources):
+        if len(self.ranges) + len(self.navigation_sources) + len(ranges) + len(navigation_sources) > MAX_RANGES:
+            raise ValueError("Source range carrier limit exceeded")
+        self.ranges.update(ranges)
+        self.navigation_sources.update(navigation_sources)
+
+    def payload(self):
+        return {
+            "attribute": self.attribute,
+            "navigationAttribute": self.navigation_attribute,
+            "ranges": self.ranges,
+            "navigationSources": self.navigation_sources,
+        }
+
+    def result(self, result):
+        if (not isinstance(result, dict)
+                or result.get("sourceMapStatus") not in {"verified", "partial", "unmapped"}
+                or not isinstance(result.get("sourceMap"), dict)
+                or not isinstance(result.get("sourceNavigationMap"), list)
+                or not isinstance(result.get("complete"), bool)
+                or not isinstance(result.get("verified"), bool)):
+            raise ValueError("Invalid carrier result schema")
+        self.complete = result["complete"]
+        self.verified = result["verified"]
+        self.navigation = result["sourceNavigationMap"]
+        return {key: result[key] for key in (
+            "sourceMapStatus", "sourceMap", "sourceNavigationMap", "complete", "verified",
+        )}
 
     def normalize(self, content):
         """Keep compile-only empty markers native to their exported namespace."""
@@ -449,6 +487,82 @@ class SourceCarriers:
                 and (self.complete or counts[signature(part)] == 2)}
         self.verified = bool(result)
         return result
+
+
+
+class SourceCarrierCache:
+    """Reuse the latest instrumentation per dependency in one reader session."""
+
+    def __init__(self):
+        self.attribute = "data-flow-source-" + uuid.uuid4().hex
+        self.navigation_attribute = "data-flow-navigation-" + uuid.uuid4().hex
+        self._files = {}
+        self._lock = Lock()
+
+    def prepare(self, root, paths, cancellation=None):
+        carriers = SourceCarriers(self.attribute, self.navigation_attribute)
+        sources, records = {}, {}
+        budget = MAX_CACHED_CARRIER_BYTES
+        with self._lock:
+            for path in paths:
+                if cancellation is not None:
+                    cancellation.check()
+                raw = path.read_bytes()
+                digest = hashlib.sha256(raw).hexdigest()
+                relative = path.relative_to(root)
+                record = self._files.get(path)
+                if record is None or record[0] != digest:
+                    record = instrument_source(
+                        path, raw, self.attribute, self.navigation_attribute, relative.as_posix(),
+                        digest=digest,
+                    )
+                _, content, ranges, navigation_sources = record
+                carriers.register(ranges, navigation_sources)
+                if content is not None:
+                    sources[relative] = content
+                # Allow for Python's widest Unicode storage per character.
+                cost = 4 * len(content or "")
+                if cost <= budget:
+                    records[path] = record
+                    budget -= cost
+            self._files = records
+        return carriers, sources
+
+
+def instrument_source(path, raw, attribute, navigation_attribute, identity, *, digest=None):
+    digest = digest or hashlib.sha256(raw).hexdigest()
+    try:
+        source = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return digest, None, {}, {}
+    # A file uses the same marker ids regardless of dependency order. The full
+    # digest avoids aliases between files without maintaining a path registry.
+    file_tag = hashlib.sha256(identity.encode()).hexdigest()
+    events, ranges, navigation_sources = [], {}, {}
+    for index, (start, end, kind) in enumerate(markup_ranges(source, invocations=True)):
+        if index >= MAX_RANGES:
+            raise ValueError("Source range carrier limit exceeded")
+        identifier = f"{file_tag}_{index}"
+        navigation = kind == "invocation"
+        target = navigation_sources if navigation else ranges
+        target[identifier] = {"path": str(path), "source_hash": digest,
+                              "start": start, "end": end, "kind": kind}
+        body = source[start:end]
+        tag = "div" if (kind == "math" and body[1:2].isspace()
+                        and body.rsplit("$", 1)[0][-1:].isspace()) else "span"
+        marker_attribute = navigation_attribute if navigation else attribute
+
+        def edge(name):
+            return (f'#html.elem("{tag}", attrs: ({json.dumps(marker_attribute)}: "{identifier}", '
+                    f'"data-flow-source-edge": "{name}"), []);')
+
+        events.extend(((start, 1, -end, edge("start")), (end, 0, -start, edge("end"))))
+    pieces, previous = [], 0
+    for position, _, _, marker in sorted(events):
+        pieces.extend((source[previous:position], marker))
+        previous = position
+    pieces.append(source[previous:])
+    return digest, "".join(pieces), ranges, navigation_sources
 
 
 _NAV_EXCLUDED_TAGS = frozenset({"nav", "svg", "math"})

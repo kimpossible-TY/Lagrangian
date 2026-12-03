@@ -75,7 +75,7 @@ def document_request(project: Project, output: Path, *, geometry=None, canvases=
 def compile_document_source_map(project: Project, output: Path, dependencies, baseline: str | None, *,
                                 request=None, work=None, timestamp=None, system_fonts=None,
                                 cancellation=None, baseline_path: Path | None = None,
-                                baseline_passages=None) -> dict:
+                                baseline_passages=None, carrier_cache=None) -> dict:
     """Compile optional correspondence with the same inputs as an ordinary document."""
     try:
         if cancellation is not None:
@@ -87,7 +87,7 @@ def compile_document_source_map(project: Project, output: Path, dependencies, ba
                 request = replace(request, cancellation=cancellation)
             return compile_source_map(
                 project, dependencies, request, baseline, work,
-                baseline_path=baseline_path, baseline_passages=baseline_passages,
+                baseline_path=baseline_path, baseline_passages=baseline_passages, carrier_cache=carrier_cache,
             )
         with document_request(project, output, timestamp=timestamp,
                               system_fonts=system_fonts) as (request, work):
@@ -95,7 +95,7 @@ def compile_document_source_map(project: Project, output: Path, dependencies, ba
                 request = replace(request, cancellation=cancellation)
             return compile_source_map(
                 project, dependencies, request, baseline, work,
-                baseline_path=baseline_path, baseline_passages=baseline_passages,
+                baseline_path=baseline_path, baseline_passages=baseline_passages, carrier_cache=carrier_cache,
             )
     except (HtmlKernelError, ResidentCompileError):
         raise
@@ -219,7 +219,8 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
             if map_sources and report["contentGatePassed"] and all(
                     value is None for value in (geometry, canvases, decorations)):
                 sm_started = time.monotonic()
-                mapped = compile_document_source_map(project, output, dependencies, content,
+                source_project = replace(project, execute=executor)
+                mapped = compile_document_source_map(source_project, output, dependencies, content,
                                                      request=request, work=work,
                                                      cancellation=cancellation,
                                                      baseline_path=work / "document.html")
@@ -227,7 +228,9 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
                 if sm_timings:
                     timings["sourceMap"] = sm_timings
                 timings["sourceMapSeconds"] = round(time.monotonic() - sm_started, 3)
-                report.update(mapped)
+                if mapped.get("sourceMap") or not report.get("sourceMapProvisional"):
+                    report.update(mapped)
+                report.pop("sourceMapProvisional", None)
             report["revision"] = revision
         else:
             report["contentGatePassed"] = False
