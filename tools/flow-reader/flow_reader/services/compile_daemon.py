@@ -43,6 +43,17 @@ class ResidentCompileError(ValueError):
     """Fail-closed error from a selected `reader-compile-v1`-capable engine."""
 
 
+def validate_compile_response(response):
+    for field in ("returncode", "compileMillis", "auditMillis"):
+        value = response.get(field)
+        if (value is not None or field == "returncode") and (type(value) is not int or value < 0):
+            raise ResidentCompileError(f"reader-compile returned invalid {field}")
+    dependencies = response.get("dependencies")
+    if (not isinstance(response.get("stderr"), str) or not isinstance(dependencies, list)
+            or not all(isinstance(path, str) for path in dependencies)):
+        raise ResidentCompileError("reader-compile returned invalid diagnostics or dependencies")
+
+
 def clear_probe_cache() -> None:
     """Clear cached capability probes and shared test daemons."""
     clear_engine_probe_cache()
@@ -332,17 +343,23 @@ class ResidentCompileDaemon:
                 self._kill_current_process()
                 raise ResidentCompileError("Mismatched response frame from reader-compile")
 
-            rotate_after = bool(response.get("restartRecommended"))
-            if response.get("ok") is not True:
+            rotate_after = response.get("restartRecommended", False)
+            ok = response.get("ok")
+            if type(ok) is not bool or type(rotate_after) is not bool:
+                self._kill_current_process()
+                raise ResidentCompileError("Invalid response flags from reader-compile")
+            if not ok:
                 raise ResidentCompileError(
                     str(response.get("error") or "flow-engine reader-compile rejected request")
                 )
-            if validate is not None:
-                try:
+            try:
+                if payload["op"] in {"compile", "compile-and-audit", "compile-source-map"}:
+                    validate_compile_response(response)
+                if validate is not None:
                     validate(response)
-                except ResidentCompileError:
-                    self._kill_current_process()
-                    raise
+            except ResidentCompileError:
+                self._kill_current_process()
+                raise
             return response
         finally:
             if rotate_after:
@@ -391,24 +408,27 @@ class ResidentCompileDaemon:
                 **self._build_common_fields(request),
                 "outputPath": str(out_path),
             }
+            artifact = None
+
+            def read_artifact(response):
+                nonlocal artifact
+                if response["returncode"] == 0:
+                    try:
+                        artifact = out_path.read_bytes()
+                    except OSError as error:
+                        raise ResidentCompileError("reader-compile succeeded without readable outputPath") from error
+
             response = self._send_transaction(
                 payload,
                 timeout=request.timeout,
                 cancellation=request.cancellation,
+                validate=read_artifact,
             )
-            returncode = int(response.get("returncode", 1))
-            stderr = str(response.get("stderr") or "")
-            deps = tuple(str(item) for item in (response.get("dependencies") or ()))
-            artifact = None
-            if returncode == 0:
-                if not out_path.is_file():
-                    raise ResidentCompileError("reader-compile succeeded without writing outputPath")
-                artifact = out_path.read_bytes()
             return CompileResult(
-                returncode=returncode,
-                stderr=stderr,
+                returncode=response["returncode"],
+                stderr=response["stderr"],
                 artifact=artifact,
-                dependencies=deps,
+                dependencies=tuple(response["dependencies"]),
                 elapsed_seconds=time.monotonic() - started,
                 executor="resident",
             )
@@ -438,10 +458,7 @@ class ResidentCompileDaemon:
 
         def validate(response):
             nonlocal preliminary
-            code = response.get("returncode")
-            if type(code) is not int:
-                raise ResidentCompileError("reader-compile returned an invalid status")
-            if code == 0:
+            if response["returncode"] == 0:
                 try:
                     validate_normalized_artifact(
                         normalized_output, response.get("revision"), response.get("auditReport"),
@@ -463,9 +480,6 @@ class ResidentCompileDaemon:
             cancellation=request.cancellation,
             validate=validate,
         )
-        returncode = int(response.get("returncode", 1))
-        stderr = str(response.get("stderr") or "")
-        deps = tuple(str(item) for item in (response.get("dependencies") or ()))
         compile_seconds = round((response.get("compileMillis") or 0) / 1000.0, 3)
         audit_seconds = round((response.get("auditMillis") or 0) / 1000.0, 3)
         revision = response.get("revision")
@@ -474,10 +488,10 @@ class ResidentCompileDaemon:
             audit_report = {**audit_report, "sourceMap": preliminary,
                             "sourceMapStatus": "partial", "sourceMapProvisional": True}
         result = CompileResult(
-            returncode=returncode,
-            stderr=stderr,
+            returncode=response["returncode"],
+            stderr=response["stderr"],
             artifact=None,
-            dependencies=deps,
+            dependencies=tuple(response["dependencies"]),
             elapsed_seconds=compile_seconds or (time.monotonic() - started),
             executor="resident",
         )
@@ -488,7 +502,7 @@ class ResidentCompileDaemon:
         operations = engine_operations(self.executable, "reader-compile", PROTOCOL_VERSION, describe=True)
         return SOURCE_MAP_OPERATION in (operations or ())
 
-    def compile_source_map(self, request, sources, carriers_path, baseline_path, work):
+    def compile_source_map(self, request, sources, carriers, baseline_path, work):
         """Compile carriers in an isolated warm universe and extract the map in memory."""
         overlays = []
         for index, (relative, source) in enumerate(sources.items()):
@@ -498,6 +512,18 @@ class ResidentCompileDaemon:
             path.write_text(source, encoding="utf-8")
             overlays.append({"path": relative.as_posix(), "contentPath": str(path)})
         output = work / "source-map-result.json"
+        carriers_path = work / "source-map-carriers.json"
+        carriers_path.write_text(json.dumps(carriers.payload(), ensure_ascii=False), encoding="utf-8")
+        mapping = None
+
+        def validate(response):
+            nonlocal mapping
+            if response["returncode"] == 0:
+                try:
+                    mapping = carriers.result(json.loads(output.read_text(encoding="utf-8")))
+                except (OSError, ValueError) as error:
+                    raise ResidentCompileError("Invalid source map from resident compiler") from error
+
         response = self._send_transaction(
             {
                 **self._build_common_fields(request),
@@ -511,8 +537,9 @@ class ResidentCompileDaemon:
             },
             timeout=request.timeout,
             cancellation=request.cancellation,
+            validate=validate,
         )
-        return response, output
+        return response, mapping
 
     def close(self) -> None:
         self.closed = True
