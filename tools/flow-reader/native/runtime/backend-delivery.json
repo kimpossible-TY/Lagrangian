@@ -5045,6 +5045,37 @@
             "sha256": "9e15cffce64d22b00cc1d2041e17858c5ca72c43966176a303187f33c6a5972a"
           }
         ]
+      },
+      {
+        "revision": "5a991816048ba2d6b2eb7f5a68780f56aaabd085",
+        "baseRevision": "9e7e834f9decb522036a270b7172f4bf930d2a7e",
+        "files": [
+          {
+            "path": "openspec/changes/accept-reader-layout-warnings/.openspec.yaml",
+            "baseSHA256": null,
+            "sha256": "c52bfa31539e92018f33587cc2945196ba2b1cd8be306e9a016a269a75d3a7c5"
+          },
+          {
+            "path": "openspec/changes/accept-reader-layout-warnings/design.md",
+            "baseSHA256": null,
+            "sha256": "ba0a2d19dc37e9c7aeaef26b6826248e0045c7bab4b59a6626899bd8b4685348"
+          },
+          {
+            "path": "openspec/changes/accept-reader-layout-warnings/proposal.md",
+            "baseSHA256": null,
+            "sha256": "381b3a48110e70ed4e26895e4814f3ddb55783cb35efa3ad9b999348c1a05d21"
+          },
+          {
+            "path": "openspec/changes/accept-reader-layout-warnings/specs/reader-html-kernel/spec.md",
+            "baseSHA256": null,
+            "sha256": "4643d70ade1b81813c85c4921d54810ea594925c416229f4eea9e152565c66df"
+          },
+          {
+            "path": "openspec/changes/accept-reader-layout-warnings/tasks.md",
+            "baseSHA256": null,
+            "sha256": "6bc6c26046905db973040e7d29b6b7da3b2efc91b68ce46382366ee94290e015"
+          }
+        ]
       }
     ]
   }
