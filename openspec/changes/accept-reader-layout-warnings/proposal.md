@@ -4,7 +4,7 @@ Projects with successful Typst HTML exports can be unavailable when their only c
 
 ## What Changes
 
-- Accept unknown font family warnings and ignored HTML export warnings for `flush` and `scale`.
+- Accept unknown font family warnings and ignored HTML export warnings for `flush`.
 - Preserve rejection of errors, other unhandled warnings, and structural audit failures.
 
 ## Capabilities

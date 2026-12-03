@@ -2,7 +2,7 @@
 
 ### Requirement: HTML font and layout warnings
 
-The HTML compiler audit SHALL permit warnings beginning with `unknown font family: ` and the exact warnings `flush was ignored during HTML export` and `scale was ignored during HTML export`. The Rust kernel and Python Reader SHALL classify these warnings consistently for initial compilation and incremental updates.
+The HTML compiler audit SHALL permit warnings beginning with `unknown font family: ` and the exact warning `flush was ignored during HTML export`. The Rust kernel and Python Reader SHALL classify these warnings consistently for initial compilation and incremental updates.
 
 #### Scenario: Valid document with font fallback or ignored layout
 

@@ -4,4 +4,6 @@ The HTML Reader checks compiler diagnostics and document structure before publis
 
 ## Decisions
 
-Extend both audit implementations with exact matches for the ignored `flush` and `scale` warnings and a prefix match for `unknown font family: `. The existing diagnostic extraction and structural audit apply to the compiled output. HTML may display substitute fonts, unscaled content, or different spacing.
+Extend both audit implementations with exact matches for the ignored `flush` warnings and a prefix match for `unknown font family: `. The existing diagnostic extraction and structural audit apply to the compiled output. HTML may display substitute fonts or different spacing.
+
+Keep the `scale` warning fatal because Typst can omit its entire body, including mathematics.
