@@ -1209,3 +1209,8 @@ The resident PDF timestamps, package cache freshness, and renderer shutdown corr
 `ca33079a2d9fc38ba2716526eb262796e27b4dba` →
 `4b0bbf62799738ec50d7e6ac6cc42c2f3de510e2`.
 preserve PDF export options and invalidate changed managed inputs
+
+The CLI shadow root entry containment correction registers 1 paths from
+`5cef48d3af50af704df5ad90de2259e8efa18fae` →
+`c41a134180c4653f49dcefcaefd2d0c72d7538a9`.
+materialize the original entry when an overlay changes a different source file
