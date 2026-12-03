@@ -1174,3 +1174,8 @@ The resident Reader compiler recovery correction registers 7 paths from
 `f8bc3cec4b19dde1265ed3145a60d5305af4c8fa` →
 `0f9dd1f9125c872d94cd7ffc00923466ed8dea9d`.
 Disk observations are refreshed before compilation, failed universes are replaced, and pipe writes honor the request deadline.
+
+The resident Reader compiler validation correction registers 11 paths from
+`8d999c42b04ea49f91f07523193aaebe7ac6113e` →
+`0199ae550a136e67a873cde9813270956269b234`.
+Managed services resolve the installed engine before assigning a worker, and fused audits verify the report and normalized bytes before publishing.
