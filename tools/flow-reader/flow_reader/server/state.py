@@ -12,7 +12,8 @@ from flow_reader.compiler.build import compile_document_source_map, compile_proj
 from flow_reader.compiler.execution import CompileCancellation, CompileCancelled
 from flow_reader.compiler.inputs import artifact_signature, input_fingerprint, source_signature
 from flow_reader.compiler.project import document_identity
-from flow_reader.document.sections import attach_source_map, split_document
+from flow_reader.document.sections import BodyIndex, attach_source_map, split_document
+from flow_reader.errors import RevisionChanged
 from flow_reader.rendering.service import DynamicRenderer
 from flow_reader.services.codex_context import FocusStore
 from flow_reader.services.selection import SelectionActions
@@ -22,6 +23,7 @@ from flow_reader.services.edit_location import SharedEditLocation
 from flow_reader.services.source_history import source_snapshots
 from flow_reader.services.source_mapping import edit_location
 from flow_reader.services.accepted_snapshot import AcceptedSnapshot
+from flow_reader.services.chapter_flow import ChapterFlowStore, resolve_flow_map
 from flow_reader.services.cross_project_refs import CatalogAvailability, PreviewImportCache
 from flow_reader.services.html_kernel import resolve_kernel
 from flow_reader.services.home_shared import atomic_write_bytes
@@ -57,6 +59,9 @@ class ReaderState:
                  browser_compiler=None, chat_provider=None, chat_data=None,
                  source_map_retry_delay=0.0):
         self.project = project
+        self.flow = ChapterFlowStore(project.root)
+        self._flow_cache = None
+        self._flow_lock = threading.RLock()
         self.output = output
         self.original_url = original_url
         self.allow_incomplete = allow_incomplete
@@ -233,6 +238,12 @@ class ReaderState:
                     source_nav_map=source_navigation_map,
                     work_dir=Path(temporary),
                 )
+            # Older kernels carry labels in HTML but not split-document metadata.
+            for section, content in bundle.documents.items():
+                index = BodyIndex(content.decode("utf-8"))
+                index.feed(index.source)
+                for label, (target, _) in index.flow_labels.items():
+                    bundle.flow_labels.setdefault(label, {"target": target, "section": section})
             bundle.manifest["documentID"] = self.document_id
             bundle.manifest["service"] = self.focus.service
             edit_stamp = self.shared_edit.stamp()
@@ -650,12 +661,16 @@ class ReaderState:
 
     def public(self):
         self.refresh_shared_change()
+        with self._flow_lock:
+            self.flow.refresh()
+            flow_token = self.flow.token
         with self.lock:
             result = {key: self.report.get(key) for key in (
                 "exitCode", "contentGatePassed", "unsupported", "compilerLossWarnings",
                 "elapsedSeconds", "compiledAt", "sourceMapStatus",
             )} | {"revision": self.revision, "compiling": self.compiling,
                   "documentID": self.document_id,
+                  "flowToken": flow_token,
                   "changeToken": (self.bundle.manifest.get("lastChange") or {}).get("token") if self.bundle else None,
                   "service": self.focus.service,
                    "editorServer": self.editor_server,
@@ -666,6 +681,57 @@ class ReaderState:
             packages = self.project.packages
         result["viewer"] = self.viewer_capabilities(packages)
         return result
+
+    def flow_payload(self, requested_revision=None):
+        with self.lock, self._flow_lock:
+            if self.bundle is None:
+                return None
+            if requested_revision is not None and requested_revision != self.revision:
+                raise RevisionChanged("Document revision changed; refresh state")
+            # Flow is read-only metadata for the last accepted document, which
+            # remains readable while a replacement is compiling. The resolver
+            # excludes source spans whose hash differs from the bytes it reads,
+            # retaining accepted labels/outline when saved sources are stale.
+            snapshot = AcceptedSnapshot(self.revision, self.bundle,
+                                        frozenset(self.accepted_dependencies),
+                                        self.source_stamp, self.accepted_inputs)
+            self.flow.refresh()
+            if self.flow.token is None:
+                self._flow_cache = None
+                return None
+            status = self.report.get("sourceMapStatus")
+            key = (snapshot.revision, status, self.flow.token)
+            allow_source_ranges = True
+            try:
+                current = snapshot.current(self)
+            except OSError:
+                current = allow_source_ranges = False
+            if current and self._flow_cache is not None and self._flow_cache[0] == key:
+                return self._flow_cache[1:]
+            self._flow_cache = None
+            payload, cacheable = resolve_flow_map(
+                self.project, snapshot.dependencies, snapshot.bundle,
+                self.flow.data, flow_token=self.flow.token, source_map_status=status,
+                allow_source_ranges=allow_source_ranges)
+            if current and cacheable:
+                try:
+                    current = snapshot.current(self)
+                except OSError:
+                    # Inputs became unverifiable during projection. Return only
+                    # accepted labels/outline, without re-reading source files.
+                    current = False
+                    payload, cacheable = resolve_flow_map(
+                        self.project, snapshot.dependencies, snapshot.bundle,
+                        self.flow.data, flow_token=self.flow.token, source_map_status=status,
+                        allow_source_ranges=False)
+            # JSON permits escaped lone surrogates; preserve them as escapes
+            # rather than failing UTF-8 encoding of otherwise valid flow input.
+            data = json.dumps(payload, ensure_ascii=True).encode("utf-8")
+            compressed = gzip.compress(data, compresslevel=6, mtime=0)
+            etag = 'W/"' + hashlib.sha256(data).hexdigest() + '"'
+            if current and cacheable:
+                self._flow_cache = (key, data, compressed, etag)
+            return data, compressed, etag
 
     def viewer_capabilities(self, packages=None):
         return {"name": "Lagrangian Web Viewer",
