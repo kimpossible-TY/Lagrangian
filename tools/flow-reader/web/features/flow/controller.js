@@ -1,5 +1,6 @@
 import { buildFlowIndex, FlowExpansionState, tokenizeFlowText, formatFlowFooter } from './model.js';
 import { ReaderTransport } from '../session/transport.js';
+import { overlayOpen } from '../navigation/reading-navigation.js';
 
 const headingSelector = 'h1[id],h2[id],h3[id],h4[id],h5[id],h6[id],[role="heading"][id]';
 
@@ -39,7 +40,7 @@ export class FlowController {
     this.expansion = new FlowExpansionState();
     this.items = new Map();
     this.branches = new Map();
-    this.collapsedBranches = new Set();
+    this.wantOpen = false;
     this.inertElements = new Map();
     const listen = (target, name, callback, options = {}) =>
       target.addEventListener(name, callback, { ...options, signal: this.listeners.signal });
@@ -49,10 +50,10 @@ export class FlowController {
     listen(this.opener, 'click', () => {
       if (this.openerAnchor) readingPosition.restore(this.openerAnchor);
       this.openerAnchor = null;
-      this.setOpen(this.drawer.hidden);
+      this.setOpen(this.drawer.hidden, { restoreFocus: true });
     });
-    listen(this.closeButton, 'click', () => this.setOpen(false));
-    listen(this.drawer.querySelector('.reader-drawer-scrim'), 'click', () => this.setOpen(false));
+    listen(this.closeButton, 'click', () => this.setOpen(false, { restoreFocus: true }));
+    listen(this.drawer.querySelector('.reader-drawer-scrim'), 'click', () => this.setOpen(false, { restoreFocus: true }));
     listen(this.sectionToggle, 'click', () => this.setMenu(this.sectionMenu.hidden));
     listen(doc, 'keydown', (event) => this.keydown(event));
     listen(doc, 'focusin', (event) => {
@@ -96,24 +97,40 @@ export class FlowController {
     const identity = JSON.stringify([state.documentID, state.service, state.revision,
       state.offline ? null : state.flowToken, state.sourceMapStatus]);
     if (this.disposed || identity === this.identity) return;
+    const documentChanged = this.state?.documentID !== state.documentID;
     this.identity = identity;
     this.state = { ...state };
-    const reopen = !this.drawer.hidden;
     this.request?.abort();
-    this.clear();
+    if (documentChanged || !state.flowToken || state.offline) this.clear();
     if (!state.flowToken || state.offline || !state.revision) return;
     const request = this.request = new AbortController();
     try {
       const payload = await this.transport.fetch(`api/flow?revision=${encodeURIComponent(state.revision)}`,
         { signal: request.signal, cache: 'no-cache' }, 10000, 'json');
-      if (this.disposed || request.signal.aborted || this.identity !== identity ||
-        payload.available !== true || payload.revision !== state.revision ||
-        payload.flowToken !== state.flowToken || payload.sourceMapStatus !== state.sourceMapStatus) return;
+      if (this.disposed || request.signal.aborted || this.identity !== identity) return;
+      if (payload.available === false) { this.clear(); return; }
+      if (payload.available !== true || payload.revision !== state.revision ||
+        payload.flowToken !== state.flowToken || payload.sourceMapStatus !== state.sourceMapStatus) {
+        this.identity = null;
+        return;
+      }
+      const focused = this.doc.activeElement;
+      const hadFocus = this.drawer.contains(focused);
+      const focusedNode = [...this.items].find(([, item]) => item.button === focused)?.[0];
+      const focusedBranch = [...this.branches].find(([, branch]) => branch.toggle === focused)?.[0];
+      const focusedSection = [...this.sectionMenu.children].indexOf(focused);
+      const sectionId = this.sectionId;
       this.index = buildFlowIndex(payload);
       this.opener.hidden = !this.index.sections.length;
       this.renderSections();
-      this.selectSection(this.index.sections[0]?.indexId);
-      if (reopen) this.setOpen(true);
+      this.sectionId = null;
+      this.selectSection(this.index.sectionById.has(sectionId) ? sectionId : this.index.sections[0]?.indexId);
+      if (hadFocus && !this.drawer.contains(focused)) {
+        const replacement = this.items.get(focusedNode)?.button ?? this.branches.get(focusedBranch)?.toggle ??
+          this.sectionMenu.children[focusedSection] ?? this.closeButton;
+        replacement.focus({ preventScroll: true });
+      }
+      if (this.wantOpen) this.setOpen(true);
       this.schedule();
     } catch {
       if (!this.disposed && this.request === request && this.identity === identity) {
@@ -127,11 +144,10 @@ export class FlowController {
   }
 
   clear() {
-    this.setOpen(false);
+    this.setOpen(false, { preserveIntent: true });
     this.opener.hidden = true;
     this.index = buildFlowIndex(null);
     this.expansion = new FlowExpansionState();
-    this.collapsedBranches.clear();
     this.nodeListeners?.abort();
     this.sectionListeners?.abort();
     this.items.clear();
@@ -154,8 +170,10 @@ export class FlowController {
   updateMode() {
     const mode = this.doc.documentElement.clientWidth >= 1024 ? 'docked' : 'modal';
     if (mode === this.drawer.dataset.mode) return;
+    const wasModal = this.modal;
     this.preservePosition(() => { this.drawer.dataset.mode = mode; });
     this.applyModality();
+    if (wasModal) this.drawer.dispatchEvent(new this.view.Event('close'));
   }
 
   applyModality() {
@@ -177,19 +195,25 @@ export class FlowController {
     }
   }
 
-  setOpen(open) {
+  setOpen(open, { restoreFocus = false, preserveIntent = false } = {}) {
+    if (!preserveIntent) this.wantOpen = open;
     if (open && this.opener.hidden) return;
     if (open === !this.drawer.hidden) return;
+    const wasModal = this.modal;
+    const hadFocus = this.drawer.contains(this.doc.activeElement);
     this.preservePosition(() => { this.drawer.hidden = !open; });
     this.opener.setAttribute('aria-expanded', String(open));
     this.setMenu(false);
     this.applyModality();
-    this.revealToolbar();
-    if (open) this.schedule();
+    if (open) { this.revealToolbar(); this.schedule(); }
     else {
       this.indicator.hidden = true;
-      this.opener.focus({ preventScroll: true });
+      if (restoreFocus && hadFocus && !this.opener.hidden) {
+        this.revealToolbar();
+        this.opener.focus({ preventScroll: true });
+      }
     }
+    if (wasModal && !open) this.drawer.dispatchEvent(new this.view.Event('close'));
   }
 
   setMenu(open) {
@@ -198,11 +222,12 @@ export class FlowController {
   }
 
   keydown(event) {
-    if (this.drawer.hidden || (!this.modal && this.doc.querySelector('dialog[open]'))) return;
+    if (this.drawer.hidden) return;
     if (event.key === 'Escape') {
+      if (!this.modal && (event.defaultPrevented || overlayOpen(this.doc))) return;
       event.preventDefault();
-      if (!this.sectionMenu.hidden) { this.setMenu(false); this.sectionToggle.focus(); }
-      else this.setOpen(false);
+      if (!this.sectionMenu.hidden) { this.setMenu(false); this.sectionToggle.focus({ preventScroll: true }); }
+      else this.setOpen(false, { restoreFocus: true });
     } else if (event.key === 'Tab' && this.modal) {
       const controls = [...this.panel.querySelectorAll('button:not(:disabled),a[href]')]
         .filter((element) => !element.closest('[hidden]'));
@@ -283,18 +308,10 @@ export class FlowController {
       children.id = `reader-flow-branch-${this.branches.size}`;
       toggle.setAttribute('aria-controls', children.id);
       toggle.addEventListener('click', () => {
-        const expanded = toggle.getAttribute('aria-expanded') === 'true';
-        if (node.kind === 'beat') this.expansion.toggle(node.indexId);
-        else if (expanded) {
-          this.expansion.manuallyExpandedIds.delete(node.indexId);
-          this.collapsedBranches.add(node.indexId);
-        } else {
-          this.expansion.manuallyExpandedIds.add(node.indexId);
-          this.collapsedBranches.delete(node.indexId);
-        }
+        this.expansion.toggle(node.indexId, this.index);
         this.paint();
       }, { signal: this.nodeListeners.signal });
-      this.branches.set(node.indexId, { toggle, children, node });
+      this.branches.set(node.indexId, { toggle, children });
       row.append(toggle);
       for (const child of node.children) children.append(this.renderNode(child));
       item.append(children);
@@ -304,15 +321,14 @@ export class FlowController {
 
   async activate(node) {
     if (!node.target) return;
-    const identity = this.identity;
     const ticket = { id: node.indexId };
     this.pendingClick = ticket;
     this.setActive(node.indexId);
-    if (this.modal) this.setOpen(false);
+    if (this.modal) this.setOpen(false, { restoreFocus: true });
     try { await this.navigateAnchor(node.target, true, true); }
     catch { /* Navigation recovery remains owned by the reader. */ }
     finally {
-      if (this.pendingClick === ticket && this.identity === identity) {
+      if (this.pendingClick === ticket) {
         this.pendingClick = null;
         // Keep the clicked item until a subsequent scroll/geometry observation.
         this.paint();
@@ -380,10 +396,8 @@ export class FlowController {
   paint() {
     const active = this.index.nodeById.get(this.activeNodeId);
     const beat = this.index.nodeById.get(this.index.parentBeatById.get(this.activeNodeId));
-    const contains = (node) => node.children?.some((child) => child.indexId === this.activeNodeId || contains(child));
-    for (const [id, { toggle, children, node }] of this.branches) {
-      const expanded = this.expansion.isExpanded(id) || (node.kind !== 'beat' &&
-        !this.collapsedBranches.has(id) && contains(node));
+    for (const [id, { toggle, children }] of this.branches) {
+      const expanded = this.expansion.isExpanded(id);
       children.hidden = !expanded;
       toggle.setAttribute('aria-expanded', String(Boolean(expanded)));
     }

@@ -4,8 +4,11 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import postcss from 'postcss';
-import { overlayOpen } from '../web/features/navigation/reading-navigation.js';
+import { modalFlowOpen, overlayOpen } from '../web/features/navigation/reading-navigation.js';
 import { FlowController } from '../web/features/flow/controller.js';
+import { ContinuousSections } from '../web/features/session/continuous-sections.js';
+import { ReaderSelectionActions } from '../web/features/selection/controller.js';
+import vm from 'node:vm';
 
 const web = new URL('../web/', import.meta.url);
 const read = (path) => readFile(new URL(path, web), 'utf8');
@@ -42,20 +45,30 @@ function setupController(fetchFlow) {
       this.hidden = false;
     }
     append(...nodes) { for (const node of nodes) { node.parentElement = this; this.children.push(node); } }
-    replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+    replaceChildren(...nodes) {
+      for (const child of this.children) child.parentElement = null;
+      this.children = []; this.append(...nodes);
+    }
     get firstChild() { return this.children[0]; }
     get childElementCount() { return this.children.length; }
     setAttribute(key, value) { this.attributes.set(key, value); }
     getAttribute(key) { return this.attributes.get(key) ?? null; }
     removeAttribute(key) { this.attributes.delete(key); }
     querySelector(selector) {
+      if (selector === 'dialog[open], [data-fallback]:not([hidden])') return doc.overlay ?? null;
+      if (selector === '#reader-flow[data-mode="modal"]:not([hidden])') {
+        const drawer = elements.get('#reader-flow');
+        return !drawer?.hidden && drawer?.dataset.mode === 'modal' ? drawer : null;
+      }
+      if (selector === '[popover]:popover-open') return doc.popover ?? null;
       if (!elements.has(selector)) elements.set(selector, new Element());
       return elements.get(selector);
     }
     querySelectorAll() { return []; }
     closest() { return this.hidden ? this : this.parentElement?.closest() ?? null; }
     getBoundingClientRect() { return { top: 100, bottom: 200, left: 50, height: 100 }; }
-    focus() {}
+    contains(node) { return this === node || this.children.some((child) => child.contains(node)); }
+    focus(options) { doc.activeElement = this; this.focusOptions = options; }
     remove() {}
   }
   const doc = new Element();
@@ -65,13 +78,20 @@ function setupController(fetchFlow) {
   doc.createTextNode = (textContent) => Object.assign(new Element(), { textContent });
   const observer = class { observe() {} disconnect() {} };
   doc.defaultView = Object.assign(new EventTarget(), {
-    MutationObserver: observer, ResizeObserver: observer,
+    MutationObserver: observer, ResizeObserver: observer, Event,
     requestAnimationFrame: () => 1, cancelAnimationFrame() {},
     scrollY: 0, innerHeight: 800,
   });
   const article = Object.assign(new Element(), { ownerDocument: doc });
   doc.body.append(article);
-  doc.querySelector('#reader-flow').hidden = true;
+  doc.activeElement = article;
+  const drawer = doc.querySelector('#reader-flow');
+  drawer.hidden = true;
+  const panel = drawer.querySelector('.reader-flow-panel');
+  drawer.append(panel, drawer.querySelector('.reader-drawer-scrim'));
+  for (const id of ['close', 'list', 'section-toggle', 'section-menu', 'footer']) panel.append(doc.querySelector(`#reader-flow-${id}`));
+  doc.querySelector('#reader-flow-section-menu').hidden = true;
+  doc.body.append(doc.querySelector('#reader-flow-open'), drawer);
   const controller = new FlowController({ article, doc, fetchFlow,
     navigateAnchor: async () => {}, readingPosition: { capture: () => null, restore() {} } });
   return { controller, article, doc };
@@ -92,7 +112,9 @@ export async function serveFlowFixture() {
       response.end(`
         import { FlowController } from './features/flow/controller.js';
         import { createReadingPosition } from './features/navigation/reading-position.js';
-        import { overlayOpen } from './features/navigation/reading-navigation.js';
+        import { modalFlowOpen, overlayOpen } from './features/navigation/reading-navigation.js';
+        import { ReaderActivity } from './features/session/activity.js';
+        import { RenderScheduler } from './reader-common/rendering/scheduler.js';
         const article = document.querySelector('#reader-document');
         article.removeAttribute('aria-busy');
         for (let sectionIndex = 0; sectionIndex < 2; sectionIndex++) {
@@ -135,6 +157,38 @@ export async function serveFlowFixture() {
         document.querySelector('#reader-navigation-close').addEventListener('click', () => document.querySelector('#reader-navigation').close());
         globalThis.fixtureState = ${JSON.stringify(state)};
         await flow.update(fixtureState);
+        globalThis.activityResumes = 0;
+        globalThis.renderCount = 0;
+        globalThis.publicationPending = false;
+        globalThis.renderHeld = false;
+        globalThis.exitObservations = [];
+        globalThis.scheduler = new RenderScheduler({
+          blocked: () => modalFlowOpen(document),
+          onBlocked: () => { globalThis.renderHeld = true; },
+          render: () => { globalThis.renderCount++; },
+        });
+        globalThis.activity = new ReaderActivity(document.querySelector('#reader-activity'), {
+          held: () => modalFlowOpen(document) ? 'interaction-held' : null,
+          hasSelection: () => false, releaseSelection() {},
+          resume() {
+            if (modalFlowOpen(document)) return;
+            if (globalThis.publicationPending) {
+              globalThis.publicationPending = false;
+              globalThis.activityResumes++;
+            }
+            if (scheduler.pending) scheduler.request();
+          },
+        });
+        activity.state.update(fixtureState);
+        activity.state.renderedRevision = fixtureState.revision;
+        activity.state.renderedDocumentID = fixtureState.documentID;
+        activity.refresh();
+        document.addEventListener('close', (event) => {
+          if (event.target !== flow.drawer) return;
+          globalThis.exitObservations.push({ blocked: modalFlowOpen(document),
+            modal: flow.drawer.getAttribute('aria-modal'), hidden: flow.drawer.hidden,
+            bubbles: event.bubbles, mode: flow.drawer.dataset.mode });
+        }, true);
         globalThis.fixtureReady = true;
       `);
       return;
@@ -164,6 +218,175 @@ if (process.argv.includes('--serve')) {
   const fixture = await serveFlowFixture();
   console.log(fixture.url);
 } else {
+  test('same-document updates keep modal hold, DOM, focus and user intent through overlap and retries', async (t) => {
+    const { controller: flow, doc } = setupController(async () => ({ ok: true, json: async () => flowPayload }));
+    t.after(() => flow.dispose());
+    await flow.update(state);
+    doc.documentElement.clientWidth = 800;
+    flow.updateMode();
+    flow.setOpen(true);
+    const proof = flow.index.sections[0].nodes[1];
+    flow.setActive(proof.children[1].indexId);
+    const focusedId = proof.children[1].indexId;
+    const focused = flow.items.get(focusedId).button;
+    focused.focus();
+    const originalDOM = flow.list.firstChild;
+    const reveal = t.mock.method(flow, 'revealToolbar');
+    let closeCount = 0;
+    flow.drawer.addEventListener('close', () => closeCount++);
+    const requests = [];
+    flow.fetchFlow = (_url, options) => new Promise((resolve, reject) => requests.push({ resolve, reject, options }));
+    const first = flow.update({ ...state, sourceMapStatus: 'pending' });
+    const nextState = { ...state, revision: 'r2', sourceMapStatus: 'verified' };
+    const second = flow.update(nextState);
+    assert.equal(requests[0].options.signal.aborted, true);
+    assert.equal(flow.modal, true);
+    assert.equal(flow.wantOpen, true);
+    assert.equal(flow.list.firstChild, originalDOM);
+    assert.equal(doc.activeElement, focused);
+    assert.equal(flow.opener.hidden, false);
+    requests[0].resolve({ ok: true, json: async () => ({ ...flowPayload, sourceMapStatus: 'pending' }) });
+    requests[1].reject(new Error('transient failure'));
+    await Promise.all([first, second]);
+    assert.equal(flow.identity, null);
+    assert.equal(flow.modal, true);
+    const retry = flow.update(nextState);
+    requests[2].resolve({ ok: true, json: async () => ({ ...flowPayload, ...nextState }) });
+    await retry;
+    assert.equal(flow.modal, true);
+    assert.equal(flow.wantOpen, true);
+    assert.notEqual(flow.list.firstChild, originalDOM, 'new payload replaces old nodes only after arrival');
+    assert.equal(doc.activeElement, flow.items.get(focusedId).button, 'replacement retains focused node');
+    assert.deepEqual(doc.activeElement.focusOptions, { preventScroll: true });
+    assert.equal(closeCount, 0);
+    assert.equal(reveal.mock.callCount(), 0);
+
+    const dismissed = flow.update({ ...nextState, revision: 'r3' });
+    flow.setOpen(false, { restoreFocus: true });
+    requests[3].resolve({ ok: true, json: async () => ({ ...flowPayload, ...nextState, revision: 'r3' }) });
+    await dismissed;
+    assert.equal(flow.drawer.hidden, true, 'response cannot override dismissal during fetch');
+    assert.equal(flow.wantOpen, false);
+    assert.equal(doc.activeElement, flow.opener);
+  });
+
+  test('opening before a payload arrives keeps reopen intent through overlapping fetch retries', async (t) => {
+    const requests = [];
+    const { controller: flow } = setupController(() => new Promise((resolve, reject) => requests.push({ resolve, reject })));
+    t.after(() => flow.dispose());
+    const first = flow.update(state);
+    flow.setOpen(true);
+    const second = flow.update({ ...state, revision: 'r2' });
+    requests[0].reject(new Error('cancelled'));
+    requests[1].reject(new Error('retry'));
+    await Promise.all([first, second]);
+    assert.equal(flow.wantOpen, true);
+    const retry = flow.update({ ...state, revision: 'r2' });
+    requests[2].resolve({ ok: true, json: async () => ({ ...flowPayload, revision: 'r2' }) });
+    await retry;
+    assert.equal(flow.drawer.hidden, false);
+  });
+
+  test('background refresh cannot leave a completed navigation holding scroll synchronization', async (t) => {
+    const { controller: flow } = setupController(async () => ({ ok: true, json: async () => flowPayload }));
+    t.after(() => flow.dispose());
+    await flow.update(state);
+    let finishNavigation;
+    flow.navigateAnchor = () => new Promise((resolve) => { finishNavigation = resolve; });
+    const navigation = flow.activate(flow.index.sections[0].nodes[0]);
+    const nextState = { ...state, revision: 'r2' };
+    flow.fetchFlow = async () => ({ ok: true, json: async () => ({ ...flowPayload, ...nextState }) });
+    await flow.update(nextState);
+    assert.ok(flow.pendingClick, 'in-flight navigation retains its clicked highlight');
+    finishNavigation();
+    await navigation;
+    assert.equal(flow.pendingClick, null, 'completed ticket releases even after request identity changes');
+  });
+
+  for (const reason of ['token absent', '404', 'document change', 'dispose']) {
+    test(`background ${reason} releases modality without restoring focus or revealing toolbar`, async (t) => {
+      const { controller: flow, doc } = setupController(async () => ({ ok: true, json: async () => flowPayload }));
+      t.after(() => flow.dispose());
+      await flow.update(state);
+      doc.documentElement.clientWidth = 800;
+      flow.updateMode(); flow.setOpen(true);
+      const focused = doc.activeElement;
+      const reveal = t.mock.method(flow, 'revealToolbar');
+      let closed = 0;
+      flow.drawer.addEventListener('close', () => {
+        closed++;
+        assert.equal(flow.modal, false);
+        assert.equal(flow.drawer.getAttribute('aria-modal'), null);
+      });
+      if (reason === 'token absent') await flow.update({ ...state, flowToken: null });
+      if (reason === '404') {
+        flow.fetchFlow = async () => ({ status: 404 });
+        await flow.update({ ...state, revision: 'r2' });
+      }
+      if (reason === 'document change') {
+        flow.fetchFlow = async () => { throw new Error('offline'); };
+        await flow.update({ ...state, documentID: 'new-document' });
+      }
+      if (reason === 'dispose') flow.dispose();
+      assert.equal(closed, 1);
+      assert.equal(flow.drawer.hidden, true);
+      assert.equal(flow.wantOpen, true, 'background removal preserves user open intent');
+      assert.equal(doc.activeElement, focused);
+      assert.equal(reveal.mock.callCount(), 0);
+    });
+  }
+
+  test('docked Escape yields to handled events, dialogs, fallback overlays and popovers; focus restoration is local', async (t) => {
+    const { controller: flow, doc, article } = setupController(async () => ({ ok: true, json: async () => flowPayload }));
+    t.after(() => flow.dispose());
+    await flow.update(state); flow.setOpen(true);
+    const escape = () => new Event('keydown', { cancelable: true });
+    const send = (event = escape()) => { Object.defineProperty(event, 'key', { value: 'Escape' }); flow.keydown(event); return event; };
+    const handled = escape(); handled.preventDefault(); send(handled);
+    assert.equal(flow.drawer.hidden, false);
+    for (const overlay of [{ tagName: 'DIALOG' }, { dataset: { fallback: '' } }]) {
+      doc.overlay = overlay;
+      assert.equal(send().defaultPrevented, false);
+      assert.equal(flow.drawer.hidden, false);
+    }
+    doc.overlay = null; doc.body.showPopover = () => {}; doc.popover = {};
+    assert.equal(send().defaultPrevented, false);
+    assert.equal(flow.drawer.hidden, false);
+    doc.popover = null;
+    flow.setMenu(true); flow.sectionToggle.focus();
+    send();
+    assert.equal(flow.sectionMenu.hidden, true);
+    assert.deepEqual(flow.sectionToggle.focusOptions, { preventScroll: true });
+    assert.equal(flow.drawer.hidden, false);
+    send();
+    assert.equal(doc.activeElement, flow.opener);
+    flow.setOpen(true); article.focus(); send();
+    assert.equal(flow.drawer.hidden, true);
+    assert.equal(doc.activeElement, article, 'docked dismissal preserves document focus');
+    flow.setOpen(true); flow.closeButton.focus(); flow.opener.hidden = true; send();
+    assert.equal(doc.activeElement, flow.closeButton, 'hidden opener cannot receive focus');
+  });
+
+  test('nested proof collapse resets on subtree departure in the rendered controller', async (t) => {
+    const { controller: flow } = setupController(async () => ({ ok: true, json: async () => flowPayload }));
+    t.after(() => flow.dispose());
+    await flow.update(state);
+    const proof = flow.index.sections[0].nodes[1], branch = proof.children[1], nested = branch.children[0];
+    flow.setActive(nested.indexId);
+    const toggle = flow.branches.get(branch.indexId).toggle;
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+    toggle.dispatchEvent(new Event('click'));
+    flow.setActive(nested.indexId);
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+    flow.setActive(proof.children[0].indexId);
+    flow.setActive(nested.indexId);
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+    flow.setActive(proof.children[0].indexId);
+    toggle.dispatchEvent(new Event('click'));
+    flow.setActive(flow.index.sections[1].nodes[0].indexId);
+    assert.equal(flow.expansion.isExpanded(branch.indexId), true, 'manual proof expansion remains independent');
+  });
+
   test('duplicate IDs keep controller passage selection, DOM branches and subsection switching isolated', async (t) => {
     const duplicate = { ...flowPayload, files: [0, 1].map((i) => ({ file: `${i}.typ`, title: `File ${i}`,
       sections: [{ section_id: 's1', section: `accepted-${i}`, target: `heading-${i}`, title: `Section ${i}`,
@@ -331,7 +554,7 @@ if (process.argv.includes('--serve')) {
     assert.match(controller, /this.navigateAnchor\(node.target, true, true\)/);
     assert.match(reader, /void flow.update\(state\)/);
     assert.match(reader, /flow.dispose\(\)/);
-    assert.match(reader, /#reader-flow\[data-mode="modal"\]:not\(\[hidden\]\)/);
+    assert.match(reader, /modalFlowOpen\(document\)/);
     for (const file of ['features/flow/model.js', 'features/flow/controller.js']) assert.equal(JSON.parse(assets)[file], file);
   });
 
@@ -351,6 +574,7 @@ if (process.argv.includes('--serve')) {
     };
     assert.equal(overlayOpen(doc), true);
     assert.deepEqual(queries, [base, modal], 'Flow is queried separately from existing overlays');
+    assert.equal(modalFlowOpen(doc), true);
     mode = 'docked';
     assert.equal(overlayOpen(doc), false, 'docked Flow keeps reading gestures available');
     mode = 'modal'; hidden = true;
@@ -361,6 +585,47 @@ if (process.argv.includes('--serve')) {
       assert.equal(overlayOpen(doc), true);
       assert.deepEqual(queries, [base], 'existing exact-selector mocks retain overlay precedence');
     }
+  });
+
+  test('reader activity, section retention and selection capture share the modal Flow guard', async (t) => {
+    const { controller: flow, doc } = setupController(async () => ({ ok: true, json: async () => flowPayload }));
+    t.after(() => flow.dispose());
+    await flow.update(state);
+    const source = await read('reader.js');
+    const textSelection = source.slice(source.indexOf('function textSelectionActive()'), source.indexOf('function selectionActive()'));
+    const selection = { rangeCount: 1, isCollapsed: false, getRangeAt: () => ({ intersectsNode: () => false }) };
+    const view = { getSelection: () => selection };
+    const previous = ['document', 'window'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: doc });
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: view });
+    t.after(() => {
+      for (const [key, descriptor] of previous) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else delete globalThis[key];
+      }
+    });
+    const node = { contains: () => false, querySelector: () => null };
+    let containsCalls = 0, capturesCleared = 0;
+    const actions = { press: {}, manifest: {}, article: { contains: () => { containsCalls++; return false; } },
+      action: { contains: () => false }, source: {}, cancelPendingExcerpts: () => capturesCleared++, updateActions() {} };
+    // Existing dialogs are absent; the Flow helper alone must protect each consumer.
+    const query = doc.querySelector.bind(doc);
+    doc.querySelector = (selector) => selector === 'dialog[open]' ? null : query(selector);
+    for (const width of [800, 1280]) {
+      doc.documentElement.clientWidth = width;
+      flow.updateMode(); flow.setOpen(true);
+      const modal = width < 1024;
+      assert.equal(modalFlowOpen(doc), modal);
+      const held = vm.runInNewContext(`${textSelection}; textSelectionActive()`, {
+        gestures: null, window: { getSelection: () => ({ isCollapsed: true }) }, document: doc, modalFlowOpen,
+      });
+      assert.equal(held, modal);
+      assert.equal(ContinuousSections.prototype.protected.call({}, node), modal);
+      containsCalls = 0;
+      ReaderSelectionActions.prototype.capture.call(actions);
+      assert.equal(containsCalls, modal ? 0 : 1, 'modal guard precedes document selection reads');
+    }
+    assert.equal(capturesCleared, 2);
   });
 
   test('all seven role pills and active opener have AA contrast in light and dark themes', async () => {
@@ -479,6 +744,67 @@ if (process.argv.includes('--serve')) {
       assert.equal(await target('last').getAttribute('aria-current'), 'location');
     });
 
+    await t.test('every modal exit resumes ReaderActivity publication and held browser rendering after modality clears', async () => {
+      for (const action of ['close', 'Escape', 'scrim', 'node', 'resize']) {
+        await page.setViewportSize({ width: 800, height: 800 });
+        await page.evaluate(() => { globalThis.flow.setOpen(true); });
+        const before = await page.evaluate(() => {
+          globalThis.renderHeld = false;
+          globalThis.publicationPending = true;
+          globalThis.scheduler.request();
+          return { resumes: globalThis.activityResumes, renders: globalThis.renderCount, exits: globalThis.exitObservations.length };
+        });
+        await page.waitForFunction(() => globalThis.renderHeld);
+        assert.equal(await page.evaluate(() => globalThis.renderCount), before.renders, `${action}: rendering held`);
+        if (action === 'close') await page.locator('#reader-flow-close').click();
+        if (action === 'Escape') await page.keyboard.press('Escape');
+        if (action === 'scrim') await drawer.locator('.reader-drawer-scrim').click({ position: { x: 5, y: 200 } });
+        if (action === 'node') await page.locator('.reader-flow-target:visible').first().click();
+        if (action === 'resize') await page.setViewportSize({ width: 1280, height: 800 });
+        await page.waitForFunction((before) => globalThis.activityResumes === before.resumes + 1 &&
+          globalThis.renderCount === before.renders + 1, before);
+        const exits = await page.evaluate((before) => globalThis.exitObservations.slice(before.exits), before);
+        assert.deepEqual(exits, [{ blocked: false, modal: null, hidden: action !== 'resize', bubbles: false,
+          mode: action === 'resize' ? 'docked' : 'modal' }], `${action}: nonbubbling close reaches document capture after exit`);
+        await page.evaluate(() => globalThis.flow.setOpen(false));
+      }
+      await page.evaluate(() => globalThis.flow.setOpen(true));
+    });
+
+    await t.test('background refresh keeps native modal focus and hold until data arrives, including retries', async () => {
+      await page.setViewportSize({ width: 800, height: 800 });
+      await page.waitForFunction(() => globalThis.flow.modal);
+      await page.locator('.reader-flow-target:visible').first().focus();
+      const before = await page.evaluate(() => {
+        globalThis.oldFocused = globalThis.document.activeElement;
+        globalThis.oldList = globalThis.flow.list.firstChild;
+        globalThis.requests = [];
+        globalThis.flow.fetchFlow = (_url, options) => new Promise((resolve, reject) => globalThis.requests.push({ options, resolve, reject }));
+        globalThis.firstUpdate = globalThis.flow.update({ ...globalThis.fixtureState, sourceMapStatus: 'pending' });
+        globalThis.nextUpdate = globalThis.flow.update({ ...globalThis.fixtureState, sourceMapStatus: 'verified' });
+        return { modal: globalThis.flow.modal, focused: globalThis.document.activeElement === globalThis.oldFocused,
+          sameDOM: globalThis.flow.list.firstChild === globalThis.oldList, exits: globalThis.exitObservations.length };
+      });
+      assert.equal(before.modal && before.focused && before.sameDOM, true);
+      await page.evaluate(async () => {
+        globalThis.requests[0].reject(new Error('aborted'));
+        globalThis.requests[1].reject(new Error('offline'));
+        await Promise.all([globalThis.firstUpdate, globalThis.nextUpdate]);
+        globalThis.retry = globalThis.flow.update({ ...globalThis.fixtureState, sourceMapStatus: 'verified' });
+        const payload = { ...globalThis.fixtureState, available: true, sourceMapStatus: 'verified', files: globalThis.flow.index.files };
+        globalThis.requests[2].resolve({ ok: true, json: async () => payload });
+        await globalThis.retry;
+      });
+      assert.equal(await page.evaluate(() => globalThis.flow.modal), true);
+      assert.equal(await page.evaluate(() => globalThis.document.activeElement.classList.contains('reader-flow-target')), true);
+      assert.equal(await page.evaluate(() => globalThis.exitObservations.length), before.exits);
+      await page.evaluate(async () => {
+        globalThis.flow.fetchFlow = (...args) => globalThis.fetch(...args);
+        await globalThis.flow.update(globalThis.fixtureState);
+      });
+      assert.equal(await page.evaluate(() => globalThis.flow.modal), true);
+    });
+
     await t.test('breakpoint transition contains focus; modal dismissal and node navigation restore focus', async () => {
       await page.setViewportSize({ width: 1023, height: 800 });
       await page.waitForFunction(() => globalThis.document.querySelector('#reader-flow').dataset.mode === 'modal');
@@ -584,7 +910,7 @@ if (process.argv.includes('--serve')) {
       });
       assert.equal(await page.evaluate(() => globalThis.requests[0].options.signal.aborted), true);
       assert.match(await page.evaluate(() => globalThis.requests[1].url), /revision=r3/);
-      assert.equal(await open.isVisible(), false);
+      assert.equal(await open.isVisible(), true, 'same-document fetches retain current Flow');
       await page.evaluate(async () => {
         await globalThis.flow.update({ ...globalThis.fixtureState, flowToken: null });
         globalThis.requests[1].resolve({ ok: true, json: async () => ({ available: true,
@@ -618,7 +944,7 @@ if (process.argv.includes('--serve')) {
         await globalThis.flow.update({ ...globalThis.fixtureState, flowToken: 'replacement' });
       });
       assert.equal(await page.evaluate(() => globalThis.requestCount), 4);
-      assert.equal(await open.isVisible(), false, 'mismatched payload token stays hidden');
+      assert.equal(await open.isVisible(), true, 'mismatched payload cannot replace current same-document Flow');
       await page.evaluate(async () => { await globalThis.flow.update(globalThis.fixtureState); globalThis.flow.setOpen(true); globalThis.flow.dispose(); });
       assert.equal(await drawer.isVisible(), false);
       assert.equal(await page.locator('#reader-flow-indicator').count(), 0);

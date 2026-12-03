@@ -20,6 +20,20 @@ def body(source):
 
 
 class SectionTests(unittest.TestCase):
+    def test_flow_labels_ignore_empty_and_valueless_attributes(self):
+        source = ('<html><body><h2 id="title">Topic</h2>'
+                  '<p><span id="" data-flow-label="empty-id">Empty ID</span>'
+                  '<span id data-flow-label="valueless-id">Valueless ID</span>'
+                  '<span id="empty-label" data-flow-label="">Empty label</span>'
+                  '<span id="valueless-label" data-flow-label>Valueless label</span></p>'
+                  '<p id="valid" data-flow-label="label">Valid</p></body></html>')
+        index = BodyIndex(source)
+        index.feed(source)
+        self.assertEqual(set(index.flow_labels), {'label'})
+        bundle = split_document(source, 'flow', max_blocks=1)
+        self.assertEqual(bundle.flow_labels, {
+            'label': {'target': 'valid', 'section': bundle.manifest['anchors']['valid']}})
+
     def test_flow_labels_survive_source_map_attachment_without_anchor_aliases(self):
         source = ('<html><head><meta id="head" data-flow-label="head-label"></head><body>'
                   '<h2 id="title" data-flow-label="topic">Topic</h2>'

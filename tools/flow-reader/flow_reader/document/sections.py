@@ -290,7 +290,7 @@ class BodyIndex(SvgRanges):
         if in_body and index >= 0:
             if (identifier := attributes.get("id")) and "svg" not in self.stack:
                 self.anchors.setdefault(identifier, index)
-            if "svg" not in self.stack and "id" in attributes and "data-flow-label" in attributes:
+            if "svg" not in self.stack and attributes.get("id") and attributes.get("data-flow-label"):
                 self.flow_labels.setdefault(attributes["data-flow-label"], (attributes["id"], index))
             if key := attributes.get("data-reader-key"):
                 self.blocks[key] = index

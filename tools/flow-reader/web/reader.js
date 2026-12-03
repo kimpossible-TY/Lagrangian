@@ -37,7 +37,9 @@ import {
   CrossProjectPreview,
   createCrossProjectPosition,
 } from "./features/navigation/cross-project-preview.js";
-import { OutlineDrawer, ReaderGestures } from "./features/navigation/reading-navigation.js";
+import {
+  OutlineDrawer, ReaderGestures, modalFlowOpen,
+} from "./features/navigation/reading-navigation.js";
 import { createToolbarVisibility } from "./features/navigation/toolbar-visibility.js";
 
 const article = document.querySelector("#reader-document");
@@ -464,7 +466,8 @@ function textSelectionActive() {
   return (
     Boolean(gestures?.active) ||
     !window.getSelection()?.isCollapsed ||
-    Boolean(document.querySelector('dialog[open], #reader-flow[data-mode="modal"]:not([hidden])'))
+    Boolean(document.querySelector("dialog[open]")) ||
+    modalFlowOpen(document)
   );
 }
 

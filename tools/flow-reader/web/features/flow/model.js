@@ -42,36 +42,37 @@ export function buildFlowIndex(flowPayload) {
 
 export class FlowExpansionState {
   constructor() {
-    this.activeBeatIds = new Set();
-    this.autoExpandedBeatIds = new Set();
+    this.activeContainerIds = new Set();
+    this.autoExpandedIds = new Set();
     this.manuallyExpandedIds = new Set();
-    this.manuallyCollapsedBeatIds = new Set();
+    this.manuallyCollapsedIds = new Set();
   }
   syncActive(activeNodeId, index) {
-    this.activeBeatIds.clear();
+    this.activeContainerIds.clear();
     for (let node = index.nodeById.get(activeNodeId); node;
       node = index.nodeById.get(index.parentNodeById.get(node.indexId))) {
-      if (node.kind === 'beat' && node.children.length) this.activeBeatIds.add(node.indexId);
+      if (node.children.length) this.activeContainerIds.add(node.indexId);
     }
-    for (const id of this.manuallyCollapsedBeatIds) {
-      if (!this.activeBeatIds.has(id)) this.manuallyCollapsedBeatIds.delete(id);
+    for (const id of this.manuallyCollapsedIds) {
+      if (!this.activeContainerIds.has(id)) this.manuallyCollapsedIds.delete(id);
     }
-    this.autoExpandedBeatIds = new Set([...this.activeBeatIds]
-      .filter((id) => !this.manuallyCollapsedBeatIds.has(id)));
+    this.autoExpandedIds = new Set([...this.activeContainerIds]
+      .filter((id) => !this.manuallyCollapsedIds.has(id)));
   }
-  toggle(beatId) {
-    if (this.isExpanded(beatId)) {
-      this.manuallyExpandedIds.delete(beatId);
-      if (this.activeBeatIds.has(beatId)) this.manuallyCollapsedBeatIds.add(beatId);
-      this.autoExpandedBeatIds.delete(beatId);
+  toggle(id, index) {
+    if (!index.nodeById.get(id)?.children.length) return;
+    if (this.isExpanded(id)) {
+      this.manuallyExpandedIds.delete(id);
+      if (this.activeContainerIds.has(id)) this.manuallyCollapsedIds.add(id);
+      this.autoExpandedIds.delete(id);
     } else {
-      this.manuallyExpandedIds.add(beatId);
-      this.manuallyCollapsedBeatIds.delete(beatId);
+      this.manuallyExpandedIds.add(id);
+      this.manuallyCollapsedIds.delete(id);
     }
   }
-  isExpanded(beatId) {
-    return !this.manuallyCollapsedBeatIds.has(beatId) &&
-      (this.autoExpandedBeatIds.has(beatId) || this.manuallyExpandedIds.has(beatId));
+  isExpanded(id) {
+    return !this.manuallyCollapsedIds.has(id) &&
+      (this.autoExpandedIds.has(id) || this.manuallyExpandedIds.has(id));
   }
 }
 
