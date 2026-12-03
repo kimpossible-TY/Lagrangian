@@ -1125,3 +1125,25 @@ The Homepage updater inventory correction registers 3 paths from
 `d14ad3b9659534317be01dee7310e0d2d839b057` →
 `abafefb06254f95876f8bac2b8ef1e193d0e1654`.
 The updater preserves existing Reader bindings and verifies newly auto-provisioned shared Readers before recording a successful install.
+
+The Homepage pref correction registers 11 paths from
+`6c84e04d4ce44bb909548d27dd148ce408e6f389` →
+`df04218f5601dbb557ab5d9904da0d2924f9bf0c`.
+The graph connects project areas when a Typst citation lacks a visible
+math endpoint. Both clients use the published citation metadata.
+
+The Homepage prose citation correction registers 12 paths from
+`b5c8f84df7d616100e261a4d157e9364d74fee9a` →
+`2337928375e93bfb76496f1f426e238667915736`.
+Project bridges retain any visible block endpoint. Prose citations fade in
+at the source project boundary and point to the cited math block.
+
+The Homepage prose citation spec registers one path from
+`738c8a14960be7040751222b65d389d7e8924981` →
+`c60afcfa7179036d6ecdf3d0ccdf99c623966e44`.
+The graph specification records the rendering and indexing behavior for prose citations.
+
+The Homepage prose canvas correction registers 2 paths from
+`2fa70afd83345518276965450b0ef07a8da37a05` →
+`7c9cf5a13614b97d7788521a5b005af3aef8111d`.
+The canvas computes boundary positions in graph coordinates before applying the camera transform.

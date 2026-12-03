@@ -48,6 +48,7 @@ try {
   });
   const context = await browser.newContext({
     viewport: { width: 1360, height: 960 },
+    deviceScaleFactor: 2,
     reducedMotion: "reduce",
   });
   const page = await context.newPage(),
@@ -82,7 +83,8 @@ try {
   );
   await focusPage.clock.fastForward(16000);
   await (await polledDocuments).finished();
-  await focusPage.locator('.status-glyph[data-state="compiling"]').waitFor();
+  await focusPage.getByRole("article").filter({ has: pollingLink })
+    .locator('.status-glyph[data-state="compiling"]').waitFor();
   check(
     "15-second polling preserves focused Reader link identity while updating status",
     await focusPage.evaluate(
@@ -164,15 +166,62 @@ try {
     await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle !== "none"),
   );
   await page.locator("#graph-open").click();
-  await page.getByText("영역 2 · 블록 1 · 교차 인용 0").waitFor();
+  await page.getByText("영역 2 · 블록 2 · 교차 인용 1").waitFor();
+  const graph = page.locator("#graph-canvas");
+  await graph.evaluate((canvas) => {
+    const ctx = canvas.getContext("2d");
+    const { arc, fill, createLinearGradient } = ctx;
+    let sourceHull;
+    ctx.fill = function (...args) {
+      if (!sourceHull && args[0] instanceof Path2D) sourceHull = args[0];
+      return fill.apply(this, args);
+    };
+    ctx.createLinearGradient = function (x, y, endX, endY) {
+      if (sourceHull) {
+        const length = Math.hypot(endX - x, endY - y);
+        const dx = (endX - x) / length;
+        const dy = (endY - y) / length;
+        this.save();
+        this.resetTransform();
+        window.proseGraphStartsAtBoundary =
+          this.isPointInPath(sourceHull, x - dx, y - dy) &&
+          !this.isPointInPath(sourceHull, x + dx, y + dy);
+        this.restore();
+        sourceHull = undefined;
+      }
+      return createLinearGradient.call(this, x, y, endX, endY);
+    };
+    ctx.arc = function (x, y, radius, ...angles) {
+      if (radius > 1) {
+        const point = this.getTransform().transformPoint({ x, y });
+        window.proseGraphNode = { x: point.x * canvas.clientWidth / canvas.width,
+          y: point.y * canvas.clientHeight / canvas.height };
+      }
+      return arc.call(this, x, y, radius, ...angles);
+    };
+  });
   const connected = page.getByRole("button", { name: "고립 블록 숨김" });
   await connected.click();
-  check("graph loads the labeled block and applies filtering",
-    (await connected.getAttribute("aria-pressed")) === "true");
+  await page.waitForFunction(() => Boolean(window.proseGraphNode));
+  check("the citation fades in at the drawn project boundary at high pixel density",
+    await page.evaluate(() => window.proseGraphStartsAtBoundary));
+  await mkdir(artifacts, { recursive: true });
+  await page.screenshot({ path: `${artifacts}/graph-prose.png` });
+  await graph.click({ position: await page.evaluate(() => window.proseGraphNode) });
+  const proseCitation = page.locator("#graph-inspector").getByText("← 편미분방정식 · 본문");
+  await proseCitation.waitFor();
+  check("a block cited only in prose remains selectable with isolated blocks hidden",
+    (await connected.getAttribute("aria-pressed")) === "true" && await proseCitation.isVisible());
+  await page.getByRole("button", { name: "상세 닫기" }).click();
+  const crossFilter = page.getByRole("button", { name: "프로젝트 간 인용 강조" });
+  await crossFilter.click();
+  check("a prose pref appears in the project citation filter",
+    (await page.locator("#graph-stats").textContent()).includes("교차 인용 1") &&
+    (await crossFilter.getAttribute("aria-pressed")) === "true");
   await page.locator("#graph-back").click();
   await page.locator("#documents").waitFor();
   await page.goto(url + "graph?from=home");
-  await page.getByText("영역 2 · 블록 1 · 교차 인용 0").waitFor();
+  await page.getByText("영역 2 · 블록 2 · 교차 인용 1").waitFor();
   check("shared graph address opens with a query", await page.locator("#graph-view").isVisible());
   await page.locator("#graph-back").click();
   await page.reload();

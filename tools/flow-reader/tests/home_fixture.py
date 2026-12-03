@@ -18,10 +18,25 @@ from flow_reader.services.home_graph import HomeGraphIndex
 from flow_reader.services.home_search import HomeSearchIndex
 
 
+class GraphManager(FakeManager):
+    def parent_profiles(self):
+        profiles = super().parent_profiles()
+        for profile in profiles:
+            if profile["id"] == "p2":
+                profile["projectRefKey"] = "geometry"
+        return profiles
+
+    def profiles(self):
+        profiles = super().profiles()
+        if profiles:
+            profiles.append({"id": "html2", "parentID": "p2", "port": 25004})
+        return profiles
+
+
 def main():
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(0)))
     with tempfile.TemporaryDirectory(prefix="home-browser-") as directory:
-        auth, manager, provider = FakeAuth(Path(directory)), FakeManager(), FakeProvider()
+        auth, manager, provider = FakeAuth(Path(directory)), GraphManager(), FakeProvider()
         inventory = HomeInventory(manager, interval=30)
         inventory.observe()
         inventory.started = time.time()
@@ -30,12 +45,20 @@ def main():
         bundle = split_document(
             '<html><body><h1 id="heat">Heat Equation</h1>'
             '<div data-flow-label="thm:energy" id="thm:energy"><p id="energy">'
-            'Energy decays under heat flow. Straße is a test term.</p></div></body></html>',
+            'Energy decays under heat flow. Straße is a test term.</p></div>'
+            '<p><a data-project-ref-project="geometry" data-project-ref-label="thm:angles">Angles</a></p>'
+            '</body></html>',
             "browser-test",
         )
-        documents = {"html1": SimpleNamespace(
-            lock=threading.RLock(), revision="browser-test", bundle=bundle,
-        )}
+        geometry = split_document(
+            '<html><body><div data-flow-label="thm:angles" id="thm:angles">'
+            '<p>Theorem on angles</p></div></body></html>',
+            "browser-test",
+        )
+        documents = {
+            doc_id: SimpleNamespace(lock=threading.RLock(), revision="browser-test", bundle=snapshot)
+            for doc_id, snapshot in (("html1", bundle), ("html2", geometry))
+        }
         base = handler_for_home(inventory, account, capability="fixture-host-proof",
                                 search_index=HomeSearchIndex(inventory, documents),
                                 graph_index=HomeGraphIndex(inventory, documents))

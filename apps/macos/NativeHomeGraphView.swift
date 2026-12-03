@@ -40,9 +40,32 @@ struct NativeHomeGraphData: Equatable {
     let crossProject: Bool
   }
 
+  struct ProjectEdge: Decodable, Equatable {
+    let source: String
+    let target: String
+    let count: Int
+    let sourceNodeID: String?
+    let targetNodeID: String?
+
+    private enum CodingKeys: String, CodingKey {
+      case source, target, count
+      case sourceNodeID = "sourceNodeId"
+      case targetNodeID = "targetNodeId"
+    }
+
+    init(source: String, target: String, count: Int, sourceNodeID: String? = nil, targetNodeID: String? = nil) {
+      self.source = source
+      self.target = target
+      self.count = count
+      self.sourceNodeID = sourceNodeID
+      self.targetNodeID = targetNodeID
+    }
+  }
+
   var areas: [Area]
   var nodes: [Node]
   var edges: [Edge]
+  var projectEdges: [ProjectEdge] = []
 }
 
 enum NativeHomeGraphIndex {
@@ -109,6 +132,7 @@ enum NativeHomeGraphIndex {
     }
     let nodes: [Node]
     let edges: [Edge]
+    let projectEdges: [NativeHomeGraphData.ProjectEdge]?
   }
 
   static func publishedEndpoint(configuration: URL?) throws -> URL? {
@@ -145,13 +169,29 @@ enum NativeHomeGraphIndex {
       guard nodes[row.source] != nil, nodes[row.target] != nil else { return nil }
       return .init(sourceID: row.source, targetID: row.target, crossProject: row.kind == "cross")
     }
-    return layout(profiles: profiles, nodes: nodes, edges: edges)
+    let projectEdges = (published.projectEdges ?? []).filter { edge in
+      guard edge.source != edge.target, edge.count > 0,
+            knownIDs.contains(edge.source), knownIDs.contains(edge.target) else { return false }
+      let validSource = edge.sourceNodeID.map { nodes[$0]?.profileID == edge.source } ?? true
+      let validTarget = edge.targetNodeID.map { nodes[$0]?.profileID == edge.target } ?? true
+      return validSource && validTarget
+    }
+    return layout(profiles: profiles, nodes: nodes, edges: edges, projectEdges: projectEdges)
   }
 
   static func build(profiles: [Profile], catalog: CrossProjectCatalog?) -> NativeHomeGraphData {
     var nodesByKey: [String: NativeHomeGraphData.Node] = [:]
     var edgesSet: Set<String> = []
     var edges: [NativeHomeGraphData.Edge] = []
+    struct ProjectLink: Hashable {
+      let source: String
+      let target: String
+      let sourceNodeID: String?
+      let targetNodeID: String?
+
+      var sortKey: [String] { [source, target, sourceNodeID ?? "", targetNodeID ?? ""] }
+    }
+    var projectLinks: [ProjectLink: Int] = [:]
     var projectKeyToProfileID: [String: String] = [:]
 
     if let catalog {
@@ -185,11 +225,11 @@ enum NativeHomeGraphIndex {
     // 2. Scan .typ sources for labels and mentions
     let labelRegex = try? NSRegularExpression(pattern: "<([A-Za-z][A-Za-z0-9_:\\-\\.]*)>")
     let mentionRegex = try? NSRegularExpression(pattern: "@([A-Za-z][A-Za-z0-9_:\\-\\.]*)")
-    let crossRefRegex = try? NSRegularExpression(pattern: "#project-ref\\(\\s*\"([^\"]+)\"\\s*,\\s*<([A-Za-z][A-Za-z0-9_:\\-\\.]*)>")
+    let crossRefRegex = try? NSRegularExpression(pattern: "(?<![\\w.#-])#?(?:project-ref|pref)\\s*\\(\\s*\"([^\"]+)\"\\s*,\\s*<([A-Za-z][A-Za-z0-9_:\\-\\.]*)>")
 
     struct PendingMention {
       let sourceProfileID: String
-      let sourceLabel: String
+      let sourceLabel: String?
       let targetProfileID: String
       let targetLabel: String
       let crossProject: Bool
@@ -206,12 +246,13 @@ enum NativeHomeGraphIndex {
         for block in blocks {
           let nsBlock = block as NSString
           let fullRange = NSRange(location: 0, length: nsBlock.length)
-          let crossMatches = crossRefRegex?.matches(in: block, range: fullRange) ?? []
-          let crossLabelRanges = crossMatches.map { $0.range(at: 2) }
-
           let masked = NativeTypstScannerSupport.maskStringLiterals(block)
           let nsMasked = masked as NSString
           let maskedRange = NSRange(location: 0, length: nsMasked.length)
+          let crossMatches = (crossRefRegex?.matches(in: block, range: fullRange) ?? []).filter {
+            nsMasked.substring(with: NSRange(location: $0.range.location, length: 1)) != " "
+          }
+          let crossLabelRanges = crossMatches.map { $0.range(at: 2) }
 
           var blockDeclaredLabels: [String] = []
           if let labelMatches = labelRegex?.matches(in: masked, range: maskedRange) {
@@ -247,8 +288,6 @@ enum NativeHomeGraphIndex {
             currentLabel = declared
           }
 
-          guard let src = sourceLabel else { continue }
-
           // Cross-project mentions `#project-ref("key", <label>)`
           for match in crossMatches {
             let targetKey = nsBlock.substring(with: match.range(at: 1))
@@ -258,13 +297,14 @@ enum NativeHomeGraphIndex {
               ?? CrossProjectCatalog.matchProfile(for: targetKey, in: profiles)?.id else { continue }
             pendingMentions.append(PendingMention(
               sourceProfileID: profile.id,
-              sourceLabel: src,
+              sourceLabel: blockDeclaredLabels.last,
               targetProfileID: targetProfileID,
               targetLabel: targetLabel,
               crossProject: targetProfileID != profile.id
             ))
           }
 
+          guard let src = sourceLabel else { continue }
           // Internal mentions `@label` (scanned on comment- and string-masked text)
           if let mentionMatches = mentionRegex?.matches(in: masked, range: maskedRange) {
             for match in mentionMatches {
@@ -285,9 +325,19 @@ enum NativeHomeGraphIndex {
 
     // 3. Resolve edges and inDegree
     for mention in pendingMentions {
-      let srcID = "\(mention.sourceProfileID)::\(mention.sourceLabel)"
       let dstID = "\(mention.targetProfileID)::\(mention.targetLabel)"
-      guard nodesByKey[srcID] != nil, nodesByKey[dstID] != nil, srcID != dstID else { continue }
+      let sourceNode = mention.sourceLabel.flatMap { nodesByKey["\(mention.sourceProfileID)::\($0)"] }
+      let targetNode = nodesByKey[dstID]
+      guard let srcID = sourceNode?.id, targetNode != nil else {
+        if mention.crossProject {
+          let link = ProjectLink(source: mention.sourceProfileID, target: mention.targetProfileID,
+                                 sourceNodeID: sourceNode?.id, targetNodeID: targetNode?.id)
+          projectLinks[link, default: 0] += 1
+          nodesByKey[dstID]?.inDegree += 1
+        }
+        continue
+      }
+      guard srcID != dstID else { continue }
       let edgeKey = "\(srcID)->\(dstID)"
       guard !edgesSet.contains(edgeKey) else { continue }
       edgesSet.insert(edgeKey)
@@ -295,11 +345,16 @@ enum NativeHomeGraphIndex {
       nodesByKey[dstID]?.inDegree += 1
     }
 
-    return layout(profiles: profiles, nodes: nodesByKey, edges: edges)
+    let projectEdges = projectLinks.sorted { $0.key.sortKey.lexicographicallyPrecedes($1.key.sortKey) }.map { link, count in
+      NativeHomeGraphData.ProjectEdge(source: link.source, target: link.target, count: count,
+                                      sourceNodeID: link.sourceNodeID, targetNodeID: link.targetNodeID)
+    }
+    return layout(profiles: profiles, nodes: nodesByKey, edges: edges, projectEdges: projectEdges)
   }
 
   private static func layout(profiles: [Profile], nodes: [String: NativeHomeGraphData.Node],
-                             edges: [NativeHomeGraphData.Edge]) -> NativeHomeGraphData {
+                             edges: [NativeHomeGraphData.Edge],
+                             projectEdges: [NativeHomeGraphData.ProjectEdge]) -> NativeHomeGraphData {
     var nodesByKey = nodes
     var areas: [NativeHomeGraphData.Area] = []
     let count = max(1, profiles.count)
@@ -332,7 +387,7 @@ enum NativeHomeGraphIndex {
     }
 
     let sortedNodes = nodesByKey.values.sorted { $0.id < $1.id }
-    return NativeHomeGraphData(areas: areas, nodes: sortedNodes, edges: edges)
+    return NativeHomeGraphData(areas: areas, nodes: sortedNodes, edges: edges, projectEdges: projectEdges)
   }
 
   private static func splitLogicalBlocks(_ text: String) -> [String] {
@@ -455,6 +510,7 @@ final class NativeHomeGraphView: NSView {
   let backButton = NativeDesignButton(title: "← 문서 목록", target: nil, action: nil)
   private let toolbar = NSView()
   private let graphStatus = NSTextField(labelWithString: "")
+  private let legend = NSTextField(wrappingLabelWithString: "")
   private var filterButtons: [NativeDesignButton] = []
   private let zoomOutButton = NativeDesignButton(title: "−", target: nil, action: nil)
   private let zoomResetButton = NativeDesignButton(title: "100%", target: nil, action: nil)
@@ -494,6 +550,9 @@ final class NativeHomeGraphView: NSView {
     graphStatus.alignment = .center
     graphStatus.isHidden = true
     addSubview(graphStatus)
+    legend.alignment = .right
+    legend.setAccessibilityLabel("교차 인용 유형. 본문에서 인용, 블록에서 인용")
+    addSubview(legend)
 
     backButton.identifier = .init("home.graph.back")
     backButton.designRole = .ghost
@@ -570,7 +629,7 @@ final class NativeHomeGraphView: NSView {
         self.graphData = built
         self.canvas.graphData = built
         self.canvas.fitToView()
-        self.graphStatus.isHidden = !built.nodes.isEmpty
+        self.graphStatus.isHidden = !built.nodes.isEmpty || !built.projectEdges.isEmpty
         self.graphStatus.stringValue = "표시할 수식·정리 블록이 아직 없습니다."
       }
     }
@@ -652,17 +711,26 @@ final class NativeHomeGraphView: NSView {
     inspectorTitle.stringValue = node.title
     inspectorSubtitle.stringValue = "\(areaTitle) · \(node.kind.rawValue) · <\(node.label)>"
     let incoming = graphData.edges.filter { $0.targetID == node.id }
-    let crossCount = incoming.filter(\.crossProject).count
-    let internalCount = incoming.count - crossCount
-    if incoming.isEmpty {
-      inspectorMentions.stringValue = "인용하는 블록이 아직 없습니다."
+    let prose = graphData.projectEdges.filter { $0.targetNodeID == node.id }
+    let proseCount = prose.reduce(0.0) { $0 + Double($1.count) }
+    let internalCount = incoming.filter { !$0.crossProject }.count
+    if incoming.isEmpty && prose.isEmpty {
+      inspectorMentions.stringValue = "아직 이 블록을 인용한 곳이 없습니다."
     } else {
-      let sources = incoming.prefix(5).compactMap { edge in
+      let blockSources = incoming.prefix(5).compactMap { edge in
         graphData.nodes.first(where: { $0.id == edge.sourceID }).map { src in
           (edge.crossProject ? "↗ " : "· ") + src.title
         }
-      }.joined(separator: "\n")
-      inspectorMentions.stringValue = "피인용 \(incoming.count)건 (내부 \(internalCount) · 프로젝트 간 \(crossCount))\n\(sources)"
+      }
+      let proseSources = prose.prefix(5).map { edge in
+        let project = graphData.areas.first { $0.profileID == edge.source }?.title ?? edge.source
+        let count = edge.count > 1 ? " \(edge.count)건" : ""
+        return "↗ \(project) · 본문\(count)"
+      }
+      let sources = (proseSources + blockSources).prefix(5).joined(separator: "\n")
+      let total = (Double(incoming.count) + proseCount).formatted(.number.precision(.fractionLength(0)))
+      let cross = (Double(incoming.count - internalCount) + proseCount).formatted(.number.precision(.fractionLength(0)))
+      inspectorMentions.stringValue = "피인용 \(total)건 (내부 \(internalCount) · 프로젝트 간 \(cross))\n\(sources)"
     }
     if !node.preview.isEmpty {
       inspectorMentions.stringValue = node.preview + "\n\n" + inspectorMentions.stringValue
@@ -676,6 +744,9 @@ final class NativeHomeGraphView: NSView {
     toolbar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 48)
     canvas.frame = NSRect(x: 0, y: 48, width: bounds.width, height: max(0, bounds.height - 48))
     graphStatus.frame = NSRect(x: 16, y: 64, width: max(0, bounds.width - 32), height: 28)
+    let legendSize = legend.attributedStringValue.size()
+    legend.frame = NSRect(x: bounds.width - legendSize.width - 20, y: bounds.height - legendSize.height - 16,
+                          width: ceil(legendSize.width) + 2, height: ceil(legendSize.height))
 
     backButton.frame = NSRect(x: 16, y: 8, width: 108, height: 32)
     var fx: CGFloat = 136
@@ -718,6 +789,14 @@ final class NativeHomeGraphView: NSView {
     inspectorPDFButton.image = NativeBrandMark.pdfFolioImage(pointSize: 16, preferences: preferences)
     inspectorTitle.textColor = p.ink
     graphStatus.textColor = p.secondaryInk
+    let caption = NativeAppDesign.Typography.font(.caption)
+    let legendText = NSMutableAttributedString()
+    for (symbol, label) in [("⟶ ", "본문에서 인용\n"), ("•─• ", "블록에서 인용")] {
+      legendText.append(NSAttributedString(string: symbol, attributes: [.font: caption, .foregroundColor: p.accent]))
+      legendText.append(NSAttributedString(string: label, attributes: [.font: caption, .foregroundColor: p.secondaryInk]))
+    }
+    legend.attributedStringValue = legendText
+    needsLayout = true
     inspectorSubtitle.textColor = p.secondaryInk
     inspectorMentions.textColor = p.secondaryInk
     inspector.layer?.backgroundColor = p.panel.cgColor
@@ -830,6 +909,31 @@ final class NativeGraphQuadtree {
 }
 
 final class NativeHomeGraphCanvasView: NSView {
+  private struct AreaGeometry {
+    let path: CGPath
+    let center: CGPoint
+    let radius: CGFloat
+    let labelPosition: CGPoint
+
+    func boundary(toward point: CGPoint) -> CGPoint {
+      let dx = point.x - center.x, dy = point.y - center.y
+      let length = hypot(dx, dy)
+      guard length > 0 else { return center }
+      let ux = dx / length, uy = dy / length
+      var inside: CGFloat = 0
+      var outside = radius
+      for _ in 0..<12 {
+        let distance = (inside + outside) / 2
+        if path.contains(CGPoint(x: center.x + ux * distance, y: center.y + uy * distance)) {
+          inside = distance
+        } else {
+          outside = distance
+        }
+      }
+      return CGPoint(x: center.x + ux * inside, y: center.y + uy * inside)
+    }
+  }
+
   var graphData = NativeHomeGraphData(areas: [], nodes: [], edges: []) { didSet { rebuildSpatialIndex(); needsDisplay = true } }
   var filterMode: NativeHomeGraphView.FilterMode = .all { didSet { rebuildSpatialIndex(); needsDisplay = true } }
   var selectedNodeID: String? { didSet { needsDisplay = true } }
@@ -853,6 +957,7 @@ final class NativeHomeGraphCanvasView: NSView {
   private func rebuildSpatialIndex() {
     if filterMode == .hideIsolated {
       let connected = Set(graphData.edges.flatMap { [$0.sourceID, $0.targetID] })
+        .union(graphData.projectEdges.flatMap { [$0.sourceNodeID, $0.targetNodeID].compactMap { $0 } })
       cachedVisibleNodes = graphData.nodes.filter { connected.contains($0.id) }
     } else {
       cachedVisibleNodes = graphData.nodes
@@ -948,6 +1053,7 @@ final class NativeHomeGraphCanvasView: NSView {
     bounds.fill()
 
     // 1. Project Area Hulls
+    var areaGeometry: [String: AreaGeometry] = [:]
     for area in graphData.areas {
       guard area.hull.count >= 3 else { continue }
       let tint = NativeAppDesign.color(Self.areaPastelHexes[area.colorIndex % Self.areaPastelHexes.count])
@@ -956,6 +1062,14 @@ final class NativeHomeGraphCanvasView: NSView {
       path.move(to: viewHull[0])
       for pt in viewHull.dropFirst() { path.addLine(to: pt) }
       path.closeSubpath()
+      let center = CGPoint(x: viewHull.map(\.x).reduce(0, +) / CGFloat(viewHull.count),
+                           y: viewHull.map(\.y).reduce(0, +) / CGFloat(viewHull.count))
+      let radius = viewHull.map { hypot($0.x - center.x, $0.y - center.y) }.max() ?? 0
+      let viewCenter = worldToView(area.center)
+      let minY = viewHull.map(\.y).min() ?? viewCenter.y
+      let labelPosition = CGPoint(x: viewCenter.x, y: minY - 18)
+      areaGeometry[area.profileID] = AreaGeometry(path: path, center: center, radius: radius,
+                                                  labelPosition: labelPosition)
       context.saveGState()
       context.setFillColor(tint.withAlphaComponent(preferences.theme == .dark ? 0.14 : 0.08).cgColor)
       context.setStrokeColor(tint.withAlphaComponent(preferences.theme == .dark ? 0.35 : 0.25).cgColor)
@@ -963,41 +1077,86 @@ final class NativeHomeGraphCanvasView: NSView {
       context.addPath(path)
       context.drawPath(using: .fillStroke)
       context.restoreGState()
-
-      let minY = viewHull.map(\.y).min() ?? worldToView(area.center).y
-      let labelPt = CGPoint(x: worldToView(area.center).x, y: minY - 18)
-      let attr = NSAttributedString(
-        string: area.title,
-        attributes: [.font: NSFont.systemFont(ofSize: 11.5, weight: .semibold), .foregroundColor: p.secondaryInk]
-      )
-      let sz = attr.size()
-      attr.draw(at: CGPoint(x: labelPt.x - sz.width / 2, y: labelPt.y))
     }
 
     let nodes = cachedVisibleNodes
     let nodeMap = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
 
     // 2. Mention Edges (Internal hairline + Cross-project accent Bézier bridges)
-    for edge in graphData.edges {
-      guard let src = nodeMap[edge.sourceID], let dst = nodeMap[edge.targetID] else { continue }
-      let a = worldToView(src.position), b = worldToView(dst.position)
+    func drawEdge(from a: CGPoint, to b: CGPoint, crossProject: Bool,
+                  fade: Bool = false, arrow: Bool = false, targetRadius: CGFloat = 0, focused: Bool = false) {
       let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
       let dx = b.x - a.x, dy = b.y - a.y
-      let curveOffset: CGFloat = edge.crossProject ? 0.18 : 0.08
+      let curveOffset: CGFloat = crossProject ? 0.18 : 0.08
       let ctrl = CGPoint(x: mid.x - dy * curveOffset, y: mid.y + dx * curveOffset)
+      let heading = atan2(b.y - ctrl.y, b.x - ctrl.x)
+      let tip = CGPoint(x: b.x - cos(heading) * targetRadius, y: b.y - sin(heading) * targetRadius)
+      let highlighted = filterMode == .highlightCrossProject
+      let accent = p.accent.withAlphaComponent(focused ? 0.98 : highlighted ? 0.92 : 0.72)
       context.saveGState()
-      if edge.crossProject {
-        context.setStrokeColor(p.accent.withAlphaComponent(filterMode == .highlightCrossProject ? 0.92 : 0.72).cgColor)
-        context.setLineWidth(filterMode == .highlightCrossProject ? 2.0 : 1.4)
+      if crossProject {
+        context.setStrokeColor(accent.cgColor)
+        context.setLineWidth(focused ? 2.4 : highlighted ? 2.0 : 1.4)
       } else {
         let alpha: CGFloat = filterMode == .highlightCrossProject ? 0.06 : 0.20
         context.setStrokeColor(p.ink.withAlphaComponent(alpha).cgColor)
         context.setLineWidth(0.75)
       }
       context.move(to: a)
-      context.addQuadCurve(to: b, control: ctrl)
-      context.strokePath()
+      context.addQuadCurve(to: tip, control: ctrl)
+      let length = hypot(dx, dy)
+      if fade, length > 0,
+         let gradient = CGGradient(colorsSpace: nil,
+                                   colors: [accent.withAlphaComponent(0).cgColor, accent.cgColor] as CFArray,
+                                   locations: nil) {
+        let stop = min(0.6, 28 / length)
+        let end = CGPoint(x: a.x + dx * stop, y: a.y + dy * stop)
+        context.saveGState()
+        context.replacePathWithStrokedPath()
+        context.clip()
+        context.drawLinearGradient(gradient, start: a, end: end, options: .drawsAfterEndLocation)
+        context.restoreGState()
+      } else {
+        context.strokePath()
+      }
+      if arrow {
+        context.move(to: tip)
+        for angle in [heading - 0.46, heading + 0.46] {
+          context.addLine(to: CGPoint(x: tip.x - cos(angle) * 7, y: tip.y - sin(angle) * 7))
+        }
+        context.closePath()
+        context.setFillColor(accent.cgColor)
+        context.fillPath()
+      }
       context.restoreGState()
+    }
+
+    for edge in graphData.edges {
+      guard let src = nodeMap[edge.sourceID], let dst = nodeMap[edge.targetID] else { continue }
+      drawEdge(from: worldToView(src.position), to: worldToView(dst.position), crossProject: edge.crossProject)
+    }
+    for edge in graphData.projectEdges {
+      guard let source = areaGeometry[edge.source], let target = areaGeometry[edge.target] else { continue }
+      let sourceNode = edge.sourceNodeID.flatMap { nodeMap[$0] }
+      let targetNode = edge.targetNodeID.flatMap { nodeMap[$0] }
+      let sourcePoint = sourceNode.map { worldToView($0.position) }
+      let targetPoint = targetNode.map { worldToView($0.position) }
+      let a = sourcePoint ?? source.boundary(toward: targetPoint ?? target.center)
+      let b = targetPoint ?? target.boundary(toward: sourcePoint ?? source.center)
+      let radius = targetNode.map { max(2.5, $0.radius * zoomScale) } ?? 0
+      let focused = selectedNodeID.map { $0 == sourceNode?.id || $0 == targetNode?.id } ?? false
+      drawEdge(from: a, to: b, crossProject: true, fade: sourceNode == nil, arrow: true,
+               targetRadius: radius, focused: focused)
+    }
+
+    for area in graphData.areas {
+      guard let label = areaGeometry[area.profileID]?.labelPosition else { continue }
+      let title = NSAttributedString(
+        string: area.title,
+        attributes: [.font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
+                     .foregroundColor: p.secondaryInk, .strokeColor: p.paper, .strokeWidth: -14]
+      )
+      title.draw(at: CGPoint(x: label.x - title.size().width / 2, y: label.y))
     }
 
     // 3. Math-Block / Equation Nodes

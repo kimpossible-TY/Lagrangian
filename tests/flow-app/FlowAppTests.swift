@@ -2044,6 +2044,8 @@ struct FlowAppTests {
       """.write(to: p2Typ.appendingPathComponent("main.typ"), atomically: true, encoding: .utf8)
       var g1 = profile; g1.root = p1Typ.path; g1.entry = "main.typ"; g1.projectRefKey = "pde-key"
       var g2 = other; g2.root = p2Typ.path; g2.entry = "main.typ"; g2.projectRefKey = "other-key"
+      try #"Prose cites #pref("other-key", <sec:fourier>) and #pref("other-key", <thm:fourier>)."#
+        .write(to: p1Typ.appendingPathComponent("pref-prose.typ"), atomically: true, encoding: .utf8)
       let graphConfig = root.appendingPathComponent("graph-reader-config.json")
       try #"{"shared":{"port":28411}}"#.write(to: graphConfig, atomically: true, encoding: .utf8)
       let graphEndpoint = try NativeHomeGraphIndex.publishedEndpoint(configuration: graphConfig)
@@ -2051,18 +2053,28 @@ struct FlowAppTests {
             "native graph uses the configured local Reader")
       let publishedData = Data("""
       {"nodes":[{"id":"\(g1.id)::eq:published","areaId":"\(g1.id)","label":"eq:published",
-                 "title":"Published equation","kind":"equation","preview":"Verified content","inDegree":0,
+                 "title":"Published equation","kind":"equation","preview":"Verified content","inDegree":2,
                  "url":"/doc/fixture/view#published%3A%EB%B8%94%EB%A1%9D","pdfUrl":"/doc/fixture/pdf#page=12"}],
-       "edges":[]}
+       "edges":[],"projectEdges":[{"source":"\(g1.id)","target":"\(g2.id)","count":1},
+         {"source":"\(g2.id)","target":"\(g1.id)","targetNodeId":"\(g1.id)::eq:published","count":2},
+         {"source":"\(g1.id)","target":"\(g2.id)","targetNodeId":"\(g1.id)::eq:published","count":1}]}
       """.utf8)
       let publishedGraph = try NativeHomeGraphIndex.decodePublishedGraph(publishedData, profiles: [g1, g2])
       check(publishedGraph.nodes.map(\.label) == ["eq:published"],
             "published graph keeps accepted labels without merging local source nodes")
       check(publishedGraph.nodes.first?.preview == "Verified content", "published graph keeps its accepted preview")
+      check(publishedGraph.projectEdges == [
+        .init(source: g1.id, target: g2.id, count: 1),
+        .init(source: g2.id, target: g1.id, count: 2, targetNodeID: "\(g1.id)::eq:published"),
+      ], "macOS decodes valid project boundaries and the target block cited by prose")
       let graph = NativeHomeGraphIndex.build(profiles: [g1, g2], catalog: nil)
+      check(graph.projectEdges == [
+        .init(source: g1.id, target: g2.id, count: 1),
+        .init(source: g1.id, target: g2.id, count: 1, targetNodeID: "\(g2.id)::thm:fourier"),
+      ], "standalone pref in prose retains the cited block where present")
       check(graph.areas.count == 2, "two project areas")
       check(graph.nodes.contains { $0.label == "eq:laplace" && $0.kind == .equation }, "equation node extracted")
-      check(graph.nodes.contains { $0.label == "thm:fourier" && $0.kind == .theorem && $0.inDegree == 1 }, "cross-project target inDegree")
+      check(graph.nodes.contains { $0.label == "thm:fourier" && $0.kind == .theorem && $0.inDegree == 2 }, "cross-project target inDegree includes prose")
       check(!graph.nodes.contains { $0.label.hasPrefix("flow-native-annotation-") || $0.label.hasPrefix("mannot-scope-") }, "mannot tags excluded")
       check(!graph.nodes.contains { $0.label == "pde-heading" }, "section headings are not math nodes")
       check(!graph.nodes.contains { $0.label.hasPrefix("eq:raw-") }, "raw span labels are not math nodes")
@@ -2123,6 +2135,10 @@ struct FlowAppTests {
       check(!home.isGraphMode && home.graphView.isHidden && !home.scrollView.isHidden, "opening graph node returns to library")
       home.toggleGraphMode()
       home.graphView.setGraphDataForTesting(publishedGraph, profiles: [g1, g2])
+      home.graphView.canvas.filterMode = .hideIsolated
+      check(home.graphView.canvas.cachedVisibleNodes.map(\.label) == ["eq:published"],
+            "a block cited only from prose remains visible when hiding isolated blocks")
+      home.graphView.canvas.filterMode = .all
       home.graphView.selectNodeForTesting(publishedGraph.nodes.first)
       home.graphView.openSelectedDocumentForTesting()
       check(openedAnchor?.0 == g1.id && openedAnchor?.1 == false && openedAnchor?.2 == "published:블록",

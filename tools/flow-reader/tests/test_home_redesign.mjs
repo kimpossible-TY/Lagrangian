@@ -151,6 +151,38 @@ test("graph layout computes areas, logarithmic node radii, hulls, and quadtree q
   assert.equal(layout.nodeById.get("pde:eq1").hasCrossEdge, false);
 });
 
+test("graph gives project citations endpoints even without labeled nodes", () => {
+  const layout = computeClusterLayout({
+    areas: [{ id: "pde" }, { id: "fourier" }],
+    projectEdges: [
+      { source: "pde", target: "fourier", count: 3 },
+      { source: "pde", target: "not-mounted", count: 2 },
+    ],
+  });
+  assert.equal(layout.nodes.length, 0);
+  assert.equal(layout.projectEdges.length, 1);
+  assert.equal(layout.projectEdges[0].count, 3);
+  assert.equal(layout.projectEdges[0].sourceArea, layout.areaById.get("pde"));
+  assert.equal(layout.projectEdges[0].targetArea, layout.areaById.get("fourier"));
+});
+
+test("a prose citation connects the target block and validates its project", () => {
+  const layout = computeClusterLayout({
+    areas: [{ id: "pde" }, { id: "fourier" }],
+    nodes: [{ id: "plancherel", areaId: "fourier", inDegree: 2 }],
+    projectEdges: [
+      { source: "pde", target: "fourier", count: 2, targetNodeId: "plancherel" },
+      { source: "fourier", target: "pde", count: 1, targetNodeId: "plancherel" },
+    ],
+  });
+  assert.equal(layout.projectEdges.length, 1);
+  const [edge] = layout.projectEdges;
+  assert.equal(edge.sourceNode, undefined);
+  assert.equal(edge.targetNode, layout.nodeById.get("plancherel"));
+  assert.equal(edge.targetNode.degree, 1);
+  assert.equal(edge.targetNode.hasCrossEdge, true);
+});
+
 test("search merge preserves defaultViewer pdf title URL while body hits keep HTML anchors", () => {
   const docs = [
     {

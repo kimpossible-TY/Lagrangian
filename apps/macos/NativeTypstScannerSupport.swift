@@ -145,7 +145,7 @@ enum NativeTypstScannerSupport {
         i += 1
         while i < chars.count {
           if chars[i] == "\\" && i + 1 < chars.count {
-            output.append("  ")
+            output.append(String(repeating: " ", count: 1 + String(chars[i + 1]).utf16.count))
             i += 2
             continue
           }
@@ -154,7 +154,7 @@ enum NativeTypstScannerSupport {
             i += 1
             break
           }
-          output.append(chars[i] == "\n" ? "\n" : " ")
+          output.append(chars[i] == "\n" ? "\n" : String(repeating: " ", count: String(chars[i]).utf16.count))
           i += 1
         }
       } else {
