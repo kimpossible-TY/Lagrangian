@@ -1219,3 +1219,8 @@ The reader compiler alias and response framing checks correction registers 4 pat
 `a5685c177784a9b628ce17ef9132a869ed785b32` →
 `d05edb44bbe4aa86ce093644d86e5b7fcac5a21e`.
 use the requested in-root alias and require a single complete response frame
+
+The incremental Reader source maps and exact preliminary source spans correction registers 17 paths from
+`08994de949fb60f754611fcbb6a4e8ea91a22401` →
+`8fc5e3a4b71fecd60618a42eb44d8b403dfbb2b8`.
+cache warm source maps and verify preliminary source identities
