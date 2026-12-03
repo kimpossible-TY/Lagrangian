@@ -1204,3 +1204,8 @@ The incremental Reader live revisions and offline snapshots correction registers
 `511eb5f0c3731032460aaf60c21e92c1d3b99e5f` →
 `5f50cc4f77fc72b42b807b2f16ba60f48f399d1d`.
 apply stable live blocks and cache only changed immutable sections
+
+The user guide for Reader offline updates and compilation settings correction registers 0 paths from
+`32e27b50a2c2a36257c494331c3a94624702e3a4` →
+`65213285252a6aa103d351fa3aed4194607b8191`.
+document managed compilation and incremental offline saves in the user guide
