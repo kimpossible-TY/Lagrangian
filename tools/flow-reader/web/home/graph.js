@@ -1170,14 +1170,17 @@ export function initGraphView({
     }
   }
 
-  openButton?.addEventListener("click", () => (visible ? close() : open()));
+  const toggle = () => (visible ? close() : open());
+  openButton?.addEventListener("click", toggle);
   backButton?.addEventListener("click", close);
   function zoomCenter(factor) {
     const rect = canvas.getBoundingClientRect();
     zoomAt(rect.width / 2, rect.height / 2, factor);
   }
-  zoomInBtn?.addEventListener("click", () => zoomCenter(1.25));
-  zoomOutBtn?.addEventListener("click", () => zoomCenter(1 / 1.25));
+  const zoomIn = () => zoomCenter(1.25);
+  const zoomOut = () => zoomCenter(1 / 1.25);
+  zoomInBtn?.addEventListener("click", zoomIn);
+  zoomOutBtn?.addEventListener("click", zoomOut);
   zoomResetBtn?.addEventListener("click", fitToView);
 
   canvas.addEventListener("touchstart", startPinch, { passive: true });
@@ -1229,6 +1232,16 @@ export function initGraphView({
       }
       if (rafId) window.cancelAnimationFrame(rafId);
       themeObserver?.disconnect();
+      pinch = null;
+      openButton?.removeEventListener("click", toggle);
+      backButton?.removeEventListener("click", close);
+      zoomInBtn?.removeEventListener("click", zoomIn);
+      zoomOutBtn?.removeEventListener("click", zoomOut);
+      zoomResetBtn?.removeEventListener("click", fitToView);
+      canvas.removeEventListener("touchstart", startPinch);
+      canvas.removeEventListener("touchmove", movePinch);
+      canvas.removeEventListener("touchend", startPinch);
+      canvas.removeEventListener("touchcancel", startPinch);
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUp);
