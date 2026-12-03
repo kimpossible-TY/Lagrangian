@@ -1,6 +1,7 @@
 """Execution substitution cannot bypass server acceptance or candidate validation."""
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from flow_reader.compiler.build import compile_document_source_map, compile_project, document_request
 from flow_reader.compiler.execution import CompileRequest, CompileResult, local_compile
+from flow_reader.compiler.inputs import source_signature
 from flow_reader.compiler.project import Project
 from flow_reader.compiler.source_map import compile_source_map
 from flow_reader.services.source_highlight import paged_candidate_compiles
@@ -173,6 +175,39 @@ class ExecutionTests(unittest.TestCase):
             result = compile_document_source_map(self.project(self.result), self.root / "output", (), "Hello")
         self.assertEqual(result, {"sourceMap": {}, "sourceMapStatus": "unavailable"})
         self.assertEqual(self.requests, [])
+
+    def test_inherited_font_paths_and_engine_changes_are_compiler_inputs(self):
+        inherited = self.root / "inherited"
+        inherited.mkdir()
+        font = inherited / "body.ttf"
+        font.write_bytes(b"initial")
+        engine = self.root / "engine"
+        engine.write_bytes(b"engine")
+        engine.chmod(0o700)
+        project = replace(self.project(self.result), engine=str(engine))
+        with patch.dict(os.environ, {"TYPST_FONT_PATHS": "inherited"}):
+            with document_request(project, self.root / "output") as (request, _):
+                self.assertEqual(request.fonts, (inherited,))
+            explicit = replace(request, fonts=(Path("explicit"),))
+            self.assertEqual(explicit.fonts, (self.root / "explicit",))
+            before = source_signature(project)
+            font.write_bytes(b"changed font")
+            self.assertNotEqual(source_signature(project), before)
+            before = source_signature(project)
+            engine.write_bytes(b"replacement engine")
+            self.assertNotEqual(source_signature(project), before)
+
+    @unittest.skipUnless(shutil.which("typst"), "Typst required")
+    def test_relative_entry_and_normalized_overlay_use_project_root(self):
+        request = CompileRequest(
+            "typst", self.root, self.packages, "html",
+            entry=Path("main.typ"), overlays=(("./main.typ", b"Overlay"),),
+        )
+        self.assertEqual(request.overlays, (("main.typ", b"Overlay"),))
+        result = local_compile(request)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"Overlay", result.artifact)
+        self.assertEqual((self.root / "main.typ").read_text(), "Hello")
 
     @unittest.skipUnless(shutil.which("typst"), "Typst required")
     def test_local_executor_compiles_html_and_pdf_with_dependencies(self):

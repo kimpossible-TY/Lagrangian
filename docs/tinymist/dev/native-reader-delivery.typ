@@ -1185,17 +1185,17 @@ The resident Reader response validation correction registers 4 paths from
 `85082eacccc36f113650ad33acd5405cfe7f531d`.
 Resident operations share a checked response schema, and CLI compilation reuses the existing shadow workspace builder.
 
-The incremental Reader source mapping correction registers 15 paths from
+The resident Reader input compatibility correction registers 4 paths from
 `7d51a1004f57e01dff7661a1b263cb41da49ac37` →
-`f95290f17bc38af2511d13e2242085b1f063edd6`.
-File-local carriers and a resident extraction slot provide complete correspondence after an initial exact-text map.
+`a241747753e6fa34510094bd47612d879ed67c4b`.
+Compiler freshness tracks the engine and effective font paths, relative inputs are normalized once, and worker reaping shares the compile cancellation policy.
 
-The Reader preliminary source identities correction registers 6 paths from
-`82e023d78e79fc52e2bd02f77c87cb21e9132656` →
-`a572d54b2361406b10ce7579559d5035c4a7c40c`.
-Temporary carriers connect preliminary ranges to the actual exported passages, and request paths are normalized before executor selection.
+The compiler process exit on macOS correction registers 1 paths from
+`7202ac274facba25279c2f4b83bad7009051df39` →
+`a316d5153fa05fc1c487b563c724b6a0b3d7be7d`.
+reap a macOS worker that exits before it can be signalled
 
-The incremental Reader revisions correction registers 15 paths from
-`6cca2284e2e4511bbe533b65454be9065022675f` →
-`dbc962bbcee2afc265eaf9ccd03edabf308afc99`.
-The Viewer patches compatible mounted sections, preserves reading anchors through stylesheet changes, and reuses unchanged offline content.
+The incremental Reader source maps and exact preliminary source spans correction registers 17 paths from
+`a045fb4ca46c4cf336385310111c3a322111946f` →
+`8519583dff162a6c00800eebd806397e20a57faa`.
+cache warm source maps and verify preliminary source identities
