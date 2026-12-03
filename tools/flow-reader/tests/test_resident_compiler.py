@@ -1,5 +1,6 @@
 """Contract, isolation, cancellation, memory-sharing, and parity tests for `reader-compile-v1`."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import hashlib
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ import textwrap
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -480,6 +482,58 @@ class ResidentCompilerContractTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "do not match"):
                 CompilerAssets(browser)
 
+    def test_same_size_and_mtime_package_update_invalidates_prepared_overlay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            original = work / "original"
+            package = work / "packages" / "local" / "demo" / "0.1.0"
+            original.mkdir()
+            package.mkdir(parents=True)
+            (package / "typst.toml").write_text("[package]\n")
+            source = package / "lib.typ"
+            source.write_bytes(b"first")
+            os.utime(source, ns=(0, 0))
+            with patch("flow_reader.compiler.packages.HERE", work):
+                first = ensure_prepared_packages(original, work / "cache")
+                source.write_bytes(b"later")
+                os.utime(source, ns=(0, 0))
+                second = ensure_prepared_packages(original, work / "cache")
+                self.assertNotEqual(first, second)
+                self.assertEqual((second / "local/demo/0.1.0/lib.typ").read_bytes(), b"later")
+
+    def test_renderer_close_cancels_work_without_closing_the_shared_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "main.typ").write_text("Geometry")
+            engine = _make_mock_engine(work)
+            daemon = ResidentCompileDaemon(str(engine))
+            self.addCleanup(daemon.close)
+            project = Project(work, Path("main.typ"), work, execute=daemon)
+            state = ReaderState(project, work, "", False, compile_daemon=daemon)
+            state.revision = "geometry"
+            state.graphics = {"shape": []}
+            state.source_stamp = source_signature(project)
+            started = threading.Event()
+
+            def wait_for_close(*args, cancellation=None, **kwargs):
+                self.assertIsNotNone(cancellation)
+                started.set()
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    cancellation.check()
+                    time.sleep(0.01)
+                self.fail("Renderer compilation was not cancelled")
+
+            geometry = {"shape": {"width": 10, "height": 10, "markers": {}}}
+            with patch("flow_reader.rendering.service.compile_project", side_effect=wait_for_close):
+                with ThreadPoolExecutor() as pool:
+                    render = pool.submit(state.renderer.render, state.revision, geometry, "graphics")
+                    self.assertTrue(started.wait(2))
+                    pool.submit(state.close).result(timeout=2)
+                    with self.assertRaisesRegex(ValueError, "Reader is stopping"):
+                        render.result(timeout=2)
+            self.assertTrue(daemon._send_transaction({"op": "ping"}, timeout=5)["ok"])
+
     def test_live_rust_resident_compiler_parity_when_engine_configured(self):
         engine = resolve_compile_executable(None)
         typst_bin = os.environ.get("FLOW_READER_TYPST") or shutil.which("typst")
@@ -533,13 +587,17 @@ class ResidentCompilerContractTests(unittest.TestCase):
                 r_res_clean = compile_project(res_project, res_out, map_sources=False)
                 self.assertEqual(r_res_clean["revision"], r_cli["revision"])
 
-                # PDF candidate compile succeeds via resident daemon.
                 pdf_dest = work / "candidate.pdf"
-                self.assertTrue(paged_candidate_compiles(
-                    res_project, pdf_dest,
-                    overlays=(("part.typ", b"Overlaid PDF check."),),
-                ))
-                self.assertTrue(pdf_dest.read_bytes().startswith(b"%PDF"))
+                with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "0"}):
+                    for project in (cli_project, res_project):
+                        self.assertTrue(paged_candidate_compiles(
+                            project, pdf_dest,
+                            overlays=(("part.typ", b"Overlaid PDF check."),),
+                        ))
+                        pdf = pdf_dest.read_bytes()
+                        self.assertTrue(pdf.startswith(b"%PDF"))
+                        for field in (b"CreationDate", b"ModDate"):
+                            self.assertIn(b"/" + field + b"(D:19700101000000Z)", pdf)
             finally:
                 daemon.close()
 

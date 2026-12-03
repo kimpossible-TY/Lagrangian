@@ -116,6 +116,17 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(request.inputs, ())
         self.assertEqual(request.entry, self.root / "main.typ")
 
+    def test_environment_timestamp_applies_unless_explicit(self):
+        with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "0"}):
+            self.assertTrue(paged_candidate_compiles(self.project(self.result), self.root / "candidate.pdf"))
+            self.assertEqual(self.requests[0].timestamp, 0)
+        with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "invalid"}):
+            request = CompileRequest("typst", self.root, self.packages, "pdf",
+                                     entry=self.root / "main.typ", timestamp=123)
+            self.assertEqual(request.timestamp, 123)
+            with self.assertRaisesRegex(ValueError, "SOURCE_DATE_EPOCH"):
+                CompileRequest("typst", self.root, self.packages, "pdf", entry=self.root / "main.typ")
+
     def test_source_mapping_failure_keeps_base_output(self):
         for error in (OSError("compiler unavailable"), ValueError("invalid map"),
                       RecursionError("nested source"), subprocess.TimeoutExpired("compiler", 180)):
