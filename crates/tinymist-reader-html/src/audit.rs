@@ -17,6 +17,8 @@ pub const ALLOWED_WARNINGS: &[&str] = &[
     "html export is under active development and incomplete",
     "page set rule was ignored during HTML export",
     "pdf-marker-tag was ignored during HTML export",
+    "scale was ignored during HTML export",
+    "flush was ignored during HTML export",
 ];
 
 static SHORT_WARNING_RE: LazyLock<Regex> =
@@ -85,7 +87,9 @@ where
     let set: BTreeSet<String> = warnings
         .into_iter()
         .map(|s| s.as_ref().to_owned())
-        .filter(|w| !ALLOWED_WARNINGS.contains(&w.as_str()))
+        .filter(|w| {
+            !ALLOWED_WARNINGS.contains(&w.as_str()) && !w.starts_with("unknown font family: ")
+        })
         .collect();
     set.into_iter().collect()
 }

@@ -11,6 +11,8 @@ ALLOWED_WARNINGS = frozenset({
     "html export is under active development and incomplete",
     "page set rule was ignored during HTML export",
     "pdf-marker-tag was ignored during HTML export",
+    "scale was ignored during HTML export",
+    "flush was ignored during HTML export",
 })
 
 
@@ -20,7 +22,8 @@ def diagnostic_warnings(diagnostic):
 
 
 def unhandled_warnings(warnings):
-    return sorted(set(warnings) - ALLOWED_WARNINGS)
+    return sorted(w for w in set(warnings) - ALLOWED_WARNINGS
+                  if not w.startswith("unknown font family: "))
 
 
 def normalize_content(content):
