@@ -124,7 +124,8 @@ pub(crate) fn decode_html_entities(value: &str) -> Cow<'_, str> {
 }
 
 /// Compute lowercase hex SHA-256 of `bytes`.
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+/// Compute the lower-case SHA-256 digest used by Reader source and content identities.
+pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     hex::encode(hasher.finalize())

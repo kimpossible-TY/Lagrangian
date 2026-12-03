@@ -34,6 +34,7 @@ pub use crate::sections::{
 };
 pub use crate::source_map::{SourceCarriersInput, SourceMapExtractionResult, extract_source_map};
 pub use crate::svg::geometry_identity;
+pub use crate::text::sha256_hex;
 
 /// Protocol identifier exposed by `flow-engine reader-html --help` and `capability`.
 pub const PROTOCOL_VERSION: &str = "reader-html-v1";

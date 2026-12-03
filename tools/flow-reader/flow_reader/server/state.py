@@ -12,6 +12,7 @@ from flow_reader.compiler.build import compile_document_source_map, compile_proj
 from flow_reader.compiler.execution import CompileCancellation, CompileCancelled, local_compile
 from flow_reader.compiler.inputs import artifact_signature, input_fingerprint, source_signature
 from flow_reader.compiler.project import document_identity
+from flow_reader.compiler.source_map import SourceCarrierCache
 from flow_reader.document.sections import attach_source_map, split_document
 from flow_reader.rendering.service import DynamicRenderer
 from flow_reader.services.codex_context import FocusStore
@@ -93,6 +94,7 @@ class ReaderState:
         self._source_map_thread = None
         self.source_map_cancellation = None
         self.source_map_attempted = set()
+        self.source_carriers = SourceCarrierCache()
         self.source_stamp = None
         self.renderer = DynamicRenderer(self)
         self.selection = SelectionActions(self)
@@ -423,7 +425,8 @@ class ReaderState:
                       and isinstance(frozen.get("systemFonts"), bool))
         if (self.closed or self.compiling or not self.bundle or self.source_map_timer is not None
                 or not has_frozen
-                or self.report.get("sourceMapStatus") not in {"pending", "unavailable"}
+                or (self.report.get("sourceMapStatus") not in {"pending", "unavailable"}
+                    and not self.report.get("sourceMapProvisional"))
                 or key in self.source_map_attempted):
             return
         cancellation = CompileCancellation()
@@ -457,7 +460,8 @@ class ReaderState:
                 self.project, self.output, snapshot.dependencies, document.decode(),
                 timestamp=frozen["timestamp"], system_fonts=frozen["systemFonts"],
                 cancellation=cancellation,
-                baseline_passages=snapshot.bundle.passages)
+                baseline_passages=snapshot.bundle.passages,
+                carrier_cache=self.source_carriers)
             sm_timings = recovered.pop("sourceMapTimings", None)
             if sm_timings is not None:
                 report_timings = dict(report.get("timings") or {})
@@ -466,8 +470,10 @@ class ReaderState:
                 disk_timings = dict(disk_report.get("timings") or {})
                 disk_timings["sourceMap"] = sm_timings
                 disk_report["timings"] = disk_timings
+            provisional = report.pop("sourceMapProvisional", False)
+            disk_report.pop("sourceMapProvisional", None)
             if recovered.get("sourceMapStatus") not in {"verified", "partial"}:
-                terminal = recovered.get("sourceMapStatus", "unavailable")
+                terminal = "partial" if provisional else recovered.get("sourceMapStatus", "unavailable")
                 report["sourceMapStatus"] = terminal
                 disk_report["sourceMapStatus"] = terminal
                 with tempfile.TemporaryDirectory(prefix="source-map-report-", dir=self.output) as temporary:

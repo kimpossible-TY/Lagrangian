@@ -1224,3 +1224,8 @@ The browser compiler asset loading under concurrent requests correction register
 `08994de949fb60f754611fcbb6a4e8ea91a22401` →
 `994bca67373326494bb7690093341aa3622fab0c`.
 share the first verified raw and gzip buffers across all Reader states
+
+The incremental Reader source maps and exact preliminary source spans correction registers 17 paths from
+`98570d8664fc5c795f99c88e8b7af4429c57256c` →
+`bd91069ca8313d10e3df2173f83decbb82170f4b`.
+cache warm source maps and verify preliminary source identities

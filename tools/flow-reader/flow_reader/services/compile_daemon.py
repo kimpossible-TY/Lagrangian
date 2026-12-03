@@ -22,10 +22,13 @@ from flow_reader.compiler.execution import (
 )
 from flow_reader.compiler.inputs import executable_identity
 from flow_reader.compiler.packages import package_cache_root
-from flow_reader.services.engine_capability import clear_engine_probe_cache, resolve_capable_engine
+from flow_reader.services.engine_capability import (
+    clear_engine_probe_cache, engine_operations, resolve_capable_engine,
+)
 from flow_reader.services.html_kernel import HtmlKernelError, validate_normalized_artifact
 
 PROTOCOL_VERSION = "reader-compile-v1"
+SOURCE_MAP_OPERATION = "compile-source-map"
 DEFAULT_IDLE_TIMEOUT_SECONDS = 300.0
 DEFAULT_MAX_UNIVERSES = 4
 DEFAULT_MAX_RSS_MB = 2560
@@ -448,8 +451,14 @@ class ResidentCompileDaemon:
             "normalizedOutputPath": str(normalized_output),
             "validateOnly": bool(validate_only),
         }
+        preliminary_path = None
+        preliminary = {}
+        if self.supports_source_maps and not request.overlays and not validate_only:
+            preliminary_path = normalized_output.with_name("preliminary-source-map.json")
+            payload["preliminaryMapPath"] = str(preliminary_path)
 
         def validate(response):
+            nonlocal preliminary
             if response["returncode"] == 0:
                 try:
                     validate_normalized_artifact(
@@ -457,6 +466,14 @@ class ResidentCompileDaemon:
                     )
                 except HtmlKernelError as error:
                     raise ResidentCompileError(str(error)) from error
+
+                if preliminary_path is not None:
+                    try:
+                        preliminary = json.loads(preliminary_path.read_text(encoding="utf-8"))
+                        if not isinstance(preliminary, dict):
+                            raise ValueError("Invalid preliminary source-map schema")
+                    except (OSError, ValueError) as error:
+                        raise ResidentCompileError("Invalid preliminary source map from resident compiler") from error
 
         response = self._send_transaction(
             payload,
@@ -468,6 +485,9 @@ class ResidentCompileDaemon:
         audit_seconds = round((response.get("auditMillis") or 0) / 1000.0, 3)
         revision = response.get("revision")
         audit_report = response.get("auditReport")
+        if preliminary:
+            audit_report = {**audit_report, "sourceMap": preliminary,
+                            "sourceMapStatus": "partial", "sourceMapProvisional": True}
         result = CompileResult(
             returncode=response["returncode"],
             stderr=response["stderr"],
@@ -477,6 +497,50 @@ class ResidentCompileDaemon:
             executor="resident",
         )
         return result, revision, audit_report, audit_seconds
+
+    @property
+    def supports_source_maps(self) -> bool:
+        operations = engine_operations(self.executable, "reader-compile", PROTOCOL_VERSION, describe=True)
+        return SOURCE_MAP_OPERATION in (operations or ())
+
+    def compile_source_map(self, request, sources, carriers, baseline_path, work):
+        """Compile carriers in an isolated warm universe and extract the map in memory."""
+        overlays = []
+        for index, (relative, source) in enumerate(sources.items()):
+            if request.cancellation is not None:
+                request.cancellation.check()
+            path = work / f"carrier-{index}.typ"
+            path.write_text(source, encoding="utf-8")
+            overlays.append({"path": relative.as_posix(), "contentPath": str(path)})
+        output = work / "source-map-result.json"
+        carriers_path = work / "source-map-carriers.json"
+        carriers_path.write_text(json.dumps(carriers.payload(), ensure_ascii=False), encoding="utf-8")
+        mapping = None
+
+        def validate(response):
+            nonlocal mapping
+            if response["returncode"] == 0:
+                try:
+                    mapping = carriers.result(json.loads(output.read_text(encoding="utf-8")))
+                except (OSError, ValueError) as error:
+                    raise ResidentCompileError("Invalid source map from resident compiler") from error
+
+        response = self._send_transaction(
+            {
+                **self._build_common_fields(request),
+                "op": SOURCE_MAP_OPERATION,
+                "overlays": overlays,
+                "sourceMap": {
+                    "baselinePath": str(baseline_path),
+                    "carriersPath": str(carriers_path),
+                },
+                "outputPath": str(output),
+            },
+            timeout=request.timeout,
+            cancellation=request.cancellation,
+            validate=validate,
+        )
+        return response, mapping
 
     def close(self) -> None:
         self.closed = True
