@@ -40,9 +40,16 @@ struct NativeHomeGraphData: Equatable {
     let crossProject: Bool
   }
 
+  struct ProjectEdge: Decodable, Equatable {
+    let source: String
+    let target: String
+    let count: Int
+  }
+
   var areas: [Area]
   var nodes: [Node]
   var edges: [Edge]
+  var projectEdges: [ProjectEdge] = []
 }
 
 enum NativeHomeGraphIndex {
@@ -109,6 +116,7 @@ enum NativeHomeGraphIndex {
     }
     let nodes: [Node]
     let edges: [Edge]
+    let projectEdges: [NativeHomeGraphData.ProjectEdge]?
   }
 
   static func publishedEndpoint(configuration: URL?) throws -> URL? {
@@ -145,13 +153,17 @@ enum NativeHomeGraphIndex {
       guard nodes[row.source] != nil, nodes[row.target] != nil else { return nil }
       return .init(sourceID: row.source, targetID: row.target, crossProject: row.kind == "cross")
     }
-    return layout(profiles: profiles, nodes: nodes, edges: edges)
+    let projectEdges = (published.projectEdges ?? []).filter {
+      $0.source != $0.target && $0.count > 0 && knownIDs.contains($0.source) && knownIDs.contains($0.target)
+    }
+    return layout(profiles: profiles, nodes: nodes, edges: edges, projectEdges: projectEdges)
   }
 
   static func build(profiles: [Profile], catalog: CrossProjectCatalog?) -> NativeHomeGraphData {
     var nodesByKey: [String: NativeHomeGraphData.Node] = [:]
     var edgesSet: Set<String> = []
     var edges: [NativeHomeGraphData.Edge] = []
+    var projectLinks: [String: [String: Int]] = [:]
     var projectKeyToProfileID: [String: String] = [:]
 
     if let catalog {
@@ -185,11 +197,11 @@ enum NativeHomeGraphIndex {
     // 2. Scan .typ sources for labels and mentions
     let labelRegex = try? NSRegularExpression(pattern: "<([A-Za-z][A-Za-z0-9_:\\-\\.]*)>")
     let mentionRegex = try? NSRegularExpression(pattern: "@([A-Za-z][A-Za-z0-9_:\\-\\.]*)")
-    let crossRefRegex = try? NSRegularExpression(pattern: "#project-ref\\(\\s*\"([^\"]+)\"\\s*,\\s*<([A-Za-z][A-Za-z0-9_:\\-\\.]*)>")
+    let crossRefRegex = try? NSRegularExpression(pattern: "(?<![\\w.#-])#?(?:project-ref|pref)\\s*\\(\\s*\"([^\"]+)\"\\s*,\\s*<([A-Za-z][A-Za-z0-9_:\\-\\.]*)>")
 
     struct PendingMention {
       let sourceProfileID: String
-      let sourceLabel: String
+      let sourceLabel: String?
       let targetProfileID: String
       let targetLabel: String
       let crossProject: Bool
@@ -206,12 +218,13 @@ enum NativeHomeGraphIndex {
         for block in blocks {
           let nsBlock = block as NSString
           let fullRange = NSRange(location: 0, length: nsBlock.length)
-          let crossMatches = crossRefRegex?.matches(in: block, range: fullRange) ?? []
-          let crossLabelRanges = crossMatches.map { $0.range(at: 2) }
-
           let masked = NativeTypstScannerSupport.maskStringLiterals(block)
           let nsMasked = masked as NSString
           let maskedRange = NSRange(location: 0, length: nsMasked.length)
+          let crossMatches = (crossRefRegex?.matches(in: block, range: fullRange) ?? []).filter {
+            nsMasked.substring(with: NSRange(location: $0.range.location, length: 1)) != " "
+          }
+          let crossLabelRanges = crossMatches.map { $0.range(at: 2) }
 
           var blockDeclaredLabels: [String] = []
           if let labelMatches = labelRegex?.matches(in: masked, range: maskedRange) {
@@ -247,8 +260,6 @@ enum NativeHomeGraphIndex {
             currentLabel = declared
           }
 
-          guard let src = sourceLabel else { continue }
-
           // Cross-project mentions `#project-ref("key", <label>)`
           for match in crossMatches {
             let targetKey = nsBlock.substring(with: match.range(at: 1))
@@ -258,13 +269,14 @@ enum NativeHomeGraphIndex {
               ?? CrossProjectCatalog.matchProfile(for: targetKey, in: profiles)?.id else { continue }
             pendingMentions.append(PendingMention(
               sourceProfileID: profile.id,
-              sourceLabel: src,
+              sourceLabel: blockDeclaredLabels.last,
               targetProfileID: targetProfileID,
               targetLabel: targetLabel,
               crossProject: targetProfileID != profile.id
             ))
           }
 
+          guard let src = sourceLabel else { continue }
           // Internal mentions `@label` (scanned on comment- and string-masked text)
           if let mentionMatches = mentionRegex?.matches(in: masked, range: maskedRange) {
             for match in mentionMatches {
@@ -285,9 +297,16 @@ enum NativeHomeGraphIndex {
 
     // 3. Resolve edges and inDegree
     for mention in pendingMentions {
-      let srcID = "\(mention.sourceProfileID)::\(mention.sourceLabel)"
       let dstID = "\(mention.targetProfileID)::\(mention.targetLabel)"
-      guard nodesByKey[srcID] != nil, nodesByKey[dstID] != nil, srcID != dstID else { continue }
+      guard let label = mention.sourceLabel,
+            nodesByKey["\(mention.sourceProfileID)::\(label)"] != nil, nodesByKey[dstID] != nil else {
+        if mention.crossProject {
+          projectLinks[mention.sourceProfileID, default: [:]][mention.targetProfileID, default: 0] += 1
+        }
+        continue
+      }
+      let srcID = "\(mention.sourceProfileID)::\(label)"
+      guard srcID != dstID else { continue }
       let edgeKey = "\(srcID)->\(dstID)"
       guard !edgesSet.contains(edgeKey) else { continue }
       edgesSet.insert(edgeKey)
@@ -295,11 +314,17 @@ enum NativeHomeGraphIndex {
       nodesByKey[dstID]?.inDegree += 1
     }
 
-    return layout(profiles: profiles, nodes: nodesByKey, edges: edges)
+    let projectEdges = projectLinks.keys.sorted().flatMap { source in
+      (projectLinks[source] ?? [:]).sorted { $0.key < $1.key }.map { target, count in
+        NativeHomeGraphData.ProjectEdge(source: source, target: target, count: count)
+      }
+    }
+    return layout(profiles: profiles, nodes: nodesByKey, edges: edges, projectEdges: projectEdges)
   }
 
   private static func layout(profiles: [Profile], nodes: [String: NativeHomeGraphData.Node],
-                             edges: [NativeHomeGraphData.Edge]) -> NativeHomeGraphData {
+                             edges: [NativeHomeGraphData.Edge],
+                             projectEdges: [NativeHomeGraphData.ProjectEdge]) -> NativeHomeGraphData {
     var nodesByKey = nodes
     var areas: [NativeHomeGraphData.Area] = []
     let count = max(1, profiles.count)
@@ -332,7 +357,7 @@ enum NativeHomeGraphIndex {
     }
 
     let sortedNodes = nodesByKey.values.sorted { $0.id < $1.id }
-    return NativeHomeGraphData(areas: areas, nodes: sortedNodes, edges: edges)
+    return NativeHomeGraphData(areas: areas, nodes: sortedNodes, edges: edges, projectEdges: projectEdges)
   }
 
   private static func splitLogicalBlocks(_ text: String) -> [String] {
@@ -570,7 +595,7 @@ final class NativeHomeGraphView: NSView {
         self.graphData = built
         self.canvas.graphData = built
         self.canvas.fitToView()
-        self.graphStatus.isHidden = !built.nodes.isEmpty
+        self.graphStatus.isHidden = !built.nodes.isEmpty || !built.projectEdges.isEmpty
         self.graphStatus.stringValue = "표시할 수식·정리 블록이 아직 없습니다."
       }
     }
@@ -978,15 +1003,14 @@ final class NativeHomeGraphCanvasView: NSView {
     let nodeMap = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
 
     // 2. Mention Edges (Internal hairline + Cross-project accent Bézier bridges)
-    for edge in graphData.edges {
-      guard let src = nodeMap[edge.sourceID], let dst = nodeMap[edge.targetID] else { continue }
-      let a = worldToView(src.position), b = worldToView(dst.position)
+    func drawEdge(from source: CGPoint, to target: CGPoint, crossProject: Bool) {
+      let a = worldToView(source), b = worldToView(target)
       let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
       let dx = b.x - a.x, dy = b.y - a.y
-      let curveOffset: CGFloat = edge.crossProject ? 0.18 : 0.08
+      let curveOffset: CGFloat = crossProject ? 0.18 : 0.08
       let ctrl = CGPoint(x: mid.x - dy * curveOffset, y: mid.y + dx * curveOffset)
       context.saveGState()
-      if edge.crossProject {
+      if crossProject {
         context.setStrokeColor(p.accent.withAlphaComponent(filterMode == .highlightCrossProject ? 0.92 : 0.72).cgColor)
         context.setLineWidth(filterMode == .highlightCrossProject ? 2.0 : 1.4)
       } else {
@@ -998,6 +1022,16 @@ final class NativeHomeGraphCanvasView: NSView {
       context.addQuadCurve(to: b, control: ctrl)
       context.strokePath()
       context.restoreGState()
+    }
+
+    for edge in graphData.edges {
+      guard let src = nodeMap[edge.sourceID], let dst = nodeMap[edge.targetID] else { continue }
+      drawEdge(from: src.position, to: dst.position, crossProject: edge.crossProject)
+    }
+    let centers = Dictionary(uniqueKeysWithValues: graphData.areas.map { ($0.profileID, $0.center) })
+    for edge in graphData.projectEdges {
+      guard let src = centers[edge.source], let dst = centers[edge.target] else { continue }
+      drawEdge(from: src, to: dst, crossProject: true)
     }
 
     // 3. Math-Block / Equation Nodes

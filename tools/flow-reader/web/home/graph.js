@@ -171,6 +171,14 @@ export function computeClusterLayout(rawData) {
       return { ...edge, sourceNode: s, targetNode: t };
     });
 
+  const projectEdges = (rawData?.projectEdges || []).flatMap((edge) => {
+    const sourceArea = areaById.get(edge.source);
+    const targetArea = areaById.get(edge.target);
+    if (!sourceArea || !targetArea || sourceArea === targetArea ||
+        !Number.isSafeInteger(edge.count) || edge.count <= 0) return [];
+    return [{ ...edge, sourceArea, targetArea }];
+  });
+
   for (const node of nodes) {
     const area = areaById.get(node.areaId);
     if (area) area.nodes.push(node);
@@ -189,14 +197,15 @@ export function computeClusterLayout(rawData) {
 
   // Cross-project area weights
   const areaLinks = new Map();
-  for (const edge of edges) {
-    if (edge.kind !== "cross") continue;
-    const a1 = edge.sourceNode.areaId;
-    const a2 = edge.targetNode.areaId;
-    if (!a1 || !a2 || a1 === a2) continue;
+  function connectAreas(a1, a2, count) {
+    if (!a1 || !a2 || a1 === a2) return;
     const key = a1 < a2 ? `${a1}::${a2}` : `${a2}::${a1}`;
-    areaLinks.set(key, (areaLinks.get(key) || 0) + 1);
+    areaLinks.set(key, (areaLinks.get(key) || 0) + count);
   }
+  for (const edge of edges) {
+    if (edge.kind === "cross") connectAreas(edge.sourceNode.areaId, edge.targetNode.areaId, 1);
+  }
+  for (const edge of projectEdges) connectAreas(edge.sourceArea.id, edge.targetArea.id, edge.count);
 
   for (let iter = 0; iter < 45; iter++) {
     for (let i = 0; i < areas.length; i++) {
@@ -318,6 +327,7 @@ export function computeClusterLayout(rawData) {
     nodes,
     nodeById,
     edges,
+    projectEdges,
     quadtree,
     bounds: { minX, minY, maxX, maxY },
   };
@@ -557,13 +567,8 @@ export function initGraphView({
       ctx.stroke();
     }
 
-    // 3. Cross-project #project-ref luminous curved bridges
-    for (const edge of layout.edges) {
-      if (edge.kind !== "cross") continue;
-      if (!isNodeVisible(edge.sourceNode) || !isNodeVisible(edge.targetNode)) continue;
-      const s = edge.sourceNode;
-      const t = edge.targetNode;
-      const isFocused = activeNode && (s === activeNode || t === activeNode);
+    // 3. Cross-project citation curves join labeled blocks or their project areas.
+    function drawCrossBridge(s, t, isFocused) {
       const mx = (s.x + t.x) / 2;
       const my = (s.y + t.y) / 2;
       const dx = t.x - s.x;
@@ -581,6 +586,17 @@ export function initGraphView({
       ctx.lineWidth = (isFocused ? 2.4 : filterMode === "cross" ? 1.9 : 1.35) / camera.zoom;
       ctx.stroke();
       ctx.globalAlpha = 1;
+    }
+    for (const edge of layout.edges) {
+      if (edge.kind !== "cross") continue;
+      const s = edge.sourceNode;
+      const t = edge.targetNode;
+      if (!isNodeVisible(s) || !isNodeVisible(t)) continue;
+      drawCrossBridge(s, t, s === activeNode || t === activeNode);
+    }
+    for (const { sourceArea, targetArea } of layout.projectEdges) {
+      drawCrossBridge({ x: sourceArea.cx, y: sourceArea.cy },
+        { x: targetArea.cx, y: targetArea.cy }, false);
     }
 
     // 4. Math Block & Equation Nodes
@@ -778,11 +794,12 @@ export function initGraphView({
       if (statsEl) {
         const aCount = layout.areas.length;
         const nCount = layout.nodes.length;
-        const crossCount = layout.edges.filter((e) => e.kind === "cross").length;
+        const crossCount = layout.edges.filter((e) => e.kind === "cross").length +
+          layout.projectEdges.reduce((count, edge) => count + edge.count, 0);
         statsEl.textContent = `영역 ${aCount} · 블록 ${nCount} · 교차 인용 ${crossCount}`;
       }
       if (statusEl) {
-        statusEl.textContent = layout.nodes.length
+        statusEl.textContent = layout.nodes.length || layout.projectEdges.length
           ? ""
           : "표시할 라벨된 수식·정리 블록이 아직 없습니다.";
       }

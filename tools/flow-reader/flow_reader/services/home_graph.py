@@ -1,4 +1,5 @@
 """Math-block, equation, and mention graph across registered Reader projects."""
+from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 import re
@@ -24,7 +25,7 @@ from flow_reader.services.home_shared import (
 _LABEL_RE = re.compile(r"<([A-Za-z0-9_.:-]+)>")
 _REF_RE = re.compile(r"@([A-Za-z0-9_.:-]+)")
 _PROJECT_REF_RE = re.compile(
-    r'#?project-ref\s*\(\s*"([^"\r\n]+)"\s*,\s*<([A-Za-z0-9_.:-]+)>'
+    r'(?<![\w.#-])#?(?:project-ref|pref)\s*\(\s*"([^"\r\n]+)"\s*,\s*<([A-Za-z0-9_.:-]+)>'
 )
 _TAG_ARG_RE = re.compile(r"\btag\s*:\s*#?$")
 
@@ -150,7 +151,9 @@ class _HtmlGraphParser(HTMLParser):
             proj_key = attributes.get("data-project-ref-project") or attributes.get("data-project-ref-key")
             proj_label = attributes.get("data-project-ref-label")
             if proj_key and proj_label and is_exportable_label(proj_label):
-                self.cross_mentions.append((source, proj_key, proj_label))
+                # Prose outside a labeled block belongs to its project.
+                block = self._label_stack[-1][0] if self._label_stack else None
+                self.cross_mentions.append((block, proj_key, proj_label))
             elif tag == "a":
                 href = attributes.get("href", "")
                 if href.startswith("#") and len(href) > 1:
@@ -227,6 +230,12 @@ def _mask_quoted_strings(source):
 def scan_typst_graph(source):
     """Extract exportable <label> definitions, @label mentions and #project-ref calls."""
     cleaned = _strip_typst_comments_and_raw(source)
+    cleaned_no_strings = _mask_quoted_strings(cleaned)
+    cross_calls = [
+        match for match in _PROJECT_REF_RE.finditer(cleaned)
+        if not cleaned_no_strings[match.start()].isspace()
+    ]
+    cross_label_starts = {match.start(2) - 1 for match in cross_calls}
     n = len(cleaned)
     labels = {}  # label -> {preview, hint}
     # Track bracketed [...] and $...$ spans so labels immediately following them
@@ -305,10 +314,9 @@ def scan_typst_graph(source):
                     lbl = m.group(1)
                     before = cleaned[max(0, i - 24):i]
                     if is_exportable_label(lbl) and not _TAG_ARG_RE.search(before):
-                        # Avoid treating <label> inside #project-ref("...", <label>) as a definition.
                         line_start = cleaned.rfind("\n", 0, i) + 1
                         line_prefix = cleaned[line_start:i]
-                        if "project-ref(" not in line_prefix:
+                        if i not in cross_label_starts:
                             label_positions.append((i, lbl))
                             hint = "section" if line_prefix.lstrip().startswith("=") else ""
                             snippet = _clean_preview(line_prefix.lstrip("= \t"))
@@ -321,10 +329,12 @@ def scan_typst_graph(source):
     completed_spans.sort(key=lambda s: (s[1] - s[0]))
     label_positions.sort(key=lambda item: item[0])
 
-    def owner_at(offset):
+    def owner_at(offset, *, preceding=True):
         for start, end, lbl in completed_spans:
             if start <= offset < end:
                 return lbl
+        if not preceding:
+            return None
         owner = None
         for pos, lbl in label_positions:
             if pos <= offset:
@@ -336,15 +346,13 @@ def scan_typst_graph(source):
     internal_mentions = []
     cross_mentions = []
 
-    # Collect cross-project references first and record their spans so @ doesn't collide.
-    for match in _PROJECT_REF_RE.finditer(cleaned):
+    for match in cross_calls:
         proj_key = match.group(1).strip()
         target_label = match.group(2).strip()
         if proj_key and is_exportable_label(target_label):
-            cross_mentions.append((owner_at(match.start()), proj_key, target_label))
+            cross_mentions.append((owner_at(match.start(), preceding=False), proj_key, target_label))
 
     # Collect @label references, skipping quoted string literals, comments, and raw blocks.
-    cleaned_no_strings = _mask_quoted_strings(cleaned)
     for match in _REF_RE.finditer(cleaned_no_strings):
         pos = match.start()
         if pos > 0 and (cleaned_no_strings[pos - 1].isalnum() or cleaned_no_strings[pos - 1] in "_"):
@@ -580,6 +588,7 @@ class HomeGraphIndex:
 
         edges_seen = set()
         edges_out = []
+        project_edges = Counter()
 
         for area in areas:
             area_id = area["id"]
@@ -618,11 +627,10 @@ class HomeGraphIndex:
                 target_nodes = area_data[target_area]["nodes"]
                 dst_rec = target_nodes.get(_nfc(target_lbl))
                 src_rec = nodes_map.get(_nfc(src_lbl)) if src_lbl else None
-                if src_rec is None or dst_rec is None:
-                    continue
-                src_id = f"{area_id}::{src_rec['label']}"
-                dst_id = f"{target_area}::{dst_rec['label']}"
+                src_id = f"{area_id}::{src_rec['label']}" if src_rec else None
+                dst_id = f"{target_area}::{dst_rec['label']}" if dst_rec else None
                 if src_id not in nodes_out or dst_id not in nodes_out:
+                    project_edges[area_id, target_area] += 1
                     continue
                 edge_key = (src_id, dst_id, "cross")
                 if edge_key in edges_seen:
@@ -644,11 +652,16 @@ class HomeGraphIndex:
             "areas": areas,
             "nodes": list(nodes_out.values()),
             "edges": edges_out,
+            "projectEdges": [
+                {"source": source, "target": target, "count": count}
+                for (source, target), count in sorted(project_edges.items())
+            ],
             "stats": {
                 "areaCount": len(areas),
                 "nodeCount": len(nodes_out),
-                "edgeCount": len(edges_out),
+                "edgeCount": len(edges_out) + len(project_edges),
                 "internalEdgeCount": internal_count,
-                "crossEdgeCount": cross_count,
+                "crossEdgeCount": cross_count + len(project_edges),
+                "crossCitationCount": cross_count + sum(project_edges.values()),
             },
         }

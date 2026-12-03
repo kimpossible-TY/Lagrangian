@@ -2044,6 +2044,8 @@ struct FlowAppTests {
       """.write(to: p2Typ.appendingPathComponent("main.typ"), atomically: true, encoding: .utf8)
       var g1 = profile; g1.root = p1Typ.path; g1.entry = "main.typ"; g1.projectRefKey = "pde-key"
       var g2 = other; g2.root = p2Typ.path; g2.entry = "main.typ"; g2.projectRefKey = "other-key"
+      try #"Prose cites #pref("other-key", <sec:fourier>)."#
+        .write(to: p1Typ.appendingPathComponent("pref-prose.typ"), atomically: true, encoding: .utf8)
       let graphConfig = root.appendingPathComponent("graph-reader-config.json")
       try #"{"shared":{"port":28411}}"#.write(to: graphConfig, atomically: true, encoding: .utf8)
       let graphEndpoint = try NativeHomeGraphIndex.publishedEndpoint(configuration: graphConfig)
@@ -2053,13 +2055,17 @@ struct FlowAppTests {
       {"nodes":[{"id":"\(g1.id)::eq:published","areaId":"\(g1.id)","label":"eq:published",
                  "title":"Published equation","kind":"equation","preview":"Verified content","inDegree":0,
                  "url":"/doc/fixture/view#published%3A%EB%B8%94%EB%A1%9D","pdfUrl":"/doc/fixture/pdf#page=12"}],
-       "edges":[]}
+       "edges":[],"projectEdges":[{"source":"\(g1.id)","target":"\(g2.id)","count":2}]}
       """.utf8)
       let publishedGraph = try NativeHomeGraphIndex.decodePublishedGraph(publishedData, profiles: [g1, g2])
       check(publishedGraph.nodes.map(\.label) == ["eq:published"],
             "published graph keeps accepted labels without merging local source nodes")
       check(publishedGraph.nodes.first?.preview == "Verified content", "published graph keeps its accepted preview")
+      check(publishedGraph.projectEdges == [.init(source: g1.id, target: g2.id, count: 2)],
+        "macOS keeps project links from the shared graph when math endpoints are absent")
       let graph = NativeHomeGraphIndex.build(profiles: [g1, g2], catalog: nil)
+      check(graph.projectEdges == [.init(source: g1.id, target: g2.id, count: 1)],
+        "standalone pref in prose links projects")
       check(graph.areas.count == 2, "two project areas")
       check(graph.nodes.contains { $0.label == "eq:laplace" && $0.kind == .equation }, "equation node extracted")
       check(graph.nodes.contains { $0.label == "thm:fourier" && $0.kind == .theorem && $0.inDegree == 1 }, "cross-project target inDegree")

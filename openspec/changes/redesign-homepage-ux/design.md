@@ -60,10 +60,11 @@ Currently:
 
 ### 5. Math-Block & Mention Constellation Graph View
 - **Backend (`HomeGraphIndex`, `GET /api/home/graph`)**:
-  - Builds a 3-layer payload `{ areas, nodes, edges, stats }`:
+  - Builds a 3-layer payload `{ areas, nodes, edges, projectEdges, stats }`:
     - `areas`: Registered projects with normalized display names, stable IDs, and palette tint indices.
     - `nodes`: Labeled mathematical blocks (`Equation`, `Theorem`, `Lemma`, `Definition`, `Proposition`, etc.) harvested from compiled snapshot `data-flow-label` attributes (excluding internal `mannot` / `flow-native-annotation-*` / `mannot-scope-*` tags), enriched with `cross_project_refs.py` catalog metadata (`Definition 5.1.4`, `Equation (2.10.4)`), plus a lightweight Typst `<label>` scanner fallback for uncompiled projects. Computes `inDegree = internalMentions + crossProjectMentions`.
     - `edges`: Directed `sourceBlock -> targetBlock` citations extracted from `@label` references inside block/section scopes (`source_map.py`) and `#project-ref("project", <label>)` / `data-project-ref-*` cross-project references, tagged `kind: "internal" | "cross"`.
+    - `projectEdges`: Directed project pairs and citation counts when a Typst `pref` citation has an endpoint outside the math graph. Both clients draw a bridge between the project areas.
   - Incrementally updates per-project when a document revision changes; never leaks filesystem paths.
 - **Frontend (`/graph` route & macOS Native Graph mode)**:
   - Renders via HTML5 `<canvas>` (Web) and CoreGraphics/CALayer (macOS) with Quadtree spatial hit-testing to maintain 60fps at ~2,000 nodes and ~1,300 edges.

@@ -182,6 +182,32 @@ class HomeGraphTests(unittest.TestCase):
         self.assertEqual(data["stats"]["crossEdgeCount"], 1)
         self.assertEqual(data["stats"]["internalEdgeCount"], 1)
 
+    def test_published_pref_keeps_project_links_without_math_endpoints(self):
+        html = (
+            "<html><body><figure id='fig:unrelated'>A previous figure</figure><p>"
+            "<a data-project-ref-project='fourier' data-project-ref-label='thm:plancherel'>A theorem</a>"
+            "<a data-project-ref-project='fourier' data-project-ref-label='sec:fourier'>A section</a>"
+            "<a data-project-ref-project='missing' data-project-ref-label='eq:unknown'>An unmounted target</a>"
+            "</p></body></html>"
+        )
+        self.pde_state.bundle = split_document(html, "rev-pref")
+        self.pde_state.revision = "rev-pref"
+        graph = self.index.graph(local=True)
+        self.assertEqual(graph["projectEdges"], [{"source": "pde", "target": "fourier", "count": 2}])
+        self.assertEqual(graph["stats"]["crossEdgeCount"], 1)
+        self.assertEqual(graph["stats"]["crossCitationCount"], 2)
+        self.assertFalse(any(node["label"] == "fig:unrelated" for node in graph["nodes"]))
+
+    def test_uncompiled_pref_targets_do_not_become_local_nodes(self):
+        source = (
+            '#pref ("fourier",\n <thm:plancherel>)\n'
+            '#let fake = "pref(\\"fourier\\", <thm:quoted>)"\n'
+            '// #pref("fourier", <thm:commented>)\n'
+        )
+        labels, _, references = scan_typst_graph(source)
+        self.assertEqual(labels, {})
+        self.assertEqual(references, [(None, "fourier", "thm:plancherel")])
+
     def test_http_graph_endpoint_and_graph_route(self):
         account = HomeAccount(FakeAuth(self.root), FakeProvider())
         server = ThreadingHTTPServer(

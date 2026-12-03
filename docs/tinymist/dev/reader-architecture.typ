@@ -688,7 +688,10 @@ excluding Typst keywords, comments, function calls and canvas frames.
 `services/home_graph.py` owns `HomeGraphIndex` (`GET /api/home/graph`): a
 3-layer math-block and mention graph (project `areas`, labeled
 math-block/equation `nodes` excluding internal `mannot` tags and sized by
-`inDegree`, and directed `@label` internal + `#project-ref` cross-area `edges`).
+`inDegree`, and directed `@label` internal and `pref` cross-area `edges`).
+Published `data-project-ref-*` metadata identifies citations regardless of
+the Typst import spelling. A citation whose endpoint is outside the math
+graph contributes to a directed project-area bridge in `projectEdges`.
 
 On Web Viewer Home, `web/home/shared.js`, `web/home/icons.js`,
 `web/home/pull-refresh.js`, `web/home/search.js` and `web/home/graph.js`

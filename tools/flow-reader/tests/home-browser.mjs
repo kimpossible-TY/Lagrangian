@@ -164,15 +164,20 @@ try {
     await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle !== "none"),
   );
   await page.locator("#graph-open").click();
-  await page.getByText("영역 2 · 블록 1 · 교차 인용 0").waitFor();
+  await page.getByText("영역 2 · 블록 1 · 교차 인용 1").waitFor();
   const connected = page.getByRole("button", { name: "고립 블록 숨김" });
   await connected.click();
   check("graph loads the labeled block and applies filtering",
     (await connected.getAttribute("aria-pressed")) === "true");
+  const crossFilter = page.getByRole("button", { name: "프로젝트 간 인용 강조" });
+  await crossFilter.click();
+  check("pref without block endpoints still appears under the project citation filter",
+    (await page.locator("#graph-stats").textContent()).includes("교차 인용 1") &&
+    (await crossFilter.getAttribute("aria-pressed")) === "true");
   await page.locator("#graph-back").click();
   await page.locator("#documents").waitFor();
   await page.goto(url + "graph?from=home");
-  await page.getByText("영역 2 · 블록 1 · 교차 인용 0").waitFor();
+  await page.getByText("영역 2 · 블록 1 · 교차 인용 1").waitFor();
   check("shared graph address opens with a query", await page.locator("#graph-view").isVisible());
   await page.locator("#graph-back").click();
   await page.reload();
