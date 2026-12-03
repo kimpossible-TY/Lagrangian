@@ -5488,93 +5488,28 @@
         ]
       },
       {
-        "revision": "8519583dff162a6c00800eebd806397e20a57faa",
+        "revision": "4f4dfbb1bf2fbcbe6e77225079703f6624836dff",
         "baseRevision": "a045fb4ca46c4cf336385310111c3a322111946f",
         "files": [
           {
-            "path": "crates/tinymist-cli/src/cmd/reader_compile.rs",
-            "baseSHA256": "45a9d029893da8c0f75e6e0b8b569fa454529fd05482aaeb6f4c0ac11329b082",
-            "sha256": "ef487bab8aaadc9aec998c7d94f8952a917fdd3916e6cadd48cb205a926229c4"
-          },
-          {
-            "path": "crates/tinymist-reader-html/src/lib.rs",
-            "baseSHA256": "3a0008e63f01fc7cef6cc412e05baaa9d6aeda05eefe31bade7d414d6dd9171e",
-            "sha256": "e3dfefd19539349579b2abbbaeb0198c6e212e557fc46d99a6ff6e137e6bef70"
-          },
-          {
-            "path": "crates/tinymist-reader-html/src/source_map.rs",
-            "baseSHA256": "1b6ae07d96c3f80e1440541278718939cb23ff2bcb26799d3e5e8379ce56c8ee",
-            "sha256": "6719ac508b74f7cbc32135ab4ec38831319c982f9db4dc19d250dcda4fad8901"
-          },
-          {
-            "path": "crates/tinymist-reader-html/src/text.rs",
-            "baseSHA256": "3209dc7f227e04f06ce27efec824045d5fa93294a0fc579aef33447c96f1b2a6",
-            "sha256": "c0a41ba5266bc8971be19173c41d1318f4ae853e82fe49b5aecfc50d1123b00f"
-          },
-          {
-            "path": "docs/tinymist/dev/reader-architecture.typ",
-            "baseSHA256": "57817b0a58f6806279ac4c2aa47ddce022e47b3384a2ef67e045a6e6718414e1",
-            "sha256": "2e3b75bebe9b15448989b8c02bf7054a6a4d27f1079eba110b19c7f0d74b6ce3"
-          },
-          {
-            "path": "openspec/changes/accelerate-reader-source-mapping/.openspec.yaml",
-            "baseSHA256": null,
-            "sha256": "85b53dd24fbe7d19c8b0f0ddccf5e82600c5c372c76b57a2a89dc34dfb0fc5b9"
-          },
-          {
-            "path": "openspec/changes/accelerate-reader-source-mapping/design.md",
-            "baseSHA256": null,
-            "sha256": "7cf399c6c880d9855d63d927c06845119e45f1851425bfa3c0434e6df4f800ec"
-          },
-          {
-            "path": "openspec/changes/accelerate-reader-source-mapping/proposal.md",
-            "baseSHA256": null,
-            "sha256": "34ca832157cf8131b242ab58d48ebca99f3fd92ac6264ca4afaa46b7f2201ef1"
-          },
-          {
-            "path": "openspec/changes/accelerate-reader-source-mapping/specs/incremental-reader-source-mapping/spec.md",
-            "baseSHA256": null,
-            "sha256": "4dbd703e935efefb82d663cc77c3931fd0a324e8c9aebb00bd021fcaf7c6cf87"
-          },
-          {
-            "path": "openspec/changes/accelerate-reader-source-mapping/tasks.md",
-            "baseSHA256": null,
-            "sha256": "a69f323cab66cbd85cb054b276129fad64fd6b7d77ab03f9acaf0bdc5e368da2"
-          },
-          {
-            "path": "tools/flow-reader/flow_reader/compiler/build.py",
-            "baseSHA256": "036b6bb1bccbcb6a7d55f577f1b2670dd02a0bd04cc26e8c8b6d23c7dc427213",
-            "sha256": "c0bb49fa01f9c3221ba917571e35122ea51ce93c985d283da2ed05071334f746"
-          },
-          {
-            "path": "tools/flow-reader/flow_reader/compiler/source_map.py",
-            "baseSHA256": "95305fee83ae8bc5e15fe8ea4c486e6c04b645de04e17afd66851f03e0d9fcfa",
-            "sha256": "09ab75abf33b1a7a918569277de907f85de8fea33f8c6993493ae5309e09be9e"
-          },
-          {
-            "path": "tools/flow-reader/flow_reader/server/state.py",
-            "baseSHA256": "250b6a22c550a0e2d1926188219b1bc59b2a42b24099f677f1e57cbf70128fe1",
-            "sha256": "c45288a6b5885d073a8bf19079a002a0674ee3440e4bee44ae0baa87dc7aa29c"
+            "path": "tools/flow-reader/flow_reader/compiler/inputs.py",
+            "baseSHA256": "65e78c780e257564d9012feeaa560c83f4b4e3680ae8386426a5bb933ec1ac9d",
+            "sha256": "9a7d8e211abad8c66fc46ad7cf1c3cce2abb36628d56ab8bfd6f79d31b8e8009"
           },
           {
             "path": "tools/flow-reader/flow_reader/services/compile_daemon.py",
             "baseSHA256": "63505333a7c6029950ea9111a60b18b18a541c59380b0304b9a688b16d0d5568",
-            "sha256": "eb4f8ae8f84e7a566abcf02f69188d71f83428ac02dfe42f381fc205cea7f442"
+            "sha256": "8595d6decdca944e93232314359a5c4300a02964274b0a5406215618e24d1239"
           },
           {
-            "path": "tools/flow-reader/flow_reader/services/html_kernel.py",
-            "baseSHA256": "c6d5b96a5e9afead4b1a63c3fa279d435d5f60459807886b4b187127fee1095a",
-            "sha256": "951c0a08463d0bbb99ff16d1c24bd282512bd76c02d8a2f7046ebe52a6a54ed9"
+            "path": "tools/flow-reader/flow_reader/services/engine_capability.py",
+            "baseSHA256": "65bb623abfe3cf2ed8d9eb031fd1d8639b060d72d38817e7aa018bb578fcd4bc",
+            "sha256": "f4422aa82f80f67e6f2eb9649c3d83bade02063ced2145c27ed3f476c9d85eda"
           },
           {
-            "path": "tools/flow-reader/tests/test_snapshot.py",
-            "baseSHA256": "812733836980a89bedbaaeb7edb84950fb7c6ecedc565c2ffa5624af518f2d12",
-            "sha256": "1b6b3a9090a895b38a805d0f1c0feabeca8a280fd232f209b90e0d6fdef0e3f0"
-          },
-          {
-            "path": "tools/flow-reader/tests/test_source_map_incremental.py",
-            "baseSHA256": null,
-            "sha256": "268b109693927f0aa9328135cb7d632174d8262af57323d4891ff3cad725a8ae"
+            "path": "tools/flow-reader/tests/test_resident_compiler.py",
+            "baseSHA256": "3cf95a1fbf1f19756dc378356751284a3e1b1e9c914b22f3fbb1102698e45239",
+            "sha256": "6cafa22e1e4dbbcd095fd97d0aed2933bea5968aff9500a0a02f1cc4fb56dc29"
           }
         ]
       }

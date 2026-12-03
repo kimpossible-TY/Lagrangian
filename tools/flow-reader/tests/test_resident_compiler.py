@@ -28,6 +28,7 @@ from flow_reader.compiler.execution import (
     CompileRequest,
     local_compile,
 )
+from flow_reader.compiler.inputs import source_signature
 from flow_reader.compiler.packages import ensure_prepared_packages
 from flow_reader.compiler.project import Project
 from flow_reader.rendering.service import DynamicRenderer
@@ -114,7 +115,7 @@ if args[1:2] == ["serve"]:
             continue
         op = req["op"]
         if op == "ping":
-            sys.stdout.write(json.dumps({{"ok": True, "id": req_id, "protocol": "{PROTOCOL_VERSION}"}}) + "\\n")
+            sys.stdout.write(json.dumps({{"ok": True, "id": req_id, "protocol": "{PROTOCOL_VERSION}", "mode": MODE}}) + "\\n")
             sys.stdout.flush()
             continue
         root = pathlib.Path(req["root"])
@@ -252,6 +253,34 @@ class ResidentCompilerContractTests(unittest.TestCase):
                     os.environ.pop("MOCK_ENGINE_PID_LOG", None)
                 else:
                     os.environ["MOCK_ENGINE_PID_LOG"] = old_env
+
+    def test_worker_rotates_when_the_engine_is_replaced_at_the_same_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            engine = _make_mock_engine(work)
+            entry = work / "main.typ"
+            entry.write_text("Hello")
+            project = Project(work, entry, work, compiler=str(engine), engine=str(engine))
+            daemon = ResidentCompileDaemon(str(engine))
+            self.addCleanup(daemon.close)
+            first = daemon._send_transaction({"op": "ping"}, timeout=5)
+            worker = daemon._process
+            signature = source_signature(project)
+            original = engine.stat()
+
+            staging = work / "staging"
+            staging.mkdir()
+            replacement = _make_mock_engine(staging, "second")
+            os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+            replacement.replace(engine)
+            staging.rmdir()
+            self.assertEqual(engine.stat().st_size, original.st_size)
+            self.assertNotEqual(source_signature(project), signature)
+
+            next_response = daemon._send_transaction({"op": "ping"}, timeout=5)
+            self.assertEqual(first["mode"], "normal")
+            self.assertEqual(next_response["mode"], "second")
+            self.assertIsNotNone(worker.poll())
 
     def test_full_stdin_pipe_honors_timeout(self):
         with tempfile.TemporaryDirectory() as tmp:
