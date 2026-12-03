@@ -1194,3 +1194,8 @@ The compiler process exit on macOS correction registers 1 paths from
 `7202ac274facba25279c2f4b83bad7009051df39` →
 `a316d5153fa05fc1c487b563c724b6a0b3d7be7d`.
 reap a macOS worker that exits before it can be signalled
+
+The resident worker identity across engine replacement correction registers 4 paths from
+`a045fb4ca46c4cf336385310111c3a322111946f` →
+`4f4dfbb1bf2fbcbe6e77225079703f6624836dff`.
+check executable identity for worker ownership and capability caching
