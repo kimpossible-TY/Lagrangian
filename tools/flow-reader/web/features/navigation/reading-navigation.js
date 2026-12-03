@@ -270,6 +270,7 @@ const distance = (touches) =>
 export function overlayOpen(doc = document) {
   return Boolean(
     doc.querySelector("dialog[open], [data-fallback]:not([hidden])") ||
+      doc.querySelector('#reader-flow[data-mode="modal"]:not([hidden])') ||
       (typeof doc.body?.showPopover === "function" && doc.querySelector("[popover]:popover-open")),
   );
 }

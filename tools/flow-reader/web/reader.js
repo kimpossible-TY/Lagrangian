@@ -1,3 +1,4 @@
+import { FlowController } from "./features/flow/controller.js";
 import { readingSettings } from "./features/appearance/reading-settings.js";
 import { createOutline } from "./features/navigation/outline.js";
 import { createFontSize } from "./features/appearance/font-size.js";
@@ -45,7 +46,10 @@ const outline = document.querySelector("#reader-outline");
 const menu = document.querySelector("#reader-menu");
 let toolbarVisibility = null;
 const drawer = new OutlineDrawer(document.querySelector("#reader-navigation"), menu, {
-  beforeOpen: () => outlineNavigation.updateLocation(),
+  beforeOpen: () => {
+    if (flow.modal) flow.setOpen(false);
+    outlineNavigation.updateLocation();
+  },
   // The drawer's scrim covers the reading surface; keep its trigger visible.
   onVisible: () => toolbarVisibility?.reveal(),
 });
@@ -101,6 +105,11 @@ const outlineNavigation = createOutline(article, outline, () => manifest);
 const readingPosition = createReadingPosition(article, {
   readBlocks: () => blocks,
   readSection: () => currentSection,
+});
+const flow = new FlowController({
+  article, navigateAnchor, readingPosition,
+  closeNavigation: () => { if (drawer.target) drawer.close(); },
+  revealToolbar: () => toolbarVisibility?.reveal(),
 });
 const readingAnchor = () => readingPosition.capture();
 const restoreAnchor = (anchor) => readingPosition.restore(anchor);
@@ -419,7 +428,7 @@ function textSelectionActive() {
   return (
     Boolean(gestures?.active) ||
     !window.getSelection()?.isCollapsed ||
-    Boolean(document.querySelector("dialog[open]"))
+    Boolean(document.querySelector('dialog[open], #reader-flow[data-mode="modal"]:not([hidden])'))
   );
 }
 
@@ -957,6 +966,7 @@ window.addEventListener("pagehide", (event) => {
     activity.dispose();
     disposeTerminalBridge();
     selectionActions?.dispose();
+    flow.dispose();
     readingPosition.dispose();
     appearance.dispose();
     changes.dispose();
@@ -1067,6 +1077,7 @@ async function refresh(signal, current, pushedState) {
     if (pending && !sameSession(pending, state)) pending = null;
   }
   serverState = state;
+  void flow.update(state);
   crossProjects.update();
   activity.state.update(state);
   activity.refresh();

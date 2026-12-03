@@ -73,6 +73,15 @@
         </button>
         <div id="reader-logo-popover" hidden><span class="reader-logo-status">문서를 기다리는 중…</span><a href="/" class="reader-logo-home-link" aria-label="Lagrangian 홈으로" hidden>Lagrangian 홈으로</a><button type="button" class="reader-logo-refresh">새로고침</button></div>
       </div>
+      <div class="reader-toolbar-trailing">
+        <button id="reader-flow-open" type="button" hidden class="reader-toolbar-icon"
+          aria-label="Open Flow" aria-controls="reader-flow" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 7v9a2 2 0 0 0 2 2h7M6 10h9" />
+            <circle cx="6" cy="4" r="2" /><circle cx="18" cy="10" r="2" /><circle cx="18" cy="18" r="2" />
+          </svg>
+        </button>
       <div class="reader-appearance">
         <button
           id="reader-appearance-open"
@@ -208,6 +217,7 @@
           </details>
         </div>
       </div>
+      </div>
     </header>
     <span
       id="reader-logo-announcement"
@@ -260,6 +270,26 @@
         <nav id="reader-outline" aria-label="문서 목차"></nav>
       </div>
     </dialog>
+    <aside id="reader-flow" lang="en" aria-labelledby="reader-flow-title" hidden>
+      <div class="reader-drawer-scrim" aria-hidden="true"></div>
+      <div class="reader-drawer-panel reader-flow-panel">
+        <header class="reader-drawer-heading reader-flow-heading">
+          <h2 id="reader-flow-title">Flow</h2>
+          <div class="reader-flow-section-switcher">
+            <button id="reader-flow-section-toggle" type="button" aria-expanded="false"
+              aria-controls="reader-flow-section-menu" aria-label="Choose Flow subsection">Subsection</button>
+            <div id="reader-flow-section-menu" hidden></div>
+          </div>
+          <button id="reader-flow-close" type="button" class="reader-toolbar-icon" aria-label="Close Flow">×</button>
+        </header>
+        <nav id="reader-flow-list" class="reader-flow-list" aria-label="Document flow"></nav>
+        <footer id="reader-flow-footer" role="status" aria-live="polite">
+          <span class="reader-flow-status-dot" aria-hidden="true"></span>
+          <span class="reader-flow-status-text">Follow the document</span>
+          <span class="reader-flow-line"></span>
+        </footer>
+      </div>
+    </aside>
     <main id="reader-document" tabindex="-1" aria-busy="true"></main>
     <div id="reader-font-preview" aria-hidden="true" hidden>
       <span>Aa</span><output>13px</output>
