@@ -14,6 +14,8 @@ import threading
 import time
 from typing import Literal, Protocol
 
+from flow_reader.compiler.inputs import shadow_sources
+
 
 class CompileCancelled(Exception):
     """The request owner withdrew optional compilation; this is not a failure."""
@@ -170,39 +172,6 @@ def font_arguments(fonts, work):
     return arguments
 
 
-def _materialize_overlay_root(root: Path, destination: Path, overlays: dict[Path, bytes]) -> None:
-    destination.mkdir()
-
-    def populate(original: Path, target: Path, prefix: Path = Path()) -> None:
-        existing_names = set()
-        for child in original.iterdir():
-            name = prefix / child.name
-            existing_names.add(child.name)
-            if name in overlays:
-                (target / child.name).write_bytes(overlays[name])
-            elif any(name in ovl.parents for ovl in overlays):
-                (target / child.name).mkdir()
-                populate(child, target / child.name, name)
-            else:
-                (target / child.name).symlink_to(child, target_is_directory=child.is_dir())
-        for ovl, data in overlays.items():
-            if ovl.parent == prefix and ovl.name not in existing_names:
-                (target / ovl.name).write_bytes(data)
-            elif prefix in ovl.parents:
-                rel_child = ovl.relative_to(prefix).parts[0]
-                if rel_child not in existing_names:
-                    existing_names.add(rel_child)
-                    sub = target / rel_child
-                    sub.mkdir(exist_ok=True)
-
-    populate(root, destination)
-    for ovl, data in overlays.items():
-        dest_file = destination / ovl
-        if not dest_file.exists():
-            dest_file.parent.mkdir(parents=True, exist_ok=True)
-            dest_file.write_bytes(data)
-
-
 def local_compile(request: CompileRequest) -> CompileResult:
     """Run the existing CLI in an isolated output directory with bounded lifetime."""
     started = time.monotonic()
@@ -215,7 +184,7 @@ def local_compile(request: CompileRequest) -> CompileResult:
             overlay_map = {Path(_validate_overlay_path(rel).as_posix()): bytes(data)
                            for rel, data in request.overlays}
             overlay_root = (work / "overlay-root").resolve()
-            _materialize_overlay_root(effective_root, overlay_root, overlay_map)
+            shadow_sources(effective_root, overlay_root, overlay_map)
             if effective_entry is not None:
                 rel_entry = effective_entry.resolve().relative_to(effective_root)
                 effective_entry = overlay_root / rel_entry

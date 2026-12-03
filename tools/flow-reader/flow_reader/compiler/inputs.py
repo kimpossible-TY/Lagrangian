@@ -45,19 +45,24 @@ def source_paths(project, dependencies):
 
 
 def shadow_sources(root, destination, sources):
-    """Copy changed sources only; other project inputs remain read-only links."""
+    """Copy overlay files first, then link untouched workspace inputs."""
     destination.mkdir()
-    def populate(original, target, prefix=Path()):
+    for name, content in sources.items():
+        if name.is_absolute() or ".." in name.parts:
+            raise ValueError(f"Invalid shadow path: {name}")
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content.encode("utf-8") if isinstance(content, str) else content)
+
+    def link_untouched(original, target):
         for child in original.iterdir():
-            name = prefix / child.name
-            if name in sources:
-                (target / child.name).write_text(sources[name], encoding="utf-8")
-            elif any(name in path.parents for path in sources):
-                (target / child.name).mkdir()
-                populate(child, target / child.name, name)
-            else:
-                (target / child.name).symlink_to(child, target_is_directory=child.is_dir())
-    populate(root, destination)
+            new = target / child.name
+            if new.is_dir():
+                link_untouched(child, new)
+            elif not new.exists():
+                new.symlink_to(child, target_is_directory=child.is_dir())
+
+    link_untouched(root, destination)
 
 
 def source_signature(project, dependencies=()):
