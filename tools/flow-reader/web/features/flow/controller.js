@@ -116,11 +116,20 @@ export class FlowController {
       }
       const focused = this.doc.activeElement;
       const hadFocus = this.drawer.contains(focused);
-      const focusedNode = [...this.items].find(([, item]) => item.button === focused)?.[0];
-      const focusedBranch = [...this.branches].find(([, branch]) => branch.toggle === focused)?.[0];
-      const focusedSection = [...this.sectionMenu.children].indexOf(focused);
-      const sectionId = this.sectionId;
+      // Index IDs describe positions within one extractor tree. A replacement
+      // token can reorder those positions, so none of their state may carry over.
+      const treeChanged = this.appliedFlowToken !== payload.flowToken;
+      const focusedNode = !treeChanged && [...this.items].find(([, item]) => item.button === focused)?.[0];
+      const focusedBranch = !treeChanged && [...this.branches].find(([, branch]) => branch.toggle === focused)?.[0];
+      const focusedSection = treeChanged ? -1 : [...this.sectionMenu.children].indexOf(focused);
+      const sectionId = treeChanged ? null : this.sectionId;
+      if (treeChanged) {
+        this.expansion = new FlowExpansionState();
+        this.activeNodeId = null;
+        this.pendingClick = null;
+      }
       this.index = buildFlowIndex(payload);
+      this.appliedFlowToken = payload.flowToken;
       this.opener.hidden = !this.index.sections.length;
       this.renderSections();
       this.sectionId = null;
@@ -128,7 +137,9 @@ export class FlowController {
       if (hadFocus && !this.drawer.contains(focused)) {
         const replacement = this.items.get(focusedNode)?.button ?? this.branches.get(focusedBranch)?.toggle ??
           this.sectionMenu.children[focusedSection] ?? this.closeButton;
-        replacement.focus({ preventScroll: true });
+        const focusable = !replacement.disabled && !replacement.closest('[hidden]') && replacement.getClientRects().length > 0;
+        if (focusable) replacement.focus({ preventScroll: true });
+        if (!focusable || this.doc.activeElement !== replacement) this.closeButton.focus({ preventScroll: true });
       }
       if (this.wantOpen) this.setOpen(true);
       this.schedule();
@@ -147,6 +158,7 @@ export class FlowController {
     this.setOpen(false, { preserveIntent: true });
     this.opener.hidden = true;
     this.index = buildFlowIndex(null);
+    this.appliedFlowToken = null;
     this.expansion = new FlowExpansionState();
     this.nodeListeners?.abort();
     this.sectionListeners?.abort();

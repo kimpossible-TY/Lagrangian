@@ -67,8 +67,12 @@ function setupController(fetchFlow) {
     querySelectorAll() { return []; }
     closest() { return this.hidden ? this : this.parentElement?.closest() ?? null; }
     getBoundingClientRect() { return { top: 100, bottom: 200, left: 50, height: 100 }; }
+    getClientRects() { return this.closest('[hidden]') ? [] : [this.getBoundingClientRect()]; }
     contains(node) { return this === node || this.children.some((child) => child.contains(node)); }
-    focus(options) { doc.activeElement = this; this.focusOptions = options; }
+    focus(options) {
+      if (this.disabled || !this.getClientRects().length || this.refuseFocus) return;
+      doc.activeElement = this; this.focusOptions = options;
+    }
     remove() {}
   }
   const doc = new Element();
@@ -286,6 +290,74 @@ if (process.argv.includes('--serve')) {
     await retry;
     assert.equal(flow.drawer.hidden, false);
   });
+
+  for (const unavailable of ['disabled', 'hidden', 'refused']) {
+    test(`payload replacement falls back to close when the focused node is ${unavailable}`, async (t) => {
+      const { controller: flow, doc } = setupController(async () => ({ ok: true, json: async () => flowPayload }));
+      t.after(() => flow.dispose());
+      await flow.update(state);
+      doc.documentElement.clientWidth = 800;
+      flow.updateMode(); flow.setOpen(true);
+      const proof = flow.index.sections[0].nodes[1], step = proof.children[0];
+      flow.setActive(step.indexId);
+      flow.items.get(step.indexId).button.focus();
+      const nextState = { ...state, revision: 'r2' };
+      const payload = structuredClone({ ...flowPayload, ...nextState });
+      if (unavailable === 'disabled') payload.files[0].sections[0].nodes[1].children[0].target = null;
+      if (unavailable === 'hidden') flow.expansion.toggle(proof.indexId, flow.index);
+      const create = doc.createElement;
+      doc.createElement = (...args) => Object.assign(create(...args), { refuseFocus: unavailable === 'refused' });
+      flow.fetchFlow = async () => ({ ok: true, json: async () => payload });
+      await flow.update(nextState);
+      assert.equal(doc.activeElement, flow.closeButton, 'focus remains in the modal when the replacement cannot take focus');
+      assert.deepEqual(doc.activeElement.focusOptions, { preventScroll: true });
+      assert.equal(flow.modal, true);
+      assert.equal(flow.wantOpen, true);
+      assert.equal(flow.drawer.contains(doc.activeElement), true);
+    });
+  }
+
+  for (const control of ['node', 'branch', 'section']) {
+    test(`a new Flow token resets positional tree state and ${control} focus after reordering`, async (t) => {
+      const { controller: flow, doc } = setupController(async () => ({ ok: true, json: async () => flowPayload }));
+      t.after(() => flow.dispose());
+      await flow.update(state);
+      doc.documentElement.clientWidth = 800;
+      flow.updateMode(); flow.setOpen(true);
+      const proof = flow.index.sections[0].nodes[1], inactive = flow.index.sections[0].nodes[2];
+      flow.setActive(proof.indexId);
+      flow.expansion.toggle(inactive.indexId, flow.index);
+      flow.expansion.toggle(proof.indexId, flow.index);
+      flow.paint();
+      flow.pendingClick = { id: proof.indexId };
+      if (control === 'node') flow.items.get(proof.indexId).button.focus();
+      if (control === 'branch') flow.branches.get(proof.indexId).toggle.focus();
+      if (control === 'section') { flow.setMenu(true); flow.sectionMenu.children[1].focus(); }
+      const focused = doc.activeElement, oldDOM = flow.list.firstChild;
+      const nextState = { ...state, flowToken: 'reordered' };
+      const payload = structuredClone({ ...flowPayload, ...nextState });
+      const nodes = payload.files[0].sections[0].nodes;
+      [nodes[1], nodes[2]] = [nodes[2], nodes[1]];
+      let respond;
+      flow.fetchFlow = () => new Promise((resolve) => { respond = resolve; });
+      const update = flow.update(nextState);
+      assert.equal(doc.activeElement, focused, 'old controls keep focus during fetch');
+      assert.equal(flow.list.firstChild, oldDOM);
+      assert.equal(flow.modal, true);
+      respond({ ok: true, json: async () => payload });
+      await update;
+      assert.equal(flow.index.sections[0].nodes[1].id, 'inactive');
+      assert.equal(flow.activeNodeId, null);
+      assert.equal(flow.pendingClick, null);
+      for (const ids of [flow.expansion.autoExpandedIds, flow.expansion.manuallyExpandedIds, flow.expansion.manuallyCollapsedIds]) {
+        assert.equal(ids.size, 0, 'expansion from the old tree cannot apply at new positions');
+      }
+      assert.equal(flow.branches.get(proof.indexId).children.hidden, true, 'reordered inactive branch stays collapsed');
+      assert.equal(doc.activeElement, flow.closeButton, 'positional focus cannot select another node in the new tree');
+      assert.equal(flow.modal, true);
+      assert.equal(flow.wantOpen, true);
+    });
+  }
 
   test('background refresh cannot leave a completed navigation holding scroll synchronization', async (t) => {
     const { controller: flow } = setupController(async () => ({ ok: true, json: async () => flowPayload }));
@@ -805,6 +877,57 @@ if (process.argv.includes('--serve')) {
       assert.equal(await page.evaluate(() => globalThis.flow.modal), true);
     });
 
+    await t.test('native modal focus falls back to close when a refreshed target becomes disabled', async () => {
+      await page.setViewportSize({ width: 800, height: 800 });
+      await at('p0');
+      const result = await page.evaluate(async () => {
+        const flow = globalThis.flow;
+        flow.setOpen(true);
+        const node = flow.index.sections[0].nodes[0];
+        flow.items.get(node.indexId).button.focus({ preventScroll: true });
+        const files = JSON.parse(JSON.stringify(flow.index.files));
+        files[0].sections[0].nodes[0].target = null;
+        const nextState = { ...globalThis.fixtureState, revision: 'disabled-target' };
+        flow.fetchFlow = async () => ({ ok: true, json: async () => ({ ...nextState, available: true, files }) });
+        const exits = globalThis.exitObservations.length;
+        await flow.update(nextState);
+        return { disabled: flow.items.get(node.indexId).button.disabled, modal: flow.modal,
+          focusInDrawer: flow.drawer.contains(globalThis.document.activeElement),
+          closeFocused: globalThis.document.activeElement === flow.closeButton,
+          exits: globalThis.exitObservations.length - exits };
+      });
+      assert.deepEqual(result, { disabled: true, modal: true, focusInDrawer: true, closeFocused: true, exits: 0 });
+      await page.evaluate(async () => {
+        globalThis.flow.fetchFlow = (...args) => globalThis.fetch(...args);
+        await globalThis.flow.update(globalThis.fixtureState);
+      });
+    });
+
+    await t.test('reordered Flow payload cannot transfer expansion or native focus to an unrelated beat', async () => {
+      await at('p0');
+      const result = await page.evaluate(async () => {
+        const flow = globalThis.flow;
+        flow.setOpen(true);
+        const proof = flow.index.sections[0].nodes[1];
+        flow.setActive(proof.indexId);
+        flow.items.get(proof.indexId).button.focus({ preventScroll: true });
+        const files = JSON.parse(JSON.stringify(flow.index.files));
+        const nodes = files[0].sections[0].nodes;
+        [nodes[1], nodes[2]] = [nodes[2], nodes[1]];
+        const nextState = { ...globalThis.fixtureState, flowToken: 'reordered' };
+        flow.fetchFlow = async () => ({ ok: true, json: async () => ({ ...nextState, available: true, files }) });
+        await flow.update(nextState);
+        return { replacementId: flow.index.nodeById.get(proof.indexId).id,
+          inactiveExpanded: flow.expansion.isExpanded(proof.indexId), active: flow.activeNodeId,
+          closeFocused: globalThis.document.activeElement === flow.closeButton, modal: flow.modal };
+      });
+      assert.deepEqual(result, { replacementId: 'inactive', inactiveExpanded: false, active: null, closeFocused: true, modal: true });
+      await page.evaluate(async () => {
+        globalThis.flow.fetchFlow = (...args) => globalThis.fetch(...args);
+        await globalThis.flow.update(globalThis.fixtureState);
+      });
+    });
+
     await t.test('breakpoint transition contains focus; modal dismissal and node navigation restore focus', async () => {
       await page.setViewportSize({ width: 1023, height: 800 });
       await page.waitForFunction(() => globalThis.document.querySelector('#reader-flow').dataset.mode === 'modal');
@@ -812,7 +935,7 @@ if (process.argv.includes('--serve')) {
       assert.equal(await drawer.getAttribute('aria-modal'), 'true');
       assert.equal(await page.evaluate(() => globalThis.overlayOpen()), true);
       assert.equal(await page.locator('#reader-document').evaluate((el) => el.inert), true);
-      const lastControl = page.locator('.reader-flow-target:visible').last();
+      const lastControl = page.locator('.reader-flow-panel button:visible:enabled').last();
       await lastControl.focus();
       await page.keyboard.press('Tab');
       assert.equal(await page.locator('#reader-flow-section-toggle').evaluate((el) => el === el.ownerDocument.activeElement), true);
