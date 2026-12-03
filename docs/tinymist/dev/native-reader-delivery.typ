@@ -1189,3 +1189,8 @@ The incremental Reader source mapping correction registers 15 paths from
 `7d51a1004f57e01dff7661a1b263cb41da49ac37` →
 `f95290f17bc38af2511d13e2242085b1f063edd6`.
 File-local carriers and a resident extraction slot provide complete correspondence after an initial exact-text map.
+
+The incremental Reader revisions correction registers 15 paths from
+`82e023d78e79fc52e2bd02f77c87cb21e9132656` →
+`919890a74004a1fea2b1cc5a62f8cb72a859b087`.
+The Viewer patches compatible mounted sections, reuses offline responses, exposes bounded section deltas, and reflects browser compiler availability.
