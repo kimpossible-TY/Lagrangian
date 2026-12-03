@@ -34,6 +34,13 @@ The Homepage SHALL provide an interactive Math-Block & Mention Constellation Gra
 - **AND** projects with a published revision use its accepted labels and references. Source fallback is for projects without an accepted revision
 - **AND** the native home reads the same graph from a configured shared Reader and resolves the published block anchor and any published PDF page. When no shared Reader is configured, native home can scan local sources
 
+#### Scenario: Retain cross-project citations from prose
+- **WHEN** prose cites another project through `project-ref`, including the `pref` alias
+- **THEN** the graph response includes a directed `projectEdges` record with the source and target project IDs, the citation count, and the target node ID when the cited block is part of the graph
+- **AND** citations with the same project and block endpoints share a record. Every incoming prose citation contributes to a visible target block's `inDegree`
+- **AND** both clients fade in the curve at the citing project's boundary without a source node marker and draw an arrow to the cited block or, when there is no target block node, the target project boundary
+- **AND** a target block cited only from prose remains visible when hiding isolated blocks, and its detail panel identifies the citing project
+
 #### Scenario: Navigate, filter, and inspect the Constellation Graph
 - **WHEN** the user opens the Constellation Graph from the header icon beside the Orbital Dial
 - **THEN** the view renders project areas as padded translucent hulls, math blocks as `inDegree`-scaled nodes, internal `@label` edges as hairlines, and cross-area `#project-ref` edges as prominent violet curves on a 60fps `<canvas>` (Web) or CoreGraphics/CALayer surface (macOS) with Quadtree hit-testing
