@@ -2123,6 +2123,18 @@ struct FlowAppTests {
       let laplaceViewPt = home.graphView.canvas.worldToView(laplaceNode.position)
       check(home.graphView.canvas.spatialIndex.maxNodeRadius >= laplaceNode.radius, "quadtree tracks maxNodeRadius")
       check(home.graphView.canvas.hitTestNode(at: laplaceViewPt)?.id == laplaceNode.id, "quadtree hit-test finds node")
+      let canvas = home.graphView.canvas
+      canvas.adjustZoom(factor: 2, at: laplaceViewPt)
+      let anchored = canvas.worldToView(laplaceNode.position)
+      check(hypot(anchored.x-laplaceViewPt.x, anchored.y-laplaceViewPt.y) < 0.001, "off-center zoom anchors the block")
+      let neighbor = CGPoint(x: laplaceNode.position.x + 20, y: laplaceNode.position.y)
+      let spread = canvas.worldToView(neighbor)
+      check(spread.x - anchored.x > 40, "zoom adds local spacing")
+      let original = canvas.viewToWorld(spread)
+      check(hypot(original.x-neighbor.x, original.y-neighbor.y) < 0.001, "inverse picking matches local spacing")
+      check(canvas.hitTestNode(at: anchored)?.id == laplaceNode.id, "zoomed block remains selectable")
+      canvas.fitToView()
+      check(canvas.worldToView(laplaceNode.position) == laplaceViewPt, "fit restores original positions")
       var openedAnchor: (String, Bool, String)?
       let originalAnchorHandler = home.onOpenAnchor
       home.onOpenAnchor = { p, anchor, isPDF in

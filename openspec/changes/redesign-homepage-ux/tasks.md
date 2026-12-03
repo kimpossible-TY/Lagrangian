@@ -42,3 +42,9 @@
 - [x] 7.1 Update Web contract tests (`selector-contract.mjs`, `test_homepage.py`, `test_home_account.mjs`, `test_home_hover_contrast.mjs`) and run `yarn test:readers`, `yarn lint:readers`, and `yarn flow:test`. <!-- evidence: file=tools/flow-reader/tests/test_home_redesign.mjs test=tools/flow-reader/tests/test_homepage.py#test_settings_trigger_and_card_structure commit=cdadbf34 -->
 - [x] 7.2 Update canonical Typst documentation in `docs/tinymist/` and `docs/tinymist/dev/` and regenerate linked Markdown via `node scripts/link-docs.mjs`. <!-- evidence: file=docs/tinymist/dev/reader-architecture.typ test=tools/flow-reader/tests/test_homepage.py#test_static_root_is_independent_and_document_routes_stay_document commit=cdadbf34 -->
 - [x] 7.3 Run `openspec validate redesign-homepage-ux --strict` and verify all scenarios are covered. <!-- evidence: file=openspec/changes/redesign-homepage-ux/proposal.md test=tools/flow-reader/tests/test_home_graph.py#test_internal_mannot_tags_are_excluded commit=cdadbf34 -->
+
+## 8. Graph focus layout
+
+- [x] Align the graph header and toolbar at the viewport edges.
+- [x] Anchor local magnification and picking in both renderers; place citation labels where space permits.
+- [x] Exercise zoom, block selection, header alignment and reset through browser and AppKit graph paths.

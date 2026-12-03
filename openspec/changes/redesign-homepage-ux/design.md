@@ -118,3 +118,9 @@ Currently:
 - **[Graph view performance with ~2,000 nodes / ~1,300 edges]** → Mitigated by `<canvas>` / CoreGraphics rendering, Quadtree hit-testing, cooled simulation settling, and semantic zoom label culling.
 - **[Fallback prose search before compilation could leak edge-case Typst markup]** → Mitigated by reusing `source_map.py`'s `markup_ranges` tokenizer to skip code/comment/function tokens and swapping to `AcceptedSnapshot.bundle.passages` as soon as compilation finishes.
 - **[Legacy DOM selector tests referencing removed `#documents-title`, `#document-search`, or `#refresh`]** → Update `selector-contract.mjs`, Web Home contract tests, and Native Home AppKit tests in lockstep so every new hook (nav icon trio, command palette, Vernier trigger, editorial popover, pull-to-refresh slot, `/graph`) has explicit contract coverage.
+
+### Graph focus and citation labels
+
+Both renderers retain the indexed layout. Zoom anchors the baseline point at the cursor, pinch midpoint or toolbar viewport center. At radial distance r the local lens adds strength × 135 × r / (135 + r) to the displayed distance. The inverse maps picking back to the existing quadtree. The lens strength returns to zero at the fitted overview.
+
+At detail zoom, labels use measured text bounds and candidate positions along the rendered curves. Markers, project titles and visible block titles reserve space before citation labels. A citation with no free position remains available through the graph and its existing inspector.

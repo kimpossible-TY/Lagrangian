@@ -45,3 +45,9 @@ The Homepage SHALL provide an interactive Math-Block & Mention Constellation Gra
 - **WHEN** the user opens the Constellation Graph from the header icon beside the Orbital Dial
 - **THEN** the view renders project areas as padded translucent hulls, math blocks as `inDegree`-scaled nodes, internal `@label` edges as hairlines, and cross-area `#project-ref` edges as prominent violet curves on a 60fps `<canvas>` (Web) or CoreGraphics/CALayer surface (macOS) with Quadtree hit-testing
 - **AND** the user can toggle `[전체 블록]`, `[고립 블록 숨김]` (hiding isolated nodes), and `[프로젝트 간 인용 강조]` (highlighting cross-project bridges), zoom/pan with semantic label detail, inspect a node's preview and incoming citations in the detail inspector, deep-link directly to that block, and return via `← 문서 목록` or the header graph icon
+
+#### Scenario: Zoom into a citation neighborhood
+- **WHEN** the user zooms into the graph
+- **THEN** the focal point stays under the pointer or gesture, nearby nodes spread apart, and fit restores the overview
+- **AND** the viewer places citation labels along visible edges where they fit clear of other labels and nodes
+- **AND** the graph header aligns its brand and actions with the outer toolbar margins
