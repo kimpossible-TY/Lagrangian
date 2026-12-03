@@ -1175,17 +1175,7 @@ The resident Reader compiler recovery correction registers 7 paths from
 `0f9dd1f9125c872d94cd7ffc00923466ed8dea9d`.
 Disk observations are refreshed before compilation, failed universes are replaced, and pipe writes honor the request deadline.
 
-The incremental Reader revisions correction registers 14 paths from
+The incremental Reader source mapping correction registers 15 paths from
 `8d999c42b04ea49f91f07523193aaebe7ac6113e` →
-`7f4d987ea93a87173d0fb2641406b13c4326d3e6`.
-Compatible live sections keep their rendered blocks and offline snapshots reuse unchanged content.
-
-The Reader compiler availability correction registers 5 paths from
-`8c884978d72dabf2134da9c6b3677e0ff62720c9` →
-`71c85619c8f7b01d57cddfb02a68b80d164b1f99`.
-The Reader disables High and hides browser compiler diagnostics when the service disables browser compilation.
-
-The Reader compiler compatibility correction registers 3 paths from
-`b7401976da1aba1a41a3b76e9d7aea47af8f4ed2` →
-`f88bb0098207d996a4b949091b9671dc1e9557fb`.
-Replacing a service with an older version restores the legacy browser compiler capability behavior.
+`0882ffc3bc8cdae8e99bfacaf1e06f72bf2cd318`.
+File-local carriers and a resident extraction slot provide complete correspondence after an initial exact-text map.

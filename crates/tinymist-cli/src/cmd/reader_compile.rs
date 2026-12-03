@@ -5,7 +5,7 @@
 //! cleanup, `comemo` generation eviction, and optional fused in-memory HTML
 //! normalization and content auditing via `tinymist-reader-html`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -20,21 +20,32 @@ use tinymist::world::base::args::{CompileFontArgs, CompilePackageArgs};
 use tinymist::world::base::{CompilationTask, EntryState, ShadowApi};
 use tinymist::world::font::FontResolverImpl;
 use tinymist::world::package::RegistryPathMapper;
-use tinymist::world::system::{SystemUniverseBuilder, TypstSystemUniverse};
+use tinymist::world::system::{SystemUniverseBuilder, TypstSystemUniverse, TypstSystemWorld};
 use tinymist::world::vfs::{FileChangeSet, Vfs, system::SystemAccessModel};
-use tinymist_reader_html::{AuditReport, normalize_and_audit};
+use tinymist_reader_html::{
+    AuditReport, MappedSourceRange, SourceCarriersInput, SourceMapBlockEntry, assign_block_ids,
+    extract_passages, extract_source_map, normalize_and_audit, separate_assets, sha256_hex,
+};
 use tinymist_std::ImmutPath;
 use tinymist_std::typst::{TypstHtmlDocument, TypstPagedDocument};
-use typst::Features;
 use typst::diag::SourceDiagnostic;
 use typst::foundations::{Bytes, Dict, IntoValue};
+use typst::syntax::{FileId, Source, Span, SyntaxKind};
 use typst::utils::LazyHash;
+use typst::{Features, World};
+use typst_html::{HtmlElement, HtmlNode};
 
 /// Protocol identifier advertised by `flow-engine reader-compile --help` and `capability`.
 pub const PROTOCOL_VERSION: &str = "reader-compile-v1";
 
 /// Supported NDJSON operations in `flow-engine reader-compile serve`.
-pub const SUPPORTED_OPERATIONS: &[&str] = &["compile", "compile-and-audit", "ping", "evict"];
+pub const SUPPORTED_OPERATIONS: &[&str] = &[
+    "compile",
+    "compile-and-audit",
+    "compile-source-map",
+    "ping",
+    "evict",
+];
 
 /// Reserved synthetic wrapper filename inside the canonical workspace root.
 const RESIDENT_WRAPPER_NAME: &str = ".flow-reader-resident-entry.typ";
@@ -107,6 +118,7 @@ enum DaemonRequest {
     },
     Compile(Box<CompileJobRequest>),
     CompileAndAudit(Box<CompileJobRequest>),
+    CompileSourceMap(Box<CompileJobRequest>),
 }
 
 #[derive(Debug, Deserialize)]
@@ -139,6 +151,24 @@ struct CompileJobRequest {
     normalized_output_path: Option<PathBuf>,
     #[serde(default)]
     validate_only: bool,
+    #[serde(default)]
+    source_map: Option<SourceMapRequest>,
+    #[serde(default)]
+    preliminary_map_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SourceMapRequest {
+    baseline_path: PathBuf,
+    carriers_path: PathBuf,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompileMode {
+    Plain,
+    Audit,
+    SourceMap,
 }
 
 #[derive(Debug, Deserialize)]
@@ -220,6 +250,7 @@ struct UniverseKey {
     package_cache_path: Option<PathBuf>,
     font_key: FontKey,
     html_target: bool,
+    source_map: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,8 +268,37 @@ struct UniverseSlot {
     key: UniverseKey,
     universe: TypstSystemUniverse,
     observed: HashMap<PathBuf, ObservedFileState>,
+    carrier_overlays: HashMap<PathBuf, Bytes>,
     had_error: bool,
     last_used: u64,
+}
+
+impl UniverseSlot {
+    fn update_carrier_overlays(&mut self, next: HashMap<PathBuf, Bytes>) -> Result<()> {
+        let result = self.universe.increment_revision(|world| {
+            for path in self
+                .carrier_overlays
+                .keys()
+                .filter(|path| !next.contains_key(*path))
+            {
+                world.unmap_shadow(path)?;
+            }
+            for (path, bytes) in &next {
+                if self.carrier_overlays.get(path) != Some(bytes) {
+                    world.map_shadow(path, bytes.clone())?;
+                }
+            }
+            Ok::<(), typst::diag::FileError>(())
+        });
+        if let Err(error) = result {
+            self.had_error = true;
+            return Err(anyhow!(
+                "failed to synchronize source-map overlays: {error}"
+            ));
+        }
+        self.carrier_overlays = next;
+        Ok(())
+    }
 }
 
 struct ShadowCleanupGuard<'a> {
@@ -375,6 +435,7 @@ impl ResidentCompilerServer {
             key,
             universe,
             observed: HashMap::new(),
+            carrier_overlays: HashMap::new(),
             had_error: false,
             last_used: self.clock,
         });
@@ -440,14 +501,15 @@ impl ResidentCompilerServer {
                     restart_recommended: self.restart_recommended(rss),
                 }
             }
-            DaemonRequest::Compile(req) => self.execute_job(*req, false),
-            DaemonRequest::CompileAndAudit(req) => self.execute_job(*req, true),
+            DaemonRequest::Compile(req) => self.execute_job(*req, CompileMode::Plain),
+            DaemonRequest::CompileAndAudit(req) => self.execute_job(*req, CompileMode::Audit),
+            DaemonRequest::CompileSourceMap(req) => self.execute_job(*req, CompileMode::SourceMap),
         }
     }
 
-    fn execute_job(&mut self, req: CompileJobRequest, fuse_audit: bool) -> DaemonResponse {
+    fn execute_job(&mut self, req: CompileJobRequest, mode: CompileMode) -> DaemonResponse {
         let request_id = req.id.clone();
-        match self.execute_job_inner(req, fuse_audit) {
+        match self.execute_job_inner(req, mode) {
             Ok(mut response) => {
                 comemo::evict(COMEMO_EVICT_MAX_AGE);
                 let rss = Self::current_rss_bytes();
@@ -468,16 +530,23 @@ impl ResidentCompilerServer {
     fn execute_job_inner(
         &mut self,
         req: CompileJobRequest,
-        fuse_audit: bool,
+        mode: CompileMode,
     ) -> Result<DaemonResponse> {
         let html_target = match req.target.as_str() {
             "html" => true,
             "pdf" => false,
             other => bail!("unsupported compiler target: {other}"),
         };
-        if fuse_audit && !html_target {
-            bail!("compile-and-audit requires target='html'");
-        }
+        let fuse_audit = mode == CompileMode::Audit;
+        let source_map = mode == CompileMode::SourceMap;
+        ensure!(
+            mode == CompileMode::Plain || html_target,
+            "this operation requires target='html'"
+        );
+        ensure!(
+            source_map == req.source_map.is_some(),
+            "compile-source-map requires sourceMap metadata"
+        );
         if req.entry.is_some() == req.source.is_some() {
             bail!("specify exactly one of entry or source");
         }
@@ -553,11 +622,15 @@ impl ResidentCompilerServer {
                 ignore_system_fonts: req.ignore_system_fonts,
             },
             html_target,
+            source_map,
         };
         let slot_idx = self.acquire_slot(key)?;
         let slot = &mut self.slots[slot_idx];
 
         refresh_disk_changes(slot);
+        if source_map {
+            slot.update_carrier_overlays(prepared_overlays.drain(..).collect())?;
+        }
 
         let mut dict = Dict::new();
         for (k, v) in &req.inputs {
@@ -574,6 +647,11 @@ impl ResidentCompilerServer {
             .map_err(|err| anyhow!("failed to configure universe entry: {err:?}"))?;
 
         let compile_started = Instant::now();
+        let preliminary_path = req
+            .preliminary_map_path
+            .as_ref()
+            .filter(|_| fuse_audit && prepared_overlays.is_empty() && !req.validate_only);
+        let mut preliminary = HashMap::new();
         let (ok, diagnostics, raw_html_or_pdf, depended_paths) = {
             let mut guard = ShadowCleanupGuard::new(&mut slot.universe);
             if let Some(source_text) = &req.source {
@@ -593,6 +671,9 @@ impl ResidentCompilerServer {
                     let compiled = CompilationTask::<TypstHtmlDocument>::execute(&world);
                     append_diagnostics(&mut diagnostics, "warning", &compiled.warnings);
                     compiled.output.and_then(|doc| {
+                        if preliminary_path.is_some() {
+                            preliminary = preliminary_spans(doc.root(), &world, &root);
+                        }
                         typst_html::html(&doc, &typst_html::HtmlOptions::default())
                             .map(EitherArtifact::Html)
                     })
@@ -675,6 +756,14 @@ impl ResidentCompilerServer {
                 .as_ref()
                 .expect("checked normalizedOutputPath");
             write_atomic_or_direct(norm_out, audited.html.as_bytes())?;
+            if let Some(path) = preliminary_path {
+                let mapping = if preliminary.is_empty() || !audited.report.content_gate_passed {
+                    BTreeMap::new()
+                } else {
+                    verified_preliminary_map(&audited.html, preliminary).unwrap_or_default()
+                };
+                write_atomic_or_direct(path, &serde_json::to_vec(&mapping)?)?;
+            }
             Ok(DaemonResponse {
                 ok: true,
                 id: req.id,
@@ -693,8 +782,21 @@ impl ResidentCompilerServer {
             })
         } else {
             let out = req.output_path.as_ref().expect("checked outputPath");
+            let mut extract_millis = None;
             match &artifact {
-                EitherArtifact::Html(html) => write_atomic_or_direct(out, html.as_bytes())?,
+                EitherArtifact::Html(html) => {
+                    if let Some(source_map) = req.source_map {
+                        let baseline = fs::read_to_string(source_map.baseline_path)?;
+                        let carriers: SourceCarriersInput =
+                            serde_json::from_slice(&fs::read(source_map.carriers_path)?)?;
+                        let extract_started = Instant::now();
+                        let mapping = extract_source_map(&baseline, html, &carriers, false)?;
+                        extract_millis = Some(extract_started.elapsed().as_millis() as u64);
+                        write_atomic_or_direct(out, &serde_json::to_vec(&mapping)?)?;
+                    } else {
+                        write_atomic_or_direct(out, html.as_bytes())?;
+                    }
+                }
                 EitherArtifact::Pdf(pdf) => write_atomic_or_direct(out, pdf)?,
             }
             Ok(DaemonResponse {
@@ -706,7 +808,7 @@ impl ResidentCompilerServer {
                 stderr: Some(diagnostics),
                 dependencies: Some(dep_strings),
                 compile_millis: Some(compile_millis),
-                audit_millis: None,
+                audit_millis: extract_millis,
                 revision: None,
                 audit_report: None,
                 universes: None,
@@ -715,6 +817,165 @@ impl ResidentCompilerServer {
             })
         }
     }
+}
+
+type SpanCandidates = HashMap<String, Option<MappedSourceRange>>;
+
+fn preliminary_spans(
+    element: &HtmlElement,
+    world: &TypstSystemWorld,
+    root: &Path,
+) -> SpanCandidates {
+    let mut files = HashMap::new();
+    let mut candidates = HashMap::new();
+    collect_plain_spans(element, world, root, &mut files, &mut candidates);
+    candidates
+}
+
+struct SavedSource {
+    path: PathBuf,
+    source: Source,
+    digest: String,
+    line_offsets: Vec<usize>,
+}
+
+impl SavedSource {
+    fn open(world: &TypstSystemWorld, root: &Path, id: FileId) -> Option<Self> {
+        let path = world
+            .path_for_id(id)
+            .ok()?
+            .to_err()
+            .ok()?
+            .canonicalize()
+            .ok()?;
+        if !path.starts_with(root)
+            || path == root.join(RESIDENT_WRAPPER_NAME)
+            || path.extension()?.to_str()? != "typ"
+            || world.id_for_path(&path) != Some(id)
+        {
+            return None;
+        }
+        let source = world.source(id).ok()?;
+        let raw = world.file(id).ok()?;
+        if raw.as_slice() != source.text().as_bytes()
+            || raw.len() as u64 > MAX_HASHED_WORKSPACE_FILE_BYTES
+        {
+            return None;
+        }
+
+        let lines = source.lines();
+        let mut line_offsets = Vec::with_capacity(lines.len_lines());
+        let mut offset = 0;
+        for index in 0..lines.len_lines() {
+            line_offsets.push(offset);
+            offset += source
+                .text()
+                .get(lines.line_to_range(index)?)?
+                .chars()
+                .count();
+        }
+        Some(Self {
+            path,
+            source,
+            digest: sha256_hex(raw.as_slice()),
+            line_offsets,
+        })
+    }
+
+    fn char_offset(&self, byte: usize) -> Option<usize> {
+        let (line, column) = self.source.lines().byte_to_line_column(byte)?;
+        Some(self.line_offsets.get(line)? + column)
+    }
+}
+
+fn collect_plain_spans(
+    element: &HtmlElement,
+    world: &TypstSystemWorld,
+    root: &Path,
+    files: &mut HashMap<FileId, Option<SavedSource>>,
+    candidates: &mut SpanCandidates,
+) {
+    let tag = element.tag.resolve();
+    if matches!(tag.as_ref(), "nav" | "math" | "svg" | "head") {
+        return;
+    }
+    if matches!(tag.as_ref(), "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
+        let mut children = element
+            .children
+            .iter()
+            .filter(|node| !matches!(node, HtmlNode::Tag(_)));
+        if let Some(HtmlNode::Text(text, span)) = children.next()
+            && children.next().is_none()
+            && !text.is_empty()
+        {
+            candidates
+                .entry(text.to_string())
+                .and_modify(|candidate| *candidate = None)
+                .or_insert_with(|| saved_text_range(text, *span, world, root, files));
+        }
+        return;
+    }
+    for child in &element.children {
+        if let HtmlNode::Element(child) = child {
+            collect_plain_spans(child, world, root, files, candidates);
+        }
+    }
+}
+
+fn saved_text_range(
+    text: &str,
+    span: Span,
+    world: &TypstSystemWorld,
+    root: &Path,
+    files: &mut HashMap<FileId, Option<SavedSource>>,
+) -> Option<MappedSourceRange> {
+    let id = span.id()?;
+    let file = files
+        .entry(id)
+        .or_insert_with(|| SavedSource::open(world, root, id))
+        .as_ref()?;
+    let node = file.source.find(span)?;
+    let bytes = node.range();
+    if node.kind() != SyntaxKind::Text || file.source.text().get(bytes.clone())? != text {
+        return None;
+    }
+    let start = file.char_offset(bytes.start)?;
+    let length = text.chars().count();
+    Some(MappedSourceRange {
+        path: file.path.to_str()?.to_owned(),
+        source_hash: file.digest.clone(),
+        start,
+        end: start + length,
+        kind: "text".to_owned(),
+        text_start: 0,
+        text_end: length,
+    })
+}
+
+fn verified_preliminary_map(
+    html: &str,
+    mut candidates: SpanCandidates,
+) -> Result<BTreeMap<String, SourceMapBlockEntry>> {
+    let keyed = assign_block_ids(&separate_assets(html)?.0)?;
+    let passages = extract_passages(&keyed, None, "")?;
+    let mut seen = HashMap::new();
+    for passage in &passages {
+        *seen.entry(passage.text.as_str()).or_insert(0usize) += 1;
+    }
+    Ok(passages
+        .iter()
+        .filter(|passage| seen.get(passage.text.as_str()) == Some(&1))
+        .filter_map(|passage| {
+            let range = candidates.remove(&passage.text)??;
+            Some((
+                passage.key.clone(),
+                SourceMapBlockEntry {
+                    text: passage.text.clone(),
+                    ranges: vec![range],
+                },
+            ))
+        })
+        .collect())
 }
 
 enum EitherArtifact {

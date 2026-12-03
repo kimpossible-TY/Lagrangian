@@ -341,13 +341,7 @@ class HtmlKernelClient:
             output_path = temp_path / "source-map-result.json"
             carriers_path.write_text(
                 json.dumps(
-                    {
-                        "attribute": carriers.attribute,
-                        "navigationAttribute": carriers.navigation_attribute,
-                        "ranges": carriers.ranges,
-                        "navigationSources": carriers.navigation_sources,
-                        "annotatedNormalized": annotated_normalized,
-                    },
+                    {**carriers.payload(), "annotatedNormalized": annotated_normalized},
                     ensure_ascii=False,
                 ),
                 encoding="utf-8",
@@ -369,30 +363,10 @@ class HtmlKernelClient:
             except (OSError, ValueError) as error:
                 raise HtmlKernelError("Rust HTML kernel `extract-source-map` produced unreadable output") from error
 
-        status = result.get("sourceMapStatus")
-        source_map = result.get("sourceMap")
-        navigation_map = result.get("sourceNavigationMap")
-        complete = result.get("complete")
-        verified = result.get("verified")
-        if (
-            status not in {"verified", "partial", "unmapped"}
-            or not isinstance(source_map, dict)
-            or not isinstance(navigation_map, list)
-            or not isinstance(complete, bool)
-            or not isinstance(verified, bool)
-        ):
-            raise HtmlKernelError("Rust HTML kernel `extract-source-map` returned invalid schema")
-
-        carriers.complete = complete
-        carriers.verified = verified
-        carriers.navigation = navigation_map
-        return {
-            "sourceMapStatus": status,
-            "complete": complete,
-            "verified": verified,
-            "sourceMap": source_map,
-            "sourceNavigationMap": navigation_map,
-        }
+        try:
+            return carriers.result(result)
+        except ValueError as error:
+            raise HtmlKernelError("Rust HTML kernel `extract-source-map` returned invalid schema") from error
 
     def marked_passages_kernel(
         self,
