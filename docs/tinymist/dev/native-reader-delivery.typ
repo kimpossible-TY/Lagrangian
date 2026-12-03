@@ -1131,3 +1131,9 @@ The Homepage pref correction registers 11 paths from
 `df04218f5601dbb557ab5d9904da0d2924f9bf0c`.
 The graph connects project areas when a Typst citation lacks a visible
 math endpoint. Both clients use the published citation metadata.
+
+The Homepage prose citation correction registers 12 paths from
+`b5c8f84df7d616100e261a4d157e9364d74fee9a` →
+`2337928375e93bfb76496f1f426e238667915736`.
+Project bridges retain any visible block endpoint. Prose citations fade in
+at the source project boundary and point to the cited math block.
