@@ -169,7 +169,12 @@ export class BrowserCompilerClient {
   }
 
   async start() {
-    const session = { controller: new AbortController(), sequence: 0, pending: null, knownDigests: [] };
+    const session = {
+      controller: new AbortController(),
+      sequence: 0,
+      pending: null,
+      knownDigests: [],
+    };
     this.session = session;
     try {
       this.changed("loading");
@@ -201,9 +206,12 @@ export class BrowserCompilerClient {
         if (Array.isArray(data.knownDigests)) session.knownDigests = data.knownDigests;
         if (pending) {
           if (data.cacheMiss)
-            pending.reject(Object.assign(new Error(data.error || "Compiler input cache miss"), {
-              cacheMiss: true, knownDigests: data.knownDigests,
-            }));
+            pending.reject(
+              Object.assign(new Error(data.error || "Compiler input cache miss"), {
+                cacheMiss: true,
+                knownDigests: data.knownDigests,
+              }),
+            );
           else if (data.error)
             pending.reject(Object.assign(new Error(data.error), { termination: "compile-error" }));
           else pending.resolve(data);
@@ -218,13 +226,16 @@ export class BrowserCompilerClient {
         );
       };
       const base = new URL("../", import.meta.url);
+      const moduleURL = new URL(config.moduleURL, base);
+      const wasmURL = new URL(config.wasmURL, moduleURL);
+      if (config.engine) wasmURL.searchParams.set("engine", config.engine);
       await this.request(
         session,
         {
           type: "init",
           engine: config.engine,
-          moduleURL: new URL(config.moduleURL, base).href,
-          wasmURL: config.wasmURL,
+          moduleURL: moduleURL.href,
+          wasmURL: wasmURL.href,
         },
         90000,
       );
@@ -275,20 +286,24 @@ export class BrowserCompilerClient {
         } catch (error) {
           if (error.cacheMiss && this.session === session) {
             session.knownDigests = [];
-            await this.post(session, "result", {
-              job: task.job,
-              lease: task.lease,
-              result: {
-                identity: task.snapshot.identity,
-                returncode: 1,
-                stderr: error.message,
-                artifact: "",
-                dependencies: [],
+            await this.post(
+              session,
+              "result",
+              {
+                job: task.job,
+                lease: task.lease,
+                result: {
+                  identity: task.snapshot.identity,
+                  returncode: 1,
+                  stderr: error.message,
+                  artifact: "",
+                  dependencies: [],
+                },
               },
-            }, { compress: true });
+              { compress: true },
+            );
             this.setProgress(session, { phase: "ready" });
-            if (!hadKnownDigests)
-              throw Object.assign(error, { termination: "compile-error" });
+            if (!hadKnownDigests) throw Object.assign(error, { termination: "compile-error" });
             continue;
           }
           if (this.session === session && error.termination) {
@@ -318,11 +333,16 @@ export class BrowserCompilerClient {
           chunks.push(String.fromCharCode(...result.artifact.subarray(index, index + 32768)));
         delete result.knownDigests;
         delete result.id;
-        await this.post(session, "result", {
-          job: task.job,
-          lease: task.lease,
-          result: { ...result, artifact: btoa(chunks.join("")) },
-        }, { compress: true });
+        await this.post(
+          session,
+          "result",
+          {
+            job: task.job,
+            lease: task.lease,
+            result: { ...result, artifact: btoa(chunks.join("")) },
+          },
+          { compress: true },
+        );
         this.setProgress(session, { ...session.progress, phase: "ready" });
       }
     } catch (error) {

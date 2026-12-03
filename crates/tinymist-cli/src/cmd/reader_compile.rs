@@ -1,0 +1,1125 @@
+//! Resident incremental native compiler worker for Flow Reader (`reader-compile-v1`).
+//!
+//! Keeps bounded warm [`TypstSystemUniverse`] instances and cached font resolvers in
+//! memory across NDJSON compilation requests while guaranteeing per-request shadow
+//! cleanup, `comemo` generation eviction, and optional fused in-memory HTML
+//! normalization and content auditing via `tinymist-reader-html`.
+
+use std::collections::HashMap;
+use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Instant, SystemTime};
+
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use serde::{Deserialize, Serialize};
+use tinymist::world::base::args::{CompileFontArgs, CompilePackageArgs};
+use tinymist::world::base::{CompilationTask, EntryState, ShadowApi};
+use tinymist::world::font::FontResolverImpl;
+use tinymist::world::package::RegistryPathMapper;
+use tinymist::world::system::{SystemUniverseBuilder, TypstSystemUniverse};
+use tinymist::world::vfs::{FileChangeSet, Vfs, system::SystemAccessModel};
+use tinymist_reader_html::{AuditReport, normalize_and_audit};
+use tinymist_std::ImmutPath;
+use tinymist_std::typst::{TypstHtmlDocument, TypstPagedDocument};
+use typst::Features;
+use typst::diag::SourceDiagnostic;
+use typst::foundations::{Bytes, Dict, IntoValue};
+use typst::utils::LazyHash;
+
+/// Protocol identifier advertised by `flow-engine reader-compile --help` and `capability`.
+pub const PROTOCOL_VERSION: &str = "reader-compile-v1";
+
+/// Supported NDJSON operations in `flow-engine reader-compile serve`.
+pub const SUPPORTED_OPERATIONS: &[&str] = &["compile", "compile-and-audit", "ping", "evict"];
+
+/// Reserved synthetic wrapper filename inside the canonical workspace root.
+const RESIDENT_WRAPPER_NAME: &str = ".flow-reader-resident-entry.typ";
+
+/// Maximum NDJSON request line size (16 MiB).
+const MAX_REQUEST_LINE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Maximum workspace file size hashed inline when checking disk edits (4 MiB).
+const MAX_HASHED_WORKSPACE_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Maximum `comemo` age retained across sequential requests.
+const COMEMO_EVICT_MAX_AGE: usize = 2;
+
+/// Flow Reader resident incremental compiler (`reader-compile-v1`).
+#[derive(Debug, Clone, clap::Parser)]
+#[clap(about = "Flow Reader resident incremental compiler (reader-compile-v1)")]
+pub struct ReaderCompileArgs {
+    /// Subcommand to execute.
+    #[clap(subcommand)]
+    pub cmd: ReaderCompileCommands,
+}
+
+impl ReaderCompileArgs {
+    /// Returns true when the invocation only queries capability metadata.
+    pub fn is_capability_only(&self) -> bool {
+        matches!(self.cmd, ReaderCompileCommands::Capability)
+    }
+}
+
+/// Supported `flow-engine reader-compile` subcommands.
+#[derive(Debug, Clone, clap::Subcommand)]
+#[clap(rename_all = "kebab-case")]
+pub enum ReaderCompileCommands {
+    /// Print protocol version and supported NDJSON operations.
+    Capability,
+    /// Run a resident NDJSON compilation loop over stdin/stdout.
+    Serve(ServeArgs),
+}
+
+/// Arguments for `reader-compile serve`.
+#[derive(Debug, Clone, clap::Parser)]
+pub struct ServeArgs {
+    /// Number of Rayon worker threads (defaults to `clamp(available_parallelism, 1..=4)`).
+    #[clap(long)]
+    pub jobs: Option<usize>,
+    /// Maximum warm `TypstSystemUniverse` instances retained in LRU order.
+    #[clap(long, default_value_t = 4)]
+    pub max_universes: usize,
+    /// Soft resident-memory ceiling in MiB that triggers `restartRecommended: true`.
+    #[clap(long, default_value_t = 2560)]
+    pub max_rss_mb: u64,
+}
+
+#[derive(Serialize)]
+struct CapabilityResponse {
+    protocol: &'static str,
+    operations: &'static [&'static str],
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
+enum DaemonRequest {
+    Ping {
+        #[serde(default)]
+        id: Option<String>,
+    },
+    Evict {
+        #[serde(default)]
+        id: Option<String>,
+    },
+    Compile(Box<CompileJobRequest>),
+    CompileAndAudit(Box<CompileJobRequest>),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CompileJobRequest {
+    #[serde(default)]
+    id: Option<String>,
+    root: PathBuf,
+    package_path: PathBuf,
+    #[serde(default)]
+    package_cache_path: Option<PathBuf>,
+    target: String,
+    #[serde(default)]
+    entry: Option<PathBuf>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    fonts: Vec<PathBuf>,
+    #[serde(default)]
+    ignore_system_fonts: bool,
+    #[serde(default)]
+    inputs: Vec<(String, String)>,
+    #[serde(default)]
+    creation_timestamp: Option<i64>,
+    #[serde(default)]
+    overlays: Vec<OverlaySpec>,
+    #[serde(default)]
+    output_path: Option<PathBuf>,
+    #[serde(default)]
+    normalized_output_path: Option<PathBuf>,
+    #[serde(default)]
+    validate_only: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OverlaySpec {
+    path: PathBuf,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    content_base64: Option<String>,
+    #[serde(default)]
+    content_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DaemonResponse {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    protocol: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    returncode: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stderr: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dependencies: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compile_millis: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audit_millis: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audit_report: Option<AuditReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    universes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rss_bytes: Option<u64>,
+    #[serde(default)]
+    restart_recommended: bool,
+}
+
+impl DaemonResponse {
+    fn error(id: Option<String>, message: impl Into<String>, rss_bytes: Option<u64>) -> Self {
+        Self {
+            ok: false,
+            id,
+            protocol: None,
+            error: Some(message.into()),
+            returncode: None,
+            stderr: None,
+            dependencies: None,
+            compile_millis: None,
+            audit_millis: None,
+            revision: None,
+            audit_report: None,
+            universes: None,
+            rss_bytes,
+            restart_recommended: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct FontKey {
+    font_paths: Vec<PathBuf>,
+    ignore_system_fonts: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct UniverseKey {
+    root: PathBuf,
+    package_path: PathBuf,
+    package_cache_path: Option<PathBuf>,
+    font_key: FontKey,
+    html_target: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ObservedFileState {
+    Missing,
+    Present {
+        modified: Option<SystemTime>,
+        len: u64,
+        content_hash: Option<u64>,
+    },
+}
+
+struct UniverseSlot {
+    key: UniverseKey,
+    universe: TypstSystemUniverse,
+    observed: HashMap<PathBuf, ObservedFileState>,
+    had_error: bool,
+    last_used: u64,
+}
+
+struct ShadowCleanupGuard<'a> {
+    universe: &'a mut TypstSystemUniverse,
+    mapped_paths: Vec<PathBuf>,
+}
+
+impl<'a> ShadowCleanupGuard<'a> {
+    fn new(universe: &'a mut TypstSystemUniverse) -> Self {
+        Self {
+            universe,
+            mapped_paths: Vec::new(),
+        }
+    }
+
+    fn map(&mut self, path: PathBuf, bytes: Bytes) -> Result<()> {
+        self.universe
+            .map_shadow(&path, bytes)
+            .map_err(|err| anyhow!("failed to map shadow {}: {err}", path.display()))?;
+        if !self.mapped_paths.contains(&path) {
+            self.mapped_paths.push(path);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ShadowCleanupGuard<'_> {
+    fn drop(&mut self) {
+        if self.mapped_paths.is_empty() {
+            return;
+        }
+        let paths = std::mem::take(&mut self.mapped_paths);
+        self.universe.increment_revision(|w| {
+            let mut vfs = w.vfs();
+            for path in &paths {
+                let _ = vfs.unmap_shadow(path);
+            }
+        });
+    }
+}
+
+struct ResidentCompilerServer {
+    fonts: HashMap<FontKey, Arc<FontResolverImpl>>,
+    slots: Vec<UniverseSlot>,
+    max_universes: usize,
+    max_rss_bytes: u64,
+    clock: u64,
+}
+
+impl ResidentCompilerServer {
+    fn new(max_universes: usize, max_rss_mb: u64) -> Self {
+        Self {
+            fonts: HashMap::new(),
+            slots: Vec::new(),
+            max_universes: max_universes.max(1),
+            max_rss_bytes: max_rss_mb.saturating_mul(1024 * 1024),
+            clock: 0,
+        }
+    }
+
+    fn current_rss_bytes() -> Option<u64> {
+        let snap = tinymist_std::performance::MemorySnapshot::capture();
+        snap.physical_footprint_bytes.or(snap.resident_bytes)
+    }
+
+    fn restart_recommended(&self, rss_bytes: Option<u64>) -> bool {
+        self.max_rss_bytes > 0 && rss_bytes.is_some_and(|rss| rss >= self.max_rss_bytes)
+    }
+
+    fn resolve_fonts(&mut self, key: &FontKey) -> Result<Arc<FontResolverImpl>> {
+        if let Some(existing) = self.fonts.get(key) {
+            return Ok(existing.clone());
+        }
+        let resolver = Arc::new(SystemUniverseBuilder::resolve_fonts(CompileFontArgs {
+            font_paths: key.font_paths.clone(),
+            ignore_system_fonts: key.ignore_system_fonts,
+        })?);
+        self.fonts.insert(key.clone(), resolver.clone());
+        Ok(resolver)
+    }
+
+    fn acquire_slot(&mut self, key: UniverseKey) -> Result<usize> {
+        self.clock = self.clock.wrapping_add(1);
+        if let Some(idx) = self.slots.iter().position(|slot| slot.key == key) {
+            self.slots[idx].last_used = self.clock;
+            return Ok(idx);
+        }
+
+        let font_resolver = self.resolve_fonts(&key.font_key)?;
+        if self.slots.len() >= self.max_universes
+            && let Some((evict_idx, _)) = self
+                .slots
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, slot)| slot.last_used)
+        {
+            self.slots.swap_remove(evict_idx);
+        }
+
+        let pkg_args = CompilePackageArgs {
+            package_path: Some(key.package_path.clone()),
+            package_cache_path: key.package_cache_path.clone(),
+        };
+        let registry = Arc::new(SystemUniverseBuilder::resolve_package(
+            None,
+            Some(&pkg_args),
+        ));
+        let resolver = Arc::new(RegistryPathMapper::new(registry.clone()));
+        let features = if key.html_target {
+            Features::from_iter([typst::Feature::Html])
+        } else {
+            Features::default()
+        };
+        let universe = TypstSystemUniverse::new_raw(
+            EntryState::new_workspace(key.root.as_path().into()),
+            features,
+            Some(Arc::new(LazyHash::new(Dict::new()))),
+            Vfs::new(resolver, SystemAccessModel {}),
+            registry,
+            font_resolver,
+            None,
+        );
+        self.slots.push(UniverseSlot {
+            key,
+            universe,
+            observed: HashMap::new(),
+            had_error: false,
+            last_used: self.clock,
+        });
+        Ok(self.slots.len() - 1)
+    }
+
+    fn evict_all(&mut self) {
+        self.slots.clear();
+        comemo::evict(0);
+    }
+
+    fn handle_line(&mut self, line: &str) -> DaemonResponse {
+        let rss_before = Self::current_rss_bytes();
+        let parsed: DaemonRequest = match serde_json::from_str(line) {
+            Ok(req) => req,
+            Err(err) => {
+                return DaemonResponse::error(
+                    None,
+                    format!("invalid request JSON: {err}"),
+                    rss_before,
+                );
+            }
+        };
+
+        match parsed {
+            DaemonRequest::Ping { id } => {
+                let rss = Self::current_rss_bytes();
+                DaemonResponse {
+                    ok: true,
+                    id,
+                    protocol: Some(PROTOCOL_VERSION),
+                    error: None,
+                    returncode: None,
+                    stderr: None,
+                    dependencies: None,
+                    compile_millis: None,
+                    audit_millis: None,
+                    revision: None,
+                    audit_report: None,
+                    universes: Some(self.slots.len()),
+                    rss_bytes: rss,
+                    restart_recommended: self.restart_recommended(rss),
+                }
+            }
+            DaemonRequest::Evict { id } => {
+                self.evict_all();
+                let rss = Self::current_rss_bytes();
+                DaemonResponse {
+                    ok: true,
+                    id,
+                    protocol: Some(PROTOCOL_VERSION),
+                    error: None,
+                    returncode: None,
+                    stderr: None,
+                    dependencies: None,
+                    compile_millis: None,
+                    audit_millis: None,
+                    revision: None,
+                    audit_report: None,
+                    universes: Some(0),
+                    rss_bytes: rss,
+                    restart_recommended: self.restart_recommended(rss),
+                }
+            }
+            DaemonRequest::Compile(req) => self.execute_job(*req, false),
+            DaemonRequest::CompileAndAudit(req) => self.execute_job(*req, true),
+        }
+    }
+
+    fn execute_job(&mut self, req: CompileJobRequest, fuse_audit: bool) -> DaemonResponse {
+        let request_id = req.id.clone();
+        match self.execute_job_inner(req, fuse_audit) {
+            Ok(mut response) => {
+                comemo::evict(COMEMO_EVICT_MAX_AGE);
+                let rss = Self::current_rss_bytes();
+                response.rss_bytes = rss;
+                response.restart_recommended = self.restart_recommended(rss);
+                response
+            }
+            Err(err) => {
+                comemo::evict(COMEMO_EVICT_MAX_AGE);
+                let rss = Self::current_rss_bytes();
+                let mut resp = DaemonResponse::error(request_id, format!("{err:#}"), rss);
+                resp.restart_recommended = self.restart_recommended(rss);
+                resp
+            }
+        }
+    }
+
+    fn execute_job_inner(
+        &mut self,
+        req: CompileJobRequest,
+        fuse_audit: bool,
+    ) -> Result<DaemonResponse> {
+        let html_target = match req.target.as_str() {
+            "html" => true,
+            "pdf" => false,
+            other => bail!("unsupported compiler target: {other}"),
+        };
+        if fuse_audit && !html_target {
+            bail!("compile-and-audit requires target='html'");
+        }
+        if req.entry.is_some() == req.source.is_some() {
+            bail!("specify exactly one of entry or source");
+        }
+        if !fuse_audit && req.output_path.is_none() {
+            bail!("compile requires outputPath");
+        }
+        if fuse_audit && req.normalized_output_path.is_none() {
+            bail!("compile-and-audit requires normalizedOutputPath");
+        }
+
+        let root = req
+            .root
+            .canonicalize()
+            .with_context(|| format!("failed to canonicalize root {}", req.root.display()))?;
+        ensure!(root.is_dir(), "root {} is not a directory", root.display());
+
+        let package_path = req.package_path.canonicalize().with_context(|| {
+            format!(
+                "failed to canonicalize packagePath {}",
+                req.package_path.display()
+            )
+        })?;
+        ensure!(
+            package_path.is_dir(),
+            "packagePath {} is not a directory",
+            package_path.display()
+        );
+
+        let package_cache_path = match &req.package_cache_path {
+            Some(path) if path.exists() => Some(path.canonicalize()?),
+            Some(path) => Some(path.clone()),
+            None => None,
+        };
+
+        let mut canonical_fonts = Vec::with_capacity(req.fonts.len());
+        for font in &req.fonts {
+            let resolved = font
+                .canonicalize()
+                .with_context(|| format!("configured font path unavailable: {}", font.display()))?;
+            canonical_fonts.push(resolved);
+        }
+
+        let wrapper_path = root.join(RESIDENT_WRAPPER_NAME);
+        let entry_path = if let Some(entry) = &req.entry {
+            resolve_workspace_member(&root, entry)?
+        } else {
+            ensure!(
+                !wrapper_path.exists(),
+                "reserved wrapper path already exists: {}",
+                wrapper_path.display()
+            );
+            wrapper_path.clone()
+        };
+
+        let mut prepared_overlays = Vec::with_capacity(req.overlays.len());
+        for item in &req.overlays {
+            let overlay_target = resolve_workspace_member(&root, &item.path)?;
+            ensure!(
+                overlay_target != wrapper_path,
+                "overlay cannot target reserved wrapper path"
+            );
+            let bytes = decode_overlay_bytes(item)?;
+            prepared_overlays.push((overlay_target, bytes));
+        }
+
+        let key = UniverseKey {
+            root: root.clone(),
+            package_path,
+            package_cache_path,
+            font_key: FontKey {
+                font_paths: canonical_fonts,
+                ignore_system_fonts: req.ignore_system_fonts,
+            },
+            html_target,
+        };
+        let slot_idx = self.acquire_slot(key)?;
+        let slot = &mut self.slots[slot_idx];
+
+        refresh_disk_changes(slot);
+
+        let mut dict = Dict::new();
+        for (k, v) in &req.inputs {
+            dict.insert(k.as_str().into(), v.as_str().into_value());
+        }
+        let inputs = Arc::new(LazyHash::new(dict));
+
+        slot.universe
+            .increment_revision(|w| {
+                w.set_inputs(inputs);
+                w.set_creation_timestamp(req.creation_timestamp);
+                w.set_entry_file(entry_path.clone().into())
+            })
+            .map_err(|err| anyhow!("failed to configure universe entry: {err:?}"))?;
+
+        let compile_started = Instant::now();
+        let (ok, diagnostics, raw_html_or_pdf, depended_paths) = {
+            let mut guard = ShadowCleanupGuard::new(&mut slot.universe);
+            if let Some(source_text) = &req.source {
+                guard.map(
+                    wrapper_path.clone(),
+                    Bytes::from_string(source_text.clone()),
+                )?;
+            }
+            for (target_path, bytes) in prepared_overlays {
+                guard.map(target_path, bytes)?;
+            }
+
+            let world = guard.universe.snapshot();
+            let mut diagnostics = String::new();
+            let output: Result<EitherArtifact, typst::ecow::EcoVec<SourceDiagnostic>> =
+                if html_target {
+                    let compiled = CompilationTask::<TypstHtmlDocument>::execute(&world);
+                    append_diagnostics(&mut diagnostics, "warning", &compiled.warnings);
+                    compiled.output.and_then(|doc| {
+                        typst_html::html(&doc, &typst_html::HtmlOptions::default())
+                            .map(EitherArtifact::Html)
+                    })
+                } else {
+                    let compiled = CompilationTask::<TypstPagedDocument>::execute(&world);
+                    append_diagnostics(&mut diagnostics, "warning", &compiled.warnings);
+                    compiled.output.and_then(|doc| {
+                        typst_pdf::pdf(&doc, &typst_pdf::PdfOptions::default())
+                            .map(EitherArtifact::Pdf)
+                    })
+                };
+
+            let depended = world
+                .depended_fs_paths()
+                .into_iter()
+                .map(|p| PathBuf::from(p.as_ref()))
+                .filter(|p| p != &wrapper_path)
+                .collect::<Vec<_>>();
+
+            match output {
+                Ok(artifact) => (true, diagnostics, Some(artifact), depended),
+                Err(errors) => {
+                    append_diagnostics(&mut diagnostics, "error", &errors);
+                    (false, diagnostics, None, depended)
+                }
+            }
+        };
+        let compile_millis = compile_started.elapsed().as_millis() as u64;
+
+        // Record true on-disk observations after temporary shadows have been unmapped.
+        slot.had_error = !ok;
+        record_disk_observations(&root, &depended_paths, &mut slot.observed);
+
+        let mut dep_strings = Vec::with_capacity(depended_paths.len());
+        for path in depended_paths {
+            let text = path.to_string_lossy().into_owned();
+            if !dep_strings.contains(&text) {
+                dep_strings.push(text);
+            }
+        }
+
+        if !ok {
+            return Ok(DaemonResponse {
+                ok: true,
+                id: req.id,
+                protocol: None,
+                error: None,
+                returncode: Some(1),
+                stderr: Some(diagnostics),
+                dependencies: Some(dep_strings),
+                compile_millis: Some(compile_millis),
+                audit_millis: None,
+                revision: None,
+                audit_report: None,
+                universes: None,
+                rss_bytes: None,
+                restart_recommended: false,
+            });
+        }
+
+        let artifact = raw_html_or_pdf.expect("artifact present when ok is true");
+        if fuse_audit {
+            let EitherArtifact::Html(raw_html) = artifact else {
+                unreachable!("fuse_audit implies html_target");
+            };
+            if let Some(raw_out) = &req.output_path {
+                write_atomic_or_direct(raw_out, raw_html.as_bytes())?;
+            }
+            let audit_started = Instant::now();
+            let audited = normalize_and_audit(&raw_html, &diagnostics, req.validate_only)
+                .context("HTML normalization/audit failed")?;
+            let audit_millis = audit_started.elapsed().as_millis() as u64;
+            let norm_out = req
+                .normalized_output_path
+                .as_ref()
+                .expect("checked normalizedOutputPath");
+            write_atomic_or_direct(norm_out, audited.html.as_bytes())?;
+            Ok(DaemonResponse {
+                ok: true,
+                id: req.id,
+                protocol: None,
+                error: None,
+                returncode: Some(0),
+                stderr: Some(diagnostics),
+                dependencies: Some(dep_strings),
+                compile_millis: Some(compile_millis),
+                audit_millis: Some(audit_millis),
+                revision: Some(audited.revision),
+                audit_report: Some(audited.report),
+                universes: None,
+                rss_bytes: None,
+                restart_recommended: false,
+            })
+        } else {
+            let out = req.output_path.as_ref().expect("checked outputPath");
+            match &artifact {
+                EitherArtifact::Html(html) => write_atomic_or_direct(out, html.as_bytes())?,
+                EitherArtifact::Pdf(pdf) => write_atomic_or_direct(out, pdf)?,
+            }
+            Ok(DaemonResponse {
+                ok: true,
+                id: req.id,
+                protocol: None,
+                error: None,
+                returncode: Some(0),
+                stderr: Some(diagnostics),
+                dependencies: Some(dep_strings),
+                compile_millis: Some(compile_millis),
+                audit_millis: None,
+                revision: None,
+                audit_report: None,
+                universes: None,
+                rss_bytes: None,
+                restart_recommended: false,
+            })
+        }
+    }
+}
+
+enum EitherArtifact {
+    Html(String),
+    Pdf(Vec<u8>),
+}
+
+fn resolve_workspace_member(canonical_root: &Path, candidate: &Path) -> Result<PathBuf> {
+    if candidate
+        .components()
+        .any(|comp| matches!(comp, Component::ParentDir))
+    {
+        bail!(
+            "workspace path cannot traverse parent directories: {}",
+            candidate.display()
+        );
+    }
+    let joined = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        canonical_root.join(candidate)
+    };
+    // Canonicalize the deepest existing ancestor so non-existent overlay files inside
+    // existing subdirectories still verify symlink containment within `canonical_root`.
+    let mut probe = joined.as_path();
+    let mut tail = Vec::new();
+    while !probe.exists() {
+        let name = probe
+            .file_name()
+            .ok_or_else(|| anyhow!("cannot resolve workspace path {}", candidate.display()))?;
+        tail.push(name.to_os_string());
+        probe = probe
+            .parent()
+            .ok_or_else(|| anyhow!("cannot resolve workspace path {}", candidate.display()))?;
+    }
+    let mut resolved = probe.canonicalize()?;
+    for part in tail.into_iter().rev() {
+        resolved.push(part);
+    }
+    ensure!(
+        resolved.starts_with(canonical_root) && resolved != canonical_root,
+        "path {} resolves outside workspace root {}",
+        candidate.display(),
+        canonical_root.display()
+    );
+    Ok(resolved)
+}
+
+fn decode_overlay_bytes(item: &OverlaySpec) -> Result<Bytes> {
+    let sources = usize::from(item.content.is_some())
+        + usize::from(item.content_base64.is_some())
+        + usize::from(item.content_path.is_some());
+    ensure!(
+        sources == 1,
+        "overlay for {} must provide exactly one of content, contentBase64, or contentPath",
+        item.path.display()
+    );
+    if let Some(text) = &item.content {
+        return Ok(Bytes::from_string(text.clone()));
+    }
+    if let Some(b64) = &item.content_base64 {
+        let decoded = BASE64
+            .decode(b64)
+            .with_context(|| format!("invalid base64 overlay for {}", item.path.display()))?;
+        return Ok(Bytes::new(decoded));
+    }
+    let path = item.content_path.as_ref().expect("checked content_path");
+    let data = fs::read(path)
+        .with_context(|| format!("failed to read overlay contentPath {}", path.display()))?;
+    Ok(Bytes::new(data))
+}
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn inspect_disk_file(root: &Path, path: &Path) -> (ObservedFileState, Option<Bytes>) {
+    let Ok(meta) = fs::metadata(path) else {
+        return (ObservedFileState::Missing, None);
+    };
+    if !meta.is_file() {
+        return (ObservedFileState::Missing, None);
+    }
+    let len = meta.len();
+    let modified = meta.modified().ok();
+    if path.starts_with(root) && len <= MAX_HASHED_WORKSPACE_FILE_BYTES {
+        match fs::read(path) {
+            Ok(bytes) => {
+                let digest = hash_bytes(&bytes);
+                (
+                    ObservedFileState::Present {
+                        modified,
+                        len,
+                        content_hash: Some(digest),
+                    },
+                    Some(Bytes::new(bytes)),
+                )
+            }
+            Err(_) => (ObservedFileState::Missing, None),
+        }
+    } else {
+        (
+            ObservedFileState::Present {
+                modified,
+                len,
+                content_hash: None,
+            },
+            None,
+        )
+    }
+}
+
+fn refresh_disk_changes(slot: &mut UniverseSlot) {
+    if slot.had_error {
+        slot.universe.reset();
+        slot.observed.clear();
+        slot.had_error = false;
+        return;
+    }
+    if slot.observed.is_empty() {
+        return;
+    }
+
+    let mut removes: Vec<ImmutPath> = Vec::new();
+    let mut inserts = Vec::new();
+    for (path, previous) in &slot.observed {
+        let (current, maybe_bytes) = inspect_disk_file(&slot.key.root, path);
+        if &current == previous {
+            continue;
+        }
+        let immut: ImmutPath = path.as_path().into();
+        match (current, maybe_bytes) {
+            (ObservedFileState::Missing, _) => removes.push(immut),
+            (ObservedFileState::Present { .. }, Some(bytes)) => {
+                inserts.push((immut, Ok(bytes).into()));
+            }
+            (ObservedFileState::Present { .. }, None) => removes.push(immut),
+        }
+    }
+
+    if !removes.is_empty() || !inserts.is_empty() {
+        let changeset = FileChangeSet { removes, inserts };
+        slot.universe.increment_revision(|w| {
+            w.vfs().notify_fs_changes(changeset);
+        });
+    }
+}
+
+fn record_disk_observations(
+    root: &Path,
+    depended_paths: &[PathBuf],
+    observed: &mut HashMap<PathBuf, ObservedFileState>,
+) {
+    observed.clear();
+    for path in depended_paths {
+        let (state, _) = inspect_disk_file(root, path);
+        observed.insert(path.clone(), state);
+    }
+}
+
+fn append_diagnostics(output: &mut String, severity: &str, diagnostics: &[SourceDiagnostic]) {
+    for diagnostic in diagnostics {
+        let message = &diagnostic.message;
+        output.push_str(&format!("{severity}: {message}\n"));
+        for hint in &diagnostic.hints {
+            let hint_msg = &hint.v;
+            output.push_str(&format!("  hint: {hint_msg}\n"));
+        }
+    }
+}
+
+fn write_atomic_or_direct(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, bytes).with_context(|| format!("failed to write {}", path.display()))
+}
+
+fn configure_rayon_pool(jobs: Option<usize>) {
+    let default_jobs = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .clamp(1, 4);
+    let threads = jobs.unwrap_or(default_jobs).clamp(1, 8);
+    let builder = rayon::ThreadPoolBuilder::new().num_threads(threads);
+    #[cfg(target_os = "macos")]
+    let builder = builder.start_handler(|_| {
+        tinymist_std::performance::initialize_worker(
+            tinymist_std::performance::WorkClass::Interactive,
+        );
+    });
+    let _ = builder.build_global();
+}
+
+fn read_bounded_line<R: BufRead>(reader: &mut R, buffer: &mut String) -> Result<bool> {
+    buffer.clear();
+    let mut limited = reader.take(MAX_REQUEST_LINE_BYTES + 1);
+    let count = limited.read_line(buffer)?;
+    if count == 0 {
+        return Ok(false);
+    }
+    if count as u64 > MAX_REQUEST_LINE_BYTES && !buffer.ends_with('\n') {
+        bail!("NDJSON request line exceeds {MAX_REQUEST_LINE_BYTES} bytes");
+    }
+    Ok(true)
+}
+
+/// Execute `flow-engine reader-compile` (`capability` or `serve`).
+pub fn reader_compile_main(args: &ReaderCompileArgs) -> Result<()> {
+    match &args.cmd {
+        ReaderCompileCommands::Capability => {
+            let stdout = std::io::stdout();
+            let mut writer = BufWriter::new(stdout.lock());
+            serde_json::to_writer(
+                &mut writer,
+                &CapabilityResponse {
+                    protocol: PROTOCOL_VERSION,
+                    operations: SUPPORTED_OPERATIONS,
+                },
+            )?;
+            writer.write_all(b"\n")?;
+            writer.flush()?;
+            Ok(())
+        }
+        ReaderCompileCommands::Serve(serve) => {
+            configure_rayon_pool(serve.jobs);
+            let stdin = std::io::stdin();
+            let stdout = std::io::stdout();
+            let mut reader = BufReader::new(stdin.lock());
+            let mut writer = BufWriter::new(stdout.lock());
+            let mut server = ResidentCompilerServer::new(serve.max_universes, serve.max_rss_mb);
+            let mut line = String::new();
+            while read_bounded_line(&mut reader, &mut line)? {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let response = server.handle_line(trimmed);
+                serde_json::to_writer(&mut writer, &response)?;
+                writer.write_all(b"\n")?;
+                writer.flush()?;
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    fn temp_workspace(name: &str) -> PathBuf {
+        let unique = format!(
+            "flow-reader-compile-{name}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        fs::create_dir_all(dir.join("root")).unwrap();
+        fs::create_dir_all(dir.join("packages")).unwrap();
+        fs::create_dir_all(dir.join("out")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn clap_parses_capability_and_serve_subcommands() {
+        let cap = ReaderCompileArgs::try_parse_from(["reader-compile", "capability"]).unwrap();
+        assert!(cap.is_capability_only());
+
+        let serve = ReaderCompileArgs::try_parse_from([
+            "reader-compile",
+            "serve",
+            "--jobs",
+            "2",
+            "--max-universes",
+            "3",
+            "--max-rss-mb",
+            "2048",
+        ])
+        .unwrap();
+        assert!(!serve.is_capability_only());
+    }
+
+    #[test]
+    fn incremental_disk_edits_and_overlays_never_leak_shadow_state() {
+        let base = temp_workspace("incremental");
+        let root = base.join("root");
+        let packages = base.join("packages");
+        let out = base.join("out");
+
+        fs::write(root.join("main.typ"), "#include \"part.typ\"\n").unwrap();
+        fs::write(root.join("part.typ"), "Initial alpha.").unwrap();
+
+        let mut server = ResidentCompilerServer::new(2, 4096);
+
+        // 1. Base HTML compile-and-audit via wrapper source.
+        let norm1 = out.join("doc1.html");
+        let req1 = serde_json::json!({
+            "op": "compile-and-audit",
+            "id": "r1",
+            "root": root,
+            "packagePath": packages,
+            "target": "html",
+            "source": "#include \"/main.typ\"\n",
+            "normalizedOutputPath": norm1,
+        });
+        let resp1 = server.handle_line(&req1.to_string());
+        assert!(resp1.ok, "{resp1:?}");
+        assert_eq!(resp1.returncode, Some(0));
+        assert!(resp1.audit_report.as_ref().unwrap().content_gate_passed);
+        let html1 = fs::read_to_string(&norm1).unwrap();
+        assert!(html1.contains("Initial alpha."));
+        assert!(
+            !resp1
+                .dependencies
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|d| d.contains(RESIDENT_WRAPPER_NAME)),
+            "wrapper must not appear in dependencies"
+        );
+
+        // 2. Temporary shadow overlay (simulating highlight candidate) must not contaminate disk state.
+        let norm_overlay = out.join("overlay.html");
+        let req_overlay = serde_json::json!({
+            "op": "compile-and-audit",
+            "id": "r2",
+            "root": root,
+            "packagePath": packages,
+            "target": "html",
+            "source": "#include \"/main.typ\"\n",
+            "overlays": [
+                {
+                    "path": "part.typ",
+                    "content": "Temporary candidate overlay."
+                }
+            ],
+            "normalizedOutputPath": norm_overlay,
+        });
+        let resp_overlay = server.handle_line(&req_overlay.to_string());
+        assert_eq!(resp_overlay.returncode, Some(0));
+        assert!(
+            fs::read_to_string(&norm_overlay)
+                .unwrap()
+                .contains("Temporary candidate overlay.")
+        );
+
+        // 3. Re-running without overlay immediately sees original disk content.
+        let norm2 = out.join("doc2.html");
+        let req2 = serde_json::json!({
+            "op": "compile-and-audit",
+            "id": "r3",
+            "root": root,
+            "packagePath": packages,
+            "target": "html",
+            "source": "#include \"/main.typ\"\n",
+            "normalizedOutputPath": norm2,
+        });
+        let resp2 = server.handle_line(&req2.to_string());
+        assert_eq!(resp2.returncode, Some(0));
+        assert_eq!(resp2.revision, resp1.revision);
+        assert!(
+            fs::read_to_string(&norm2)
+                .unwrap()
+                .contains("Initial alpha.")
+        );
+
+        // 4. Same-length rapid on-disk edit ("Initial alpha." -> "Updated omega.") is detected.
+        fs::write(root.join("part.typ"), "Updated omega.").unwrap();
+        let norm3 = out.join("doc3.html");
+        let req3 = serde_json::json!({
+            "op": "compile-and-audit",
+            "id": "r4",
+            "root": root,
+            "packagePath": packages,
+            "target": "html",
+            "source": "#include \"/main.typ\"\n",
+            "normalizedOutputPath": norm3,
+        });
+        let resp3 = server.handle_line(&req3.to_string());
+        assert_eq!(resp3.returncode, Some(0));
+        assert_ne!(resp3.revision, resp1.revision);
+        assert!(
+            fs::read_to_string(&norm3)
+                .unwrap()
+                .contains("Updated omega.")
+        );
+
+        // 5. PDF target compiles cleanly via entry path.
+        let pdf_out = out.join("doc.pdf");
+        let req_pdf = serde_json::json!({
+            "op": "compile",
+            "id": "r5",
+            "root": root,
+            "packagePath": packages,
+            "target": "pdf",
+            "entry": "main.typ",
+            "outputPath": pdf_out,
+        });
+        let resp_pdf = server.handle_line(&req_pdf.to_string());
+        assert_eq!(resp_pdf.returncode, Some(0), "{resp_pdf:?}");
+        assert!(fs::read(&pdf_out).unwrap().starts_with(b"%PDF"));
+
+        // 6. Traversal outside workspace root is rejected.
+        let bad_overlay = serde_json::json!({
+            "op": "compile",
+            "root": root,
+            "packagePath": packages,
+            "target": "html",
+            "entry": "main.typ",
+            "overlays": [{"path": "../outside.typ", "content": "bad"}],
+            "outputPath": out.join("bad.html"),
+        });
+        let resp_bad = server.handle_line(&bad_overlay.to_string());
+        assert!(!resp_bad.ok);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}

@@ -17,6 +17,7 @@ mod cmd {
     #[cfg(feature = "preview")]
     pub mod preview;
     pub mod query;
+    pub mod reader_compile;
     pub mod reader_html;
     pub mod source_history;
     pub mod test;
@@ -88,6 +89,9 @@ enum Commands {
 
     /// Flow Reader HTML normalization, audit, section splitting, and source-map kernel (reader-html-v1)
     ReaderHtml(crate::reader_html::ReaderHtmlArgs),
+
+    /// Flow Reader resident incremental compiler (reader-compile-v1)
+    ReaderCompile(crate::reader_compile::ReaderCompileArgs),
 
     /// Run language server
     Lsp(crate::lsp::LspArgs),
@@ -166,17 +170,26 @@ fn main() -> Result<()> {
     if let Commands::ReaderHtml(args) = &cmd {
         return crate::reader_html::reader_html_main(args).map_err(Into::into);
     }
+    if let Commands::ReaderCompile(args) = &cmd
+        && args.is_capability_only()
+    {
+        return crate::reader_compile::reader_compile_main(args).map_err(Into::into);
+    }
 
     // Loads translations
     #[cfg(feature = "l10n")]
     set_translations(load_translations(tinymist_assets::L10N_DATA)?);
+    if let Commands::ReaderCompile(args) = &cmd {
+        return crate::reader_compile::reader_compile_main(args).map_err(Into::into);
+    }
     // Starts logging
     let verbose = match &cmd {
         // Short-running commands, usually run from the CLI.
         Commands::Completion(..)
         | Commands::Probe
         | Commands::SourceHistory(..)
-        | Commands::ReaderHtml(..) => false,
+        | Commands::ReaderHtml(..)
+        | Commands::ReaderCompile(..) => false,
         #[cfg(feature = "export")]
         Commands::Compile(..) => false,
         Commands::Lint(..) => false,
@@ -235,6 +248,9 @@ fn main() -> Result<()> {
         }
         Commands::ReaderHtml(args) => {
             crate::reader_html::reader_html_main(&args).map_err(Into::into)
+        }
+        Commands::ReaderCompile(args) => {
+            crate::reader_compile::reader_compile_main(&args).map_err(Into::into)
         }
 
         Commands::Lsp(args) => crate::lsp::lsp_main(args),

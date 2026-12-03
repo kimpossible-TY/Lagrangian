@@ -171,6 +171,11 @@ export function runOfflineWorker(scope, config) {
       (path === "api/manifest" ||
         path.startsWith("api/sections/") ||
         path.startsWith("api/assets/"));
+    const largeTransfer =
+      immutable ||
+      path.startsWith("compiler-assets/") ||
+      path.startsWith("api/assets/") ||
+      path.startsWith("api/sections/");
     url.search = "";
     if (request.mode === "navigate" || staticURLs.has(url.href)) {
       event.respondWith(
@@ -190,10 +195,13 @@ export function runOfflineWorker(scope, config) {
             const cached = await snapshots.match(request);
             if (cached) return cached;
           }
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 5000);
+          const controller = largeTransfer ? null : new AbortController();
+          const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
           try {
-            return await scope.fetch(request, { signal: controller.signal });
+            return await scope.fetch(
+              request,
+              controller ? { signal: controller.signal } : undefined,
+            );
           } catch {
             const cached = await snapshots.match(request);
             if (cached) return cached;
@@ -207,7 +215,7 @@ export function runOfflineWorker(scope, config) {
               },
             );
           } finally {
-            clearTimeout(timer);
+            if (timer !== null) clearTimeout(timer);
           }
         })(),
       );

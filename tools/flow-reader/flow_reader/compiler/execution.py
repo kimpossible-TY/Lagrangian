@@ -6,7 +6,7 @@ Browser executors must capture these filesystem inputs before offering a job.
 from dataclasses import dataclass, field
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import signal
 import subprocess
 import tempfile
@@ -99,6 +99,15 @@ class CompileCancellation:
             process.stderr.close()
 
 
+def _validate_overlay_path(relative: str) -> PurePosixPath:
+    if not isinstance(relative, str) or not relative or relative.startswith("/"):
+        raise ValueError("Overlay path must be a non-empty relative workspace path")
+    pure = PurePosixPath(relative)
+    if any(part in {"", ".", ".."} for part in pure.parts):
+        raise ValueError(f"Invalid overlay path: {relative}")
+    return pure
+
+
 @dataclass(frozen=True)
 class CompileRequest:
     compiler: str
@@ -109,6 +118,7 @@ class CompileRequest:
     source: str | None = None
     fonts: tuple[Path, ...] = ()
     inputs: tuple[tuple[str, str], ...] = ()
+    overlays: tuple[tuple[str, bytes], ...] = ()
     timeout: float = 90
     system_fonts: bool = True
     timestamp: int | None = None
@@ -122,6 +132,15 @@ class CompileRequest:
             raise ValueError("Unsupported compiler target")
         if self.timeout <= 0:
             raise ValueError("Compilation needs a positive timeout")
+        seen = set()
+        for rel_path, payload in self.overlays:
+            pure = _validate_overlay_path(rel_path)
+            if not isinstance(payload, (bytes, bytearray)):
+                raise ValueError("Overlay payload must be bytes")
+            key = pure.as_posix()
+            if key in seen:
+                raise ValueError(f"Duplicate overlay path: {key}")
+            seen.add(key)
 
 
 @dataclass(frozen=True)
@@ -131,7 +150,7 @@ class CompileResult:
     artifact: bytes | None
     dependencies: tuple[str, ...]
     elapsed_seconds: float
-    executor: Literal["browser", "server"] | None = None
+    executor: Literal["browser", "server", "resident"] | None = None
 
 
 class CompileExecutor(Protocol):
@@ -151,15 +170,60 @@ def font_arguments(fonts, work):
     return arguments
 
 
+def _materialize_overlay_root(root: Path, destination: Path, overlays: dict[Path, bytes]) -> None:
+    destination.mkdir()
+
+    def populate(original: Path, target: Path, prefix: Path = Path()) -> None:
+        existing_names = set()
+        for child in original.iterdir():
+            name = prefix / child.name
+            existing_names.add(child.name)
+            if name in overlays:
+                (target / child.name).write_bytes(overlays[name])
+            elif any(name in ovl.parents for ovl in overlays):
+                (target / child.name).mkdir()
+                populate(child, target / child.name, name)
+            else:
+                (target / child.name).symlink_to(child, target_is_directory=child.is_dir())
+        for ovl, data in overlays.items():
+            if ovl.parent == prefix and ovl.name not in existing_names:
+                (target / ovl.name).write_bytes(data)
+            elif prefix in ovl.parents:
+                rel_child = ovl.relative_to(prefix).parts[0]
+                if rel_child not in existing_names:
+                    existing_names.add(rel_child)
+                    sub = target / rel_child
+                    sub.mkdir(exist_ok=True)
+
+    populate(root, destination)
+    for ovl, data in overlays.items():
+        dest_file = destination / ovl
+        if not dest_file.exists():
+            dest_file.parent.mkdir(parents=True, exist_ok=True)
+            dest_file.write_bytes(data)
+
+
 def local_compile(request: CompileRequest) -> CompileResult:
     """Run the existing CLI in an isolated output directory with bounded lifetime."""
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="flow-execute-") as temporary:
         work = Path(temporary)
+        effective_root = request.root.resolve()
+        effective_entry = request.entry
+        overlay_root = None
+        if request.overlays:
+            overlay_map = {Path(_validate_overlay_path(rel).as_posix()): bytes(data)
+                           for rel, data in request.overlays}
+            overlay_root = (work / "overlay-root").resolve()
+            _materialize_overlay_root(effective_root, overlay_root, overlay_map)
+            if effective_entry is not None:
+                rel_entry = effective_entry.resolve().relative_to(effective_root)
+                effective_entry = overlay_root / rel_entry
+            effective_root = overlay_root
         output = work / ("document." + request.target)
         dependencies = work / "dependencies.json"
         # Keep the Reader fallback within one CPU job alongside the native preview.
-        command = [request.compiler, "compile", "--jobs", "1", "--root", str(request.root),
+        command = [request.compiler, "compile", "--jobs", "1", "--root", str(effective_root),
                    "--package-path", str(request.packages), "--deps", str(dependencies)]
         if request.target == "html":
             command.extend(["--features", "html"])
@@ -170,14 +234,27 @@ def local_compile(request: CompileRequest) -> CompileResult:
         command.extend(font_arguments(request.fonts, work))
         for key, value in request.inputs:
             command.extend(["--input", key + "=" + value])
-        command.extend([str(request.entry) if request.entry is not None else "-", str(output)])
+        command.extend([str(effective_entry) if effective_entry is not None else "-", str(output)])
         if request.cancellation is None:
             result = subprocess.run(command, input=request.source, text=True,
-                                    capture_output=True, cwd=request.root, timeout=request.timeout)
+                                    capture_output=True, cwd=effective_root, timeout=request.timeout)
         else:
             result = request.cancellation.run(command, input=request.source,
-                                              cwd=request.root, timeout=request.timeout)
-        inputs = tuple(json.loads(dependencies.read_text())["inputs"]) if dependencies.exists() else ()
+                                              cwd=effective_root, timeout=request.timeout)
+        raw_inputs = tuple(json.loads(dependencies.read_text())["inputs"]) if dependencies.exists() else ()
+        if overlay_root is not None:
+            real_root = request.root.resolve()
+            rebased = []
+            for item in raw_inputs:
+                p = Path(item)
+                if p.name != "<stdin>":
+                    resolved = (overlay_root / p).resolve() if not p.is_absolute() else p.resolve()
+                    if resolved.is_relative_to(overlay_root):
+                        p = real_root / resolved.relative_to(overlay_root)
+                rebased.append(str(p))
+            inputs = tuple(rebased)
+        else:
+            inputs = raw_inputs
         return CompileResult(result.returncode, result.stderr,
                              output.read_bytes() if result.returncode == 0 else None,
                              inputs, time.monotonic() - started)

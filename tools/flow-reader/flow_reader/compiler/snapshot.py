@@ -119,10 +119,21 @@ def capture_snapshot(request: CompileRequest, project, dependencies, engine: str
     if len(paths) + len(font_paths) + (request.source is not None) > MAX_FILES:
         raise SnapshotUnavailable("Compiler input file limit exceeded")
 
+    overlay_bytes = {"/workspace/" + rel: bytes(payload) for rel, payload in request.overlays}
+    for virtual_name in overlay_bytes:
+        rel = virtual_name.removeprefix("/workspace/")
+        paths.setdefault(virtual_name, request.root.resolve() / rel)
+
     captured = []
     total = 0
     def read(name, path):
         nonlocal total
+        if name in overlay_bytes:
+            content = overlay_bytes[name]
+            total += len(content)
+            if total > MAX_BYTES:
+                raise SnapshotUnavailable("Compiler input byte limit exceeded")
+            return SnapshotFile(name, hashlib.sha256(content).hexdigest(), content)
         # Bound allocation before reading, then check again if a file grew.
         if path.stat().st_size > MAX_BYTES - total:
             raise SnapshotUnavailable("Compiler input byte limit exceeded")

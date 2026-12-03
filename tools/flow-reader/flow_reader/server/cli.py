@@ -12,12 +12,14 @@ import signal
 import threading
 from flow_reader.compiler.execution import CompileCancellation
 from flow_reader.compiler.project import Project
+from flow_reader.server.compiler_assets import CompilerAssets
 from flow_reader.server.state import ReaderState
 from flow_reader.server.http import handler_for, tune_socket
 from flow_reader.server.watch import watch
 from flow_reader.server.home import claim_host
 from flow_reader.server.routing import handler_for_reader, handler_for_legacy, peer_registry
 from flow_reader.server.preview_proxy import PreviewProxy
+from flow_reader.services.compile_daemon import ResidentCompileDaemon, resolve_compile_executable
 from flow_reader.services.source_history import SourceHistoryClient
 from flow_reader.services.manager import ReaderManager
 from flow_reader.services.homepage import HomeInventory, LOOPBACK_HOST, document_prefix
@@ -48,6 +50,8 @@ def argument_parser():
     parser.add_argument("--compiler", default="typst")
     parser.add_argument("--browser-compiler", type=Path,
                         help="Generated WASM compiler directory; uses explicit and bundled fonts for all executors")
+    parser.add_argument("--enable-browser-compiler", action="store_true",
+                        help="Keep browser WASM worker offloading enabled alongside a resident native engine")
     parser.add_argument("--engine", help="Flow engine supporting shared source history (FLOW_ENGINE_PATH or installed engine)")
     parser.add_argument("--semantic-canvases", action="store_true")
     parser.add_argument("--output", type=Path)
@@ -70,7 +74,7 @@ def argument_parser():
     return parser
 
 
-def create_state(args, provider, directory):
+def create_state(args, provider, directory, *, compile_daemon=None, shared_compiler_assets=None):
     project = Project(args.root.resolve(), args.entry, args.package_path.resolve(),
                       tuple(args.font_path), args.compiler, args.semantic_canvases,
                       engine=args.engine)
@@ -78,11 +82,13 @@ def create_state(args, provider, directory):
     source_history = SourceHistoryClient(project, engine=args.engine, change_file=args.change_file)
     if project.engine is None:
         project = replace(project, engine=source_history.engine)
+    browser_compiler = shared_compiler_assets if shared_compiler_assets is not None else args.browser_compiler
     try:
         state = ReaderState(project, args.output.resolve(), args.original_url, args.allow_incomplete,
                             focus_file=args.focus_file, editor_server=args.editor_server, nvim=args.nvim,
                             change_file=args.change_file, source_history=source_history,
-                            browser_compiler=args.browser_compiler, chat_provider=provider, chat_data=directory)
+                            browser_compiler=browser_compiler, compile_daemon=compile_daemon,
+                            chat_provider=provider, chat_data=directory)
     except BaseException:
         source_history.close()
         raise
@@ -140,9 +146,46 @@ class ReaderRuntime:
         self.stack.callback(self.auth.close)
         provider = ResponsesProvider(self.auth)
         account = HomeAccount(self.auth, provider)
+        shared_daemons = {}
+        shared_assets_cache = {}
+        default_factory = state_factory is create_state
         for key, plan in plans.items():
             document_prefix(key)
-            state = state_factory(plan, provider, self.directory)
+            if default_factory:
+                daemon = None
+                resolved_daemon = resolve_compile_executable(plan.engine)
+                if resolved_daemon is not None:
+                    daemon = shared_daemons.get(resolved_daemon)
+                    if daemon is None:
+                        daemon = ResidentCompileDaemon(resolved_daemon)
+                        shared_daemons[resolved_daemon] = daemon
+                        self.stack.callback(daemon.close)
+                effective_plan = plan
+                shared_assets = None
+                if plan.browser_compiler is not None:
+                    if daemon is not None and not (args.enable_browser_compiler or plan.enable_browser_compiler):
+                        # Validate the configured manifest while keeping WASM offloading disabled
+                        # when the resident native compiler serves this runtime directly.
+                        bc_key = str(Path(plan.browser_compiler).resolve())
+                        if bc_key not in shared_assets_cache:
+                            shared_assets_cache[bc_key] = CompilerAssets(plan.browser_compiler)
+                        effective_plan = replace(plan, browser_compiler=None) if hasattr(plan, "__dataclass_fields__") else plan
+                        if effective_plan is plan:
+                            import copy as _copy
+                            effective_plan = _copy.copy(plan)
+                            effective_plan.browser_compiler = None
+                    else:
+                        bc_key = str(Path(plan.browser_compiler).resolve())
+                        shared_assets = shared_assets_cache.get(bc_key)
+                        if shared_assets is None:
+                            shared_assets = CompilerAssets(plan.browser_compiler)
+                            shared_assets_cache[bc_key] = shared_assets
+                state = create_state(
+                    effective_plan, provider, self.directory,
+                    compile_daemon=daemon, shared_compiler_assets=shared_assets,
+                )
+            else:
+                state = state_factory(plan, provider, self.directory)
             self.stack.callback(state.close)
             self.documents[key] = state
             self.compile_cancellations[key] = CompileCancellation()
