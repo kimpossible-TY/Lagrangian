@@ -1179,3 +1179,8 @@ The resident Reader compiler validation correction registers 11 paths from
 `8d999c42b04ea49f91f07523193aaebe7ac6113e` →
 `0199ae550a136e67a873cde9813270956269b234`.
 Managed services resolve the installed engine before assigning a worker, and fused audits verify the report and normalized bytes before publishing.
+
+The resident Reader response validation correction registers 4 paths from
+`4f15e4e137a94208884da7865d027c7897031b61` →
+`85082eacccc36f113650ad33acd5405cfe7f531d`.
+Resident operations share a checked response schema, and CLI compilation reuses the existing shadow workspace builder.
