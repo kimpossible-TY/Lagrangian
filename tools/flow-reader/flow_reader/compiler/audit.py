@@ -11,7 +11,6 @@ ALLOWED_WARNINGS = frozenset({
     "html export is under active development and incomplete",
     "page set rule was ignored during HTML export",
     "pdf-marker-tag was ignored during HTML export",
-    "scale was ignored during HTML export",
     "flush was ignored during HTML export",
 })
 

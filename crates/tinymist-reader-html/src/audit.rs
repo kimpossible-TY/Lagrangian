@@ -17,7 +17,6 @@ pub const ALLOWED_WARNINGS: &[&str] = &[
     "html export is under active development and incomplete",
     "page set rule was ignored during HTML export",
     "pdf-marker-tag was ignored during HTML export",
-    "scale was ignored during HTML export",
     "flush was ignored during HTML export",
 ];
 
@@ -268,4 +267,19 @@ pub fn normalize_and_audit(
         revision,
         report,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn layout_warnings_preserve_content_gate() {
+    let allowed = [
+        "unknown font family: example",
+        "flush was ignored during HTML export",
+    ];
+    assert!(unhandled_warnings(allowed).is_empty());
+    let lossy = "scale was ignored during HTML export";
+    assert_eq!(
+        unhandled_warnings(allowed.into_iter().chain([lossy])),
+        vec![lossy.to_owned()]
+    );
 }
