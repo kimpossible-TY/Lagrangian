@@ -8,9 +8,17 @@ import { createServer } from "node:http";
 const playwright = await import(process.env.FLOW_READER_PLAYWRIGHT_MODULE || "playwright");
 const web = new URL("../web/", import.meta.url);
 const assets = JSON.parse(await readFile(new URL("assets.json", web), "utf8"));
-const mathjax = "vendor/mathjax-4.1.3/";
-const mathAssets = JSON.parse(await readFile(new URL(mathjax + "manifest.json", web), "utf8"));
-for (const file of Object.keys(mathAssets.files)) assets[mathjax + file] = mathjax + file;
+const patchOnly = process.argv.includes("--patch-only");
+const equation = patchOnly
+  ? `<div class="flow-equation" id="equation" data-reader-key="equation">
+    <math display="block"><mfrac><mi>x</mi><mn>2</mn></mfrac></math>
+    </div>`
+  : "";
+if (patchOnly) {
+  const mathjax = "vendor/mathjax-4.1.3/";
+  const mathAssets = JSON.parse(await readFile(new URL(mathjax + "manifest.json", web), "utf8"));
+  for (const file of Object.keys(mathAssets.files)) assets[mathjax + file] = mathjax + file;
+}
 let manifest;
 let unavailable = false;
 let stateRequests = 0;
@@ -34,9 +42,7 @@ function body() {
     { length: 50 },
     (_, i) =>
       `<p id="paragraph-${i}" data-reader-key="paragraph-${i}">Passage ${i}: The reader preserves this exact selected text through a connection interruption. ${i === 49 ? manifest.revision + " " + manifest.documentID : "Reading stays at the same location."}</p>`,
-  ).join("")}<div class="flow-equation" id="equation" data-reader-key="equation">
-    <math display="block"><mfrac><mi>x</mi><mn>2</mn></mfrac></math>
-    </div></body></html>`;
+  ).join("")}${equation}</body></html>`;
 }
 const server = createServer(async (request, response) => {
   try {
@@ -130,7 +136,7 @@ try {
       };
       await page.goto(`http://127.0.0.1:${server.address().port}/`);
       await ready();
-      if (process.argv.includes("--patch-only")) {
+      if (patchOnly) {
         manifest = documentManifest("r3-patch-before", "book", 4);
         manifest.sections[0].contentHash = "a".repeat(16);
         await wake();
