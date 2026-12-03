@@ -105,7 +105,7 @@ def _validate_overlay_path(relative: str) -> PurePosixPath:
     if not isinstance(relative, str) or not relative or relative.startswith("/"):
         raise ValueError("Overlay path must be a non-empty relative workspace path")
     pure = PurePosixPath(relative)
-    if any(part in {"", ".", ".."} for part in pure.parts):
+    if not pure.parts or ".." in pure.parts:
         raise ValueError(f"Invalid overlay path: {relative}")
     return pure
 
@@ -134,15 +134,16 @@ class CompileRequest:
             raise ValueError("Unsupported compiler target")
         if self.timeout <= 0:
             raise ValueError("Compilation needs a positive timeout")
-        seen = set()
+        normalized = {}
         for rel_path, payload in self.overlays:
             pure = _validate_overlay_path(rel_path)
             if not isinstance(payload, (bytes, bytearray)):
                 raise ValueError("Overlay payload must be bytes")
             key = pure.as_posix()
-            if key in seen:
+            if key in normalized:
                 raise ValueError(f"Duplicate overlay path: {key}")
-            seen.add(key)
+            normalized[key] = bytes(payload)
+        object.__setattr__(self, "overlays", tuple(normalized.items()))
 
 
 @dataclass(frozen=True)

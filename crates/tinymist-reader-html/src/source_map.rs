@@ -434,6 +434,9 @@ fn navigation_mapping_keyed(
     annotated_keyed: &str,
     carriers: &SourceCarriersInput,
 ) -> Result<Vec<SourceNavigationEntry>> {
+    if carriers.navigation_sources.is_empty() {
+        return Ok(Vec::new());
+    }
     let accepted = scan_navigation_containers(baseline_keyed, carriers)?;
     let mapped = scan_navigation_containers(annotated_keyed, carriers)?;
     if !mapped.valid || mapped.unclosed_scopes {

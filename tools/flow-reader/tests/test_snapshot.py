@@ -46,8 +46,10 @@ class SnapshotTests(unittest.TestCase):
 
     def test_new_overlay_files_count_toward_snapshot_limit(self):
         with patch("flow_reader.compiler.snapshot.MAX_FILES", 2):
-            replaced = replace(self.request, overlays=(("chapter.typ", b"Changed"),))
-            self.assertEqual(len(self.capture(replaced).files), 2)
+            replaced = replace(self.request, overlays=(("./chapter.typ", b"Changed"),))
+            files = {file.path: file.content for file in self.capture(replaced).files}
+            self.assertEqual(len(files), 2)
+            self.assertEqual(files["/workspace/chapter.typ"], b"Changed")
             added = replace(self.request, overlays=(("added.typ", b"New"),))
             with self.assertRaisesRegex(SnapshotUnavailable, "input file limit"):
                 self.capture(added)
