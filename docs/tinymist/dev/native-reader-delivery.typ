@@ -1199,3 +1199,8 @@ The resident worker identity across engine replacement correction registers 4 pa
 `a045fb4ca46c4cf336385310111c3a322111946f` →
 `4f4dfbb1bf2fbcbe6e77225079703f6624836dff`.
 check executable identity for worker ownership and capability caching
+
+The source-map recovery teardown fixtures correction registers 1 paths from
+`b78c2fd354839076c99ba119dcfc19f662e56205` →
+`5c1513e205415c2c02ea6f225fd62e3a87a64603`.
+observe cancellation through the shared process group teardown
