@@ -65,17 +65,26 @@ def shadow_sources(root, destination, sources):
     link_untouched(root, destination)
 
 
+def compiler_fonts(root, fonts):
+    """Resolve Typst's explicit font paths, or its inherited paths when absent."""
+    inherited = os.environ.get("TYPST_FONT_PATHS", "")
+    return tuple((root / font).resolve()
+                 for font in (fonts or tuple(Path(path) for path in inherited.split(os.pathsep) if path)))
+
+
 def source_signature(project, dependencies=()):
     """Stat compiler inputs; never recursively enumerate the user's project."""
     result = []
     paths = {Path(path) for path in dependencies} | {project.root / project.entry}
-    compiler = shutil.which(project.compiler)
-    if compiler:
-        paths.add(Path(compiler))
+    for executable in (
+        project.compiler,
+        getattr(project, "engine", None) or os.environ.get("FLOW_TEST_ENGINE") or os.environ.get("FLOW_ENGINE_PATH"),
+    ):
+        if executable and (resolved := shutil.which(str(Path(executable).expanduser()))):
+            paths.add(Path(resolved).resolve())
     # Fonts are not included in Typst's dependency JSON. Enumerate only the
     # explicitly configured font roots, pruning ignored folders before descent.
-    for font in project.fonts:
-        root = project.root / font
+    for root in compiler_fonts(project.root, project.fonts):
         paths.add(root)
         for folder, directories, files in os.walk(root):
             directories[:] = [name for name in directories if not name.startswith(".")]

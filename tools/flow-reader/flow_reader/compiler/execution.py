@@ -14,11 +14,30 @@ import threading
 import time
 from typing import Literal, Protocol
 
-from flow_reader.compiler.inputs import shadow_sources
+from flow_reader.compiler.inputs import compiler_fonts, shadow_sources
 
 
 class CompileCancelled(Exception):
     """The request owner withdrew optional compilation; this is not a failure."""
+
+
+def stop_compile_process(process, grace_seconds=1):
+    # Recovery processes lead their own session. Kill the group even if its
+    # leader exits on TERM: a child may ignore TERM and keep pipes open.
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        process.wait(timeout=grace_seconds)
+    except subprocess.TimeoutExpired:
+        pass
+    finally:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    process.wait(timeout=3)
 
 
 class CompileCancellation:
@@ -41,25 +60,6 @@ class CompileCancellation:
         if self.cancelled:
             raise CompileCancelled()
 
-    @staticmethod
-    def _stop(process):
-        # Recovery processes lead their own session. Kill the group even if its
-        # leader exits on TERM: a child may ignore TERM and keep pipes open.
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            process.wait(timeout=1)
-        except subprocess.TimeoutExpired:
-            pass
-        finally:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        process.wait(timeout=3)
-
     def request_cancel(self):
         """Revoke execution immediately without waiting for process teardown."""
         self._cancelled.set()
@@ -68,7 +68,7 @@ class CompileCancellation:
         self.request_cancel()
         with self._lock:
             if self._process is not None:
-                self._stop(self._process)
+                stop_compile_process(self._process)
                 self._process = None
 
     def run(self, command, *, input, cwd, timeout):
@@ -89,7 +89,7 @@ class CompileCancellation:
         except BaseException:
             with self._lock:
                 if self._process is process:
-                    self._stop(process)
+                    stop_compile_process(process)
                     self._process = None
             self.check()
             raise
@@ -105,7 +105,7 @@ def _validate_overlay_path(relative: str) -> PurePosixPath:
     if not isinstance(relative, str) or not relative or relative.startswith("/"):
         raise ValueError("Overlay path must be a non-empty relative workspace path")
     pure = PurePosixPath(relative)
-    if any(part in {"", ".", ".."} for part in pure.parts):
+    if not pure.parts or ".." in pure.parts:
         raise ValueError(f"Invalid overlay path: {relative}")
     return pure
 
@@ -134,15 +134,17 @@ class CompileRequest:
             raise ValueError("Unsupported compiler target")
         if self.timeout <= 0:
             raise ValueError("Compilation needs a positive timeout")
-        seen = set()
+        normalized = {}
         for rel_path, payload in self.overlays:
             pure = _validate_overlay_path(rel_path)
             if not isinstance(payload, (bytes, bytearray)):
                 raise ValueError("Overlay payload must be bytes")
             key = pure.as_posix()
-            if key in seen:
+            if key in normalized:
                 raise ValueError(f"Duplicate overlay path: {key}")
-            seen.add(key)
+            normalized[key] = bytes(payload)
+        object.__setattr__(self, "overlays", tuple(normalized.items()))
+        object.__setattr__(self, "fonts", compiler_fonts(self.root, self.fonts))
 
 
 @dataclass(frozen=True)
@@ -186,7 +188,7 @@ def local_compile(request: CompileRequest) -> CompileResult:
             overlay_root = (work / "overlay-root").resolve()
             shadow_sources(effective_root, overlay_root, overlay_map)
             if effective_entry is not None:
-                rel_entry = effective_entry.resolve().relative_to(effective_root)
+                rel_entry = (effective_root / effective_entry).resolve().relative_to(effective_root)
                 effective_entry = overlay_root / rel_entry
             effective_root = overlay_root
         output = work / ("document." + request.target)

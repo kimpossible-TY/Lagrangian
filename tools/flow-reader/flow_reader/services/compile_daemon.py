@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import selectors
-import signal
 import subprocess
 import tempfile
 import threading
@@ -19,6 +18,7 @@ from flow_reader.compiler.execution import (
     CompileRequest,
     CompileResult,
     local_compile,
+    stop_compile_process,
 )
 from flow_reader.compiler.packages import package_cache_root
 from flow_reader.services.engine_capability import clear_engine_probe_cache, resolve_capable_engine
@@ -137,31 +137,13 @@ class ResidentCompileDaemon:
 
     @staticmethod
     def _terminate_group(process: subprocess.Popen) -> None:
-        try:
-            if process.poll() is None:
+        stop_compile_process(process, grace_seconds=0.15)
+        for pipe in (process.stdin, process.stdout, process.stderr):
+            if pipe is not None:
                 try:
-                    os.killpg(process.pid, signal.SIGTERM)
-                except (ProcessLookupError, PermissionError):
+                    pipe.close()
+                except OSError:
                     pass
-                try:
-                    process.wait(timeout=0.5)
-                except subprocess.TimeoutExpired:
-                    pass
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-            try:
-                process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                pass
-        finally:
-            for pipe in (process.stdin, process.stdout, process.stderr):
-                if pipe is not None:
-                    try:
-                        pipe.close()
-                    except OSError:
-                        pass
 
     def _cancel_idle_timer_locked(self) -> None:
         if self._idle_timer is not None:
@@ -187,10 +169,9 @@ class ResidentCompileDaemon:
                 if time.monotonic() - self._last_used < self.idle_timeout * 0.95:
                     self._schedule_idle_timer_locked()
                     return
-                proc = self._process
-                self._process = None
                 self._cancel_idle_timer_locked()
-            self._terminate_group(proc)
+                self._terminate_group(self._process)
+                self._process = None
         finally:
             self._request_lock.release()
 
@@ -232,10 +213,9 @@ class ResidentCompileDaemon:
     def _kill_current_process(self) -> None:
         with self._proc_lock:
             self._cancel_idle_timer_locked()
-            proc = self._process
-            self._process = None
-        if proc is not None:
-            self._terminate_group(proc)
+            if self._process is not None:
+                self._terminate_group(self._process)
+                self._process = None
 
     def _send_transaction(
         self,
