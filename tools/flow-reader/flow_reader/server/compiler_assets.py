@@ -10,9 +10,13 @@ import gzip
 import hashlib
 import json
 from pathlib import Path
+from threading import Lock
 from urllib.parse import parse_qs
 
 from flow_reader.server.http import IMMUTABLE, accepts_gzip
+
+_raw_lock = Lock()
+_gzip_lock = Lock()
 
 
 def _sha256_file(path: Path) -> str:
@@ -34,20 +38,25 @@ def _cached_raw(path_str: str, expected_sha256: str) -> bytes:
 
 @lru_cache(maxsize=4)
 def _cached_gzip(path_str: str, expected_sha256: str) -> bytes:
-    return gzip.compress(_cached_raw(path_str, expected_sha256), mtime=0)
+    with _raw_lock:
+        data = _cached_raw(path_str, expected_sha256)
+    return gzip.compress(data, mtime=0)
 
 
 class _LazyAssetMap(Mapping):
     """Dict-compatible read-only view backed by process-shared lazy asset loaders."""
 
-    def __init__(self, paths: dict[str, Path], digests: dict[str, str], loader):
+    def __init__(self, paths: dict[str, Path], digests: dict[str, str], loader, lock):
         self._paths = paths
         self._digests = digests
         self._loader = loader
+        self._lock = lock
 
     def __getitem__(self, key: str) -> bytes:
         path = self._paths[key]
-        return self._loader(str(path), self._digests[key])
+        # Serialize the first cache fill as lru_cache only synchronizes its entries.
+        with self._lock:
+            return self._loader(str(path), self._digests[key])
 
     def __iter__(self):
         return iter(self._paths)
@@ -72,8 +81,8 @@ class CompilerAssets:
                 raise ValueError("Browser compiler assets do not match their manifest")
             self._paths[name] = path
         self.digests = dict(files)
-        self.payloads = _LazyAssetMap(self._paths, self.digests, _cached_raw)
-        self.compressed = _LazyAssetMap(self._paths, self.digests, _cached_gzip)
+        self.payloads = _LazyAssetMap(self._paths, self.digests, _cached_raw, _raw_lock)
+        self.compressed = _LazyAssetMap(self._paths, self.digests, _cached_gzip, _gzip_lock)
         self.engine = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
         if manifest.get("engine") != self.engine:
             raise ValueError("Invalid browser compiler identity")

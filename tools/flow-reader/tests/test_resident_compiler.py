@@ -481,19 +481,36 @@ class ResidentCompilerContractTests(unittest.TestCase):
                 compiler_assets_mod._cached_gzip.cache_info().currsize, 0,
                 "Idle CompilerAssets instances must not run gzip.compress at startup",
             )
-            # Serving across all 8 instances shares a single cached raw + gzip buffer per file.
             from email.message import Message
             headers = Message()
             headers["Accept-Encoding"] = "gzip"
-            for inst in instances:
-                body, _, compressed, cache, _ = inst.response(
+            ready = threading.Barrier(len(instances), timeout=5)
+            read_bytes = Path.read_bytes
+
+            def slow_read(path):
+                time.sleep(0.03)
+                return read_bytes(path)
+
+            def load(item):
+                index, inst = item
+                ready.wait()
+                return inst.response(
                     "/compiler-assets/compiler_bg.wasm",
                     f"engine={inst.engine}",
-                    headers,
+                    headers if index % 2 else Message(),
                 )
-                self.assertTrue(compressed)
+
+            with (patch.object(Path, "read_bytes", autospec=True, side_effect=slow_read) as read,
+                  patch.object(compiler_assets_mod.gzip, "compress",
+                               wraps=compiler_assets_mod.gzip.compress) as compress,
+                  ThreadPoolExecutor(max_workers=len(instances)) as workers):
+                responses = list(workers.map(load, enumerate(instances)))
+                self.assertEqual(read.call_count, 1)
+                self.assertEqual(compress.call_count, 1)
+            for index, (body, _, compressed, cache, _) in enumerate(responses):
+                self.assertEqual(compressed, bool(index % 2))
                 self.assertEqual(cache, "public, max-age=31536000, immutable")
-                self.assertGreater(len(body), 0)
+                self.assertIs(body, responses[index % 2][0])
             self.assertEqual(compiler_assets_mod._cached_raw.cache_info().currsize, 1)
             self.assertEqual(compiler_assets_mod._cached_gzip.cache_info().currsize, 1)
 
