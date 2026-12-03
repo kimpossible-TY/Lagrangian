@@ -13,7 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from flow_reader.compiler import build
-from flow_reader.compiler.audit import ContentAudit
+from flow_reader.compiler.audit import ContentAudit, audit_compiled_html, validate_content
 from flow_reader.document.content import namespace_svg_ids, normalize_math_html
 
 
@@ -23,6 +23,20 @@ class ContentAuditTests(unittest.TestCase):
         audit = ContentAudit()
         audit.feed(text)
         return audit.report()
+
+    def test_layout_warnings_preserve_content_gate(self):
+        html = "<p>Document</p>"
+        diagnostic = ("warning: unknown font family: example\n"
+                      "warning: flush was ignored during HTML export\n")
+        _, report = audit_compiled_html(html, diagnostic)
+        self.assertTrue(report["contentGatePassed"])
+        self.assertEqual(validate_content(html, diagnostic), html)
+
+        diagnostic += "warning: scale was ignored during HTML export\n"
+        _, report = audit_compiled_html(html, diagnostic)
+        self.assertFalse(report["contentGatePassed"])
+        with self.assertRaises(ValueError):
+            validate_content(html, diagnostic)
 
     def test_valid_local_references_and_annotations(self):
         report = self.audit('<p id="eq one">Equation</p><a href="#eq%20one">1</a>'
