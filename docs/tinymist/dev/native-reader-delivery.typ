@@ -1185,12 +1185,7 @@ The resident Reader response validation correction registers 4 paths from
 `85082eacccc36f113650ad33acd5405cfe7f531d`.
 Resident operations share a checked response schema, and CLI compilation reuses the existing shadow workspace builder.
 
-The incremental Reader source mapping correction registers 15 paths from
+The resident Reader input compatibility correction registers 4 paths from
 `7d51a1004f57e01dff7661a1b263cb41da49ac37` →
-`f95290f17bc38af2511d13e2242085b1f063edd6`.
-File-local carriers and a resident extraction slot provide complete correspondence after an initial exact-text map.
-
-The Reader preliminary source identities correction registers 6 paths from
-`82e023d78e79fc52e2bd02f77c87cb21e9132656` →
-`a572d54b2361406b10ce7579559d5035c4a7c40c`.
-Temporary carriers connect preliminary ranges to the actual exported passages, and request paths are normalized before executor selection.
+`a241747753e6fa34510094bd47612d879ed67c4b`.
+Compiler freshness tracks the engine and effective font paths, relative inputs are normalized once, and worker reaping shares the compile cancellation policy.
