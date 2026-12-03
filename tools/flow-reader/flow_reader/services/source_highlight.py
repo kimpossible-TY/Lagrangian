@@ -15,14 +15,14 @@ import uuid
 
 from flow_reader.compiler.build import compile_project
 from flow_reader.compiler.execution import (
-    CompileCancellation, CompileCancelled, CompileRequest, local_compile,
+    CompileCancellation, CompileCancelled, CompileRequest,
 )
 from flow_reader.compiler.inputs import artifact_signature, shadow_sources, source_paths
 from flow_reader.document.passages import (
     PassageIndex, locate_passages, map_raw_range, normalized, normalized_offsets, occurrences, validate_fragments,
 )
 from flow_reader.document.sections import assign_block_ids
-from flow_reader.services.compile_daemon import shared_compile_daemon
+from flow_reader.services.compile_daemon import resident_compile_available, selected_compile_executor
 from flow_reader.services.html_kernel import resolve_kernel
 from flow_reader.services.source_mapping import mapped_source_range
 
@@ -186,11 +186,7 @@ def math_hint(text):
 
 def paged_candidate_compiles(project, destination, *, overlays=(), cancellation=None):
     """The shared source must also compile with the original paged packages."""
-    executor = project.execute
-    if executor is local_compile:
-        resident = shared_compile_daemon(project.engine)
-        if resident is not None:
-            executor = resident
+    executor = selected_compile_executor(project)
     result = executor(CompileRequest(
         compiler=project.compiler, root=project.root, packages=project.packages.resolve(),
         target="pdf", entry=project.root / project.relative_entry(),
@@ -304,10 +300,7 @@ def apply_highlight(project, output, bundle, dependencies, fragments, fresh, wri
     final_compile_total = paged_compile_total = parallel_verify_total = final_check_total = 0.0
     attempts = 0
     kernel = resolve_kernel(getattr(project, "engine", None))
-    resident_active = (
-        callable(getattr(project.execute, "compile_and_audit", None))
-        or (project.execute is local_compile and shared_compile_daemon(project.engine) is not None)
-    )
+    resident_active = resident_compile_available(project)
     for path, original, source, start, end in candidates:
         for function in (["highlighted"] if mathematical else ["highlighted", "highlight"]):
             attempts += 1

@@ -12,12 +12,12 @@ import tempfile
 import time
 from flow_reader.compiler.audit import audit_compiled_html
 from flow_reader.compiler.project import Project
-from flow_reader.compiler.execution import CompileRequest, local_compile
+from flow_reader.compiler.execution import CompileRequest
 from flow_reader.compiler.packages import ensure_prepared_packages, prepare_packages
 from flow_reader.compiler.source_map import compile_source_map
 from flow_reader.resources import READER_ROOT as HERE
 from flow_reader.services.compile_daemon import (
-    ResidentCompileError, resolve_compile_executable, shared_compile_daemon,
+    ResidentCompileError, resident_compile_available, selected_compile_executor,
 )
 from flow_reader.services.html_kernel import HtmlKernelError, resolve_kernel
 
@@ -31,10 +31,7 @@ def document_request(project: Project, output: Path, *, geometry=None, canvases=
     entry = project.relative_entry()
     output.mkdir(parents=True, exist_ok=True)
     if reuse_packages is None:
-        reuse_packages = (
-            callable(getattr(project.execute, "compile_and_audit", None))
-            or (project.execute is local_compile and resolve_compile_executable(project.engine) is not None)
-        )
+        reuse_packages = resident_compile_available(project)
     wrapper = ('#import "@local/flow-reader:0.1.0": apply-reader\n'
                '#show: apply-reader\n'
                f'#include {json.dumps("/" + entry, ensure_ascii=False)}\n')
@@ -131,11 +128,7 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
     entry = project.relative_entry()
     started = time.monotonic()
     kernel = resolve_kernel(project.engine)
-    executor = project.execute
-    if executor is local_compile:
-        resident = shared_compile_daemon(project.engine)
-        if resident is not None:
-            executor = resident
+    executor = selected_compile_executor(project)
     with document_request(project, output, geometry=geometry, canvases=canvases,
                           decorations=decorations, overlays=overlays,
                           package_cache_dir=package_cache_dir) as (request, work):

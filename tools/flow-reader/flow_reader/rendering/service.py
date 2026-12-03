@@ -8,13 +8,12 @@ import threading
 import time
 from flow_reader.compiler.build import compile_project
 from flow_reader.compiler.dynamic import DynamicCompiler
-from flow_reader.compiler.execution import local_compile
 from flow_reader.compiler.inputs import source_signature
 from flow_reader.errors import RevisionChanged
 from flow_reader.rendering.graphics import extract_graphics, validate_geometry
 from flow_reader.rendering.canvases import extract_canvases, validate_canvases
 from flow_reader.rendering.decorations import extract_decorations, validate_decorations
-from flow_reader.services.compile_daemon import resolve_compile_executable
+from flow_reader.services.compile_daemon import resident_compile_available
 
 
 class DynamicRenderer:
@@ -32,14 +31,8 @@ class DynamicRenderer:
         self.graphic_cache.clear()
         self.component_cache.clear()
 
-    def _uses_resident_daemon(self) -> bool:
-        project = self.state.project
-        if callable(getattr(project.execute, "compile_and_audit", None)):
-            return True
-        return project.execute is local_compile and resolve_compile_executable(project.engine) is not None
-
     def warm(self):
-        if (self.state.compiler_pool and self.state.compiler_pool.available()) or self._uses_resident_daemon():
+        if (self.state.compiler_pool and self.state.compiler_pool.available()) or resident_compile_available(self.state.project):
             return
         with self.graphic_lock:
             if self.closed or self.dynamic_revision == self.state.revision:
@@ -129,7 +122,7 @@ class DynamicRenderer:
                 arguments = {"geometry" if kind == "graphics" else kind: geometry}
                 content = None
                 if not ((self.state.compiler_pool and self.state.compiler_pool.available())
-                        or self._uses_resident_daemon()):
+                        or resident_compile_available(self.state.project)):
                     try:
                         content = self.compile_dynamic(revision, kind, **arguments)
                     except (OSError, ValueError, TimeoutError):

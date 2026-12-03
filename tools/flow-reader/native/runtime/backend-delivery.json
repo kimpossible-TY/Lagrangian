@@ -5321,6 +5321,47 @@
             "sha256": "5c259a4c05809f66de5d0df15e19ffbedc8d64bbe3adf719ffbf1912c9e59bf0"
           }
         ]
+      },
+      {
+        "revision": "0f9dd1f9125c872d94cd7ffc00923466ed8dea9d",
+        "baseRevision": "f8bc3cec4b19dde1265ed3145a60d5305af4c8fa",
+        "files": [
+          {
+            "path": "crates/tinymist-cli/src/cmd/reader_compile.rs",
+            "baseSHA256": "bc9a022b3de40b59c9e519c322f44fdd7e5854244416fea9afe1006a259f53cc",
+            "sha256": "45a9d029893da8c0f75e6e0b8b569fa454529fd05482aaeb6f4c0ac11329b082"
+          },
+          {
+            "path": "openspec/changes/add-resident-reader-compiler/tasks.md",
+            "baseSHA256": "d89c93351f496f202a2bc58bf1d317c31d17375fc12d645d9144df4db9f8e075",
+            "sha256": "b009dd4a7dcddab948dcc6c50309a5d208e0979619e79df386d142ff15806f4b"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/compiler/build.py",
+            "baseSHA256": "ba2b404aea679791f467a8a4e847793d0de292b52e66be6539ea2b11e9f9205e",
+            "sha256": "d2354f86cb2a6554f43b0041884d81d7194bc19a0f972ae591421e1d729fcd02"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/rendering/service.py",
+            "baseSHA256": "1534e6ef4638984fdda02417c251f8fb2dcd67edc1ee799f19baa86bcb507915",
+            "sha256": "fb40975a920b32a47e488c7b1fcad6bc46e4da53b2ab7ab2dba2ce2914b4ba1a"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/services/compile_daemon.py",
+            "baseSHA256": "234c12aa2e030cedfa1c795eaa622a858c0e617ad7e580050ae3cd1f13758efd",
+            "sha256": "ca6e5ec4d83929e69c867aeee09aaaa304c57b4b85d8162b4f8d9fa500b929e3"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/services/source_highlight.py",
+            "baseSHA256": "aff88d7a0e9222a1ce591225287d307f95b3a9f47c535ee1d70aa7086972b51d",
+            "sha256": "d4f1f308681884ffb9cb2835255e663eb044910d23446f2fc4b4bfcf5de943b2"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_resident_compiler.py",
+            "baseSHA256": "d53a76e578179777019b32aa55cac4eb3defea2bbd68ce854bdac387ff69e346",
+            "sha256": "a5e607dc36745872bbe3af20513bad6e7c8e683c7ce45cd874062b0a9c67ef7d"
+          }
+        ]
       }
     ]
   }

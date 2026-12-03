@@ -1,6 +1,8 @@
 """Contract, isolation, cancellation, memory-sharing, and parity tests for `reader-compile-v1`."""
 
+from dataclasses import replace
 import hashlib
+from types import SimpleNamespace
 import json
 import os
 from pathlib import Path
@@ -90,6 +92,8 @@ if args[1:2] == ["serve"]:
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         if child_pid_file:
             pathlib.Path(child_pid_file).write_text(str(child.pid), encoding="utf-8")
+    if MODE == "stall-before-read":
+        time.sleep(60)
     for raw in sys.stdin:
         raw = raw.strip()
         if not raw:
@@ -247,6 +251,16 @@ class ResidentCompilerContractTests(unittest.TestCase):
                 else:
                     os.environ["MOCK_ENGINE_PID_LOG"] = old_env
 
+    def test_full_stdin_pipe_honors_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            daemon = ResidentCompileDaemon(str(_make_mock_engine(work, "stall-before-read")))
+            self.addCleanup(daemon.close)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                daemon._send_transaction({"op": "ping", "payload": "a" * 1024 * 1024},
+                                         timeout=0.2)
+            self.assertIsNone(daemon._process)
+
     def test_capable_daemon_fails_closed_without_cli_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
@@ -340,12 +354,13 @@ class ResidentCompilerContractTests(unittest.TestCase):
             state = ReaderState(project, out, "http://127.0.0.1:9999", False)
             try:
                 renderer = DynamicRenderer(state)
-                self.assertTrue(renderer._uses_resident_daemon())
-                renderer.warm()
-                self.assertIsNone(
-                    renderer.dynamic_compiler,
-                    "DynamicRenderer must not spawn a redundant typst watch process when resident daemon is active",
-                )
+                for executor in (state.project.execute, SimpleNamespace(fallback=state.project.execute)):
+                    state.project = replace(state.project, execute=executor)
+                    renderer.warm()
+                    self.assertIsNone(
+                        renderer.dynamic_compiler,
+                        "DynamicRenderer must not spawn typst watch with a resident compiler",
+                    )
             finally:
                 state.close()
 
@@ -404,7 +419,7 @@ class ResidentCompilerContractTests(unittest.TestCase):
         engine = resolve_compile_executable(None)
         typst_bin = os.environ.get("FLOW_READER_TYPST") or shutil.which("typst")
         if engine is None or typst_bin is None:
-            return
+            self.skipTest("Both a resident engine and the Typst CLI are required")
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             root = work / "root"
@@ -419,7 +434,8 @@ class ResidentCompilerContractTests(unittest.TestCase):
 
             cli_out = work / "cli-out"
             res_out = work / "res-out"
-            cli_project = Project(root, Path("main.typ"), packages, compiler=typst_bin, engine=None)
+            cli_project = Project(root, Path("main.typ"), packages, compiler=typst_bin,
+                                  execute=lambda request: local_compile(request), engine=None)
             daemon = ResidentCompileDaemon(engine)
             try:
                 res_project = Project(
@@ -429,7 +445,8 @@ class ResidentCompilerContractTests(unittest.TestCase):
                 # Fix creation timestamp for deterministic comparison.
                 r_cli = compile_project(cli_project, cli_out, map_sources=False)
                 r_res = compile_project(res_project, res_out, map_sources=False)
-                self.assertTrue(r_cli["contentGatePassed"])
+                self.assertTrue(r_cli["contentGatePassed"], r_cli)
+                self.assertEqual(r_cli["timings"]["compileExecutor"], "cli")
                 self.assertTrue(r_res["contentGatePassed"])
                 self.assertEqual(r_res["timings"]["compileExecutor"], "resident-rust")
                 self.assertEqual((cli_out / "document.html").read_bytes(), (res_out / "document.html").read_bytes())

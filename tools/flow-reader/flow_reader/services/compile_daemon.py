@@ -19,6 +19,7 @@ from flow_reader.compiler.execution import (
     CompileCancelled,
     CompileRequest,
     CompileResult,
+    local_compile,
 )
 from flow_reader.compiler.packages import package_cache_root
 
@@ -141,6 +142,18 @@ def shared_compile_daemon(explicit: str | None = None, *, allow_default: bool = 
             daemon = ResidentCompileDaemon(resolved)
             _SHARED_DAEMONS[resolved] = daemon
         return daemon
+
+
+def selected_compile_executor(project):
+    if project.execute is local_compile:
+        return shared_compile_daemon(project.engine) or local_compile
+    return project.execute
+
+
+def resident_compile_available(project) -> bool:
+    executor = selected_compile_executor(project)
+    return (callable(getattr(executor, "compile_and_audit", None))
+            or isinstance(getattr(executor, "fallback", None), ResidentCompileDaemon))
 
 
 def _close_all_shared_daemons() -> None:
@@ -317,17 +330,26 @@ class ResidentCompileDaemon:
             line = (json.dumps({**payload, "id": request_id}, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
             try:
                 assert proc.stdin is not None and proc.stdout is not None
+                stdin = proc.stdin.fileno()
+                os.set_blocking(stdin, False)
                 view = memoryview(line)
-                written = 0
-                while written < len(view):
-                    if cancellation is not None:
-                        cancellation.check()
-                    if time.monotonic() >= deadline:
-                        raise subprocess.TimeoutExpired(self.executable, timeout)
-                    n = os.write(proc.stdin.fileno(), view[written:])
-                    if n <= 0:
-                        raise ResidentCompileError("flow-engine reader-compile closed stdin")
-                    written += n
+                with selectors.DefaultSelector() as selector:
+                    selector.register(stdin, selectors.EVENT_WRITE)
+                    while view:
+                        if cancellation is not None:
+                            cancellation.check()
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise subprocess.TimeoutExpired(self.executable, timeout)
+                        if not selector.select(timeout=min(POLL_SLICE_SECONDS, remaining)):
+                            continue
+                        try:
+                            written = os.write(stdin, view)
+                        except BlockingIOError:
+                            continue
+                        if written <= 0:
+                            raise ResidentCompileError("flow-engine reader-compile closed stdin")
+                        view = view[written:]
 
                 buffer = bytearray()
                 with selectors.DefaultSelector() as selector:
