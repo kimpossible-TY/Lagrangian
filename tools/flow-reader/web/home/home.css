@@ -811,6 +811,61 @@ h3 .reader-link {
 .graph-status:empty {
   display: none;
 }
+.graph-legend {
+  position: absolute;
+  right: 1.25rem;
+  bottom: 1.25rem;
+  display: grid;
+  gap: 0.2rem;
+  margin: 0;
+  padding: 0.43rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 0.55rem;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.75rem;
+  list-style: none;
+  pointer-events: none;
+}
+.graph-legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.graph-legend span {
+  position: relative;
+  width: 1.5rem;
+  height: 1.5px;
+  background: var(--accent);
+}
+.graph-legend .graph-legend-prose {
+  background: linear-gradient(90deg, transparent, var(--accent));
+}
+.graph-legend-prose::after,
+.graph-legend-block::before,
+.graph-legend-block::after {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translateY(-50%);
+  content: "";
+}
+.graph-legend-prose::after {
+  width: 0;
+  height: 0;
+  border: 3px solid transparent;
+  border-right: 0;
+  border-left-color: var(--accent);
+  border-radius: 0;
+  background: none;
+}
+.graph-legend-block::before {
+  left: 0;
+}
 .graph-zoom-controls {
   position: absolute;
   bottom: 1.25rem;

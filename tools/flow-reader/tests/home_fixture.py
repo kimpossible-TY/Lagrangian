@@ -26,6 +26,12 @@ class GraphManager(FakeManager):
                 profile["projectRefKey"] = "geometry"
         return profiles
 
+    def profiles(self):
+        profiles = super().profiles()
+        if profiles:
+            profiles.append({"id": "html2", "parentID": "p2", "port": 25004})
+        return profiles
+
 
 def main():
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(0)))
@@ -40,13 +46,19 @@ def main():
             '<html><body><h1 id="heat">Heat Equation</h1>'
             '<div data-flow-label="thm:energy" id="thm:energy"><p id="energy">'
             'Energy decays under heat flow. Straße is a test term.</p></div>'
-            '<p><a data-project-ref-project="geometry" data-project-ref-label="sec:angles">Angles</a></p>'
+            '<p><a data-project-ref-project="geometry" data-project-ref-label="thm:angles">Angles</a></p>'
             '</body></html>',
             "browser-test",
         )
-        documents = {"html1": SimpleNamespace(
-            lock=threading.RLock(), revision="browser-test", bundle=bundle,
-        )}
+        geometry = split_document(
+            '<html><body><div data-flow-label="thm:angles" id="thm:angles">'
+            '<p>Theorem on angles</p></div></body></html>',
+            "browser-test",
+        )
+        documents = {
+            doc_id: SimpleNamespace(lock=threading.RLock(), revision="browser-test", bundle=snapshot)
+            for doc_id, snapshot in (("html1", bundle), ("html2", geometry))
+        }
         base = handler_for_home(inventory, account, capability="fixture-host-proof",
                                 search_index=HomeSearchIndex(inventory, documents),
                                 graph_index=HomeGraphIndex(inventory, documents))

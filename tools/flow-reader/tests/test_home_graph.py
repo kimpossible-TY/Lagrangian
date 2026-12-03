@@ -182,20 +182,29 @@ class HomeGraphTests(unittest.TestCase):
         self.assertEqual(data["stats"]["crossEdgeCount"], 1)
         self.assertEqual(data["stats"]["internalEdgeCount"], 1)
 
-    def test_published_pref_keeps_project_links_without_math_endpoints(self):
+    def test_published_pref_keeps_the_math_endpoint_for_prose_citations(self):
         html = (
             "<html><body><figure id='fig:unrelated'>A previous figure</figure><p>"
             "<a data-project-ref-project='fourier' data-project-ref-label='thm:plancherel'>A theorem</a>"
+            "<a data-project-ref-project='fourier' data-project-ref-label='thm:plancherel'>Same theorem</a>"
             "<a data-project-ref-project='fourier' data-project-ref-label='sec:fourier'>A section</a>"
             "<a data-project-ref-project='missing' data-project-ref-label='eq:unknown'>An unmounted target</a>"
-            "</p></body></html>"
+            "</p><div data-flow-label='thm:source'>"
+            "<a data-project-ref-project='fourier' data-project-ref-label='sec:fourier'>A section</a>"
+            "</div></body></html>"
         )
         self.pde_state.bundle = split_document(html, "rev-pref")
         self.pde_state.revision = "rev-pref"
         graph = self.index.graph(local=True)
-        self.assertEqual(graph["projectEdges"], [{"source": "pde", "target": "fourier", "count": 2}])
-        self.assertEqual(graph["stats"]["crossEdgeCount"], 1)
-        self.assertEqual(graph["stats"]["crossCitationCount"], 2)
+        self.assertEqual(graph["projectEdges"], [
+            {"source": "pde", "target": "fourier", "count": 1},
+            {"source": "pde", "target": "fourier", "count": 2, "targetNodeId": "fourier::thm:plancherel"},
+            {"source": "pde", "target": "fourier", "count": 1, "sourceNodeId": "pde::thm:source"},
+        ])
+        self.assertEqual(graph["stats"]["crossEdgeCount"], 3)
+        self.assertEqual(graph["stats"]["crossCitationCount"], 4)
+        target = next(node for node in graph["nodes"] if node["id"] == "fourier::thm:plancherel")
+        self.assertEqual((target["crossMentions"], target["inDegree"]), (2, 2))
         self.assertFalse(any(node["label"] == "fig:unrelated" for node in graph["nodes"]))
 
     def test_uncompiled_pref_targets_do_not_become_local_nodes(self):

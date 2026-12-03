@@ -176,7 +176,16 @@ export function computeClusterLayout(rawData) {
     const targetArea = areaById.get(edge.target);
     if (!sourceArea || !targetArea || sourceArea === targetArea ||
         !Number.isSafeInteger(edge.count) || edge.count <= 0) return [];
-    return [{ ...edge, sourceArea, targetArea }];
+    const sourceNode = nodeById.get(edge.sourceNodeId);
+    const targetNode = nodeById.get(edge.targetNodeId);
+    if ((edge.sourceNodeId != null && sourceNode?.areaId !== sourceArea.id) ||
+        (edge.targetNodeId != null && targetNode?.areaId !== targetArea.id)) return [];
+    for (const node of [sourceNode, targetNode]) {
+      if (!node) continue;
+      node.degree++;
+      node.hasCrossEdge = true;
+    }
+    return [{ ...edge, sourceArea, targetArea, sourceNode, targetNode }];
   });
 
   for (const node of nodes) {
@@ -340,13 +349,12 @@ function isDarkTheme() {
   return Boolean(window.matchMedia?.("(prefers-color-scheme: dark)")?.matches);
 }
 
-function drawRoundedHull(ctx, hullPoints, pad) {
-  if (!hullPoints.length) return;
+function roundedHullPath(hullPoints, pad) {
+  const path = new Path2D();
   if (hullPoints.length === 1) {
-    ctx.beginPath();
-    ctx.arc(hullPoints[0].x, hullPoints[0].y, pad, 0, Math.PI * 2);
-    ctx.closePath();
-    return;
+    path.arc(hullPoints[0].x, hullPoints[0].y, pad, 0, Math.PI * 2);
+    path.closePath();
+    return path;
   }
   let cx = 0,
     cy = 0;
@@ -367,14 +375,12 @@ function drawRoundedHull(ctx, hullPoints, pad) {
   if (expanded.length === 2) {
     const [a, b] = expanded;
     const angle = Math.atan2(b.y - a.y, b.x - a.x);
-    ctx.beginPath();
-    ctx.arc(a.x, a.y, pad * 0.7, angle + Math.PI / 2, angle + (Math.PI * 3) / 2);
-    ctx.arc(b.x, b.y, pad * 0.7, angle - Math.PI / 2, angle + Math.PI / 2);
-    ctx.closePath();
-    return;
+    path.arc(a.x, a.y, pad * 0.7, angle + Math.PI / 2, angle + (Math.PI * 3) / 2);
+    path.arc(b.x, b.y, pad * 0.7, angle - Math.PI / 2, angle + Math.PI / 2);
+    path.closePath();
+    return path;
   }
 
-  ctx.beginPath();
   const n = expanded.length;
   for (let i = 0; i < n; i++) {
     const prev = expanded[(i - 1 + n) % n];
@@ -384,10 +390,30 @@ function drawRoundedHull(ctx, hullPoints, pad) {
     const my1 = (prev.y + curr.y) / 2;
     const mx2 = (curr.x + next.x) / 2;
     const my2 = (curr.y + next.y) / 2;
-    if (i === 0) ctx.moveTo(mx1, my1);
-    ctx.quadraticCurveTo(curr.x, curr.y, mx2, my2);
+    if (i === 0) path.moveTo(mx1, my1);
+    path.quadraticCurveTo(curr.x, curr.y, mx2, my2);
   }
-  ctx.closePath();
+  path.closePath();
+  return path;
+}
+
+function areaBoundary(ctx, transform, { path, center, radius }, toward) {
+  const dx = toward.x - center.x;
+  const dy = toward.y - center.y;
+  const length = Math.hypot(dx, dy);
+  if (!length) return center;
+  const ux = dx / length;
+  const uy = dy / length;
+  let inside = 0;
+  let outside = radius;
+  // Test the same rounded path drawn on the canvas, using device coordinates.
+  for (let step = 0; step < 12; step++) {
+    const distance = (inside + outside) / 2;
+    const point = transform.transformPoint({ x: center.x + ux * distance, y: center.y + uy * distance });
+    if (ctx.isPointInPath(path, point.x, point.y)) inside = distance;
+    else outside = distance;
+  }
+  return { x: center.x + ux * inside, y: center.y + uy * inside };
 }
 
 export function initGraphView({
@@ -526,6 +552,7 @@ export function initGraphView({
     ctx.translate(-camera.x, -camera.y);
 
     // 1. Project Territory Areas (organic padded hulls)
+    const areaGeometry = new Map();
     for (const area of layout.areas) {
       const tint = tints[area.colorIndex % tints.length];
       const areaNodes = area.nodes.filter(isNodeVisible);
@@ -533,20 +560,21 @@ export function initGraphView({
       const hull = convexHull(pts);
       const pad = areaNodes.length > 2 ? 32 : Math.max(46, area.radius * 0.55);
 
-      drawRoundedHull(ctx, hull, pad);
+      const path = roundedHullPath(hull, pad);
+      const center = {
+        x: hull.reduce((total, point) => total + point.x, 0) / hull.length,
+        y: hull.reduce((total, point) => total + point.y, 0) / hull.length,
+      };
+      const radius = hull.reduce(
+        (max, point) => Math.max(max, Math.hypot(point.x - center.x, point.y - center.y)), 0,
+      ) + 2 * pad;
+      const labelY = Math.min(...pts.map((p) => p.y)) - pad - 10;
+      areaGeometry.set(area, { path, center, radius, labelY });
       ctx.fillStyle = tint.fill;
-      ctx.fill();
+      ctx.fill(path);
       ctx.lineWidth = 1.25 / camera.zoom;
       ctx.strokeStyle = tint.stroke;
-      ctx.stroke();
-
-      // Territory title
-      const labelY = Math.min(...pts.map((p) => p.y)) - pad - 10;
-      ctx.font = `600 ${Math.max(11, 13 / Math.sqrt(camera.zoom))}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "bottom";
-      ctx.fillStyle = inkColor;
-      ctx.fillText(area.name, area.cx, labelY);
+      ctx.stroke(path);
     }
 
     // 2. Internal @label hairline edges
@@ -568,7 +596,7 @@ export function initGraphView({
     }
 
     // 3. Cross-project citation curves join labeled blocks or their project areas.
-    function drawCrossBridge(s, t, isFocused) {
+    function drawCrossBridge(s, t, isFocused, { fade = false, arrow = false, targetRadius = 0 } = {}) {
       const mx = (s.x + t.x) / 2;
       const my = (s.y + t.y) / 2;
       const dx = t.x - s.x;
@@ -577,14 +605,37 @@ export function initGraphView({
       const len = Math.hypot(dx, dy) || 1;
       const cpx = mx - (dy / len) * bend;
       const cpy = my + (dx / len) * bend;
+      const heading = Math.atan2(t.y - cpy, t.x - cpx);
+      const tip = {
+        x: t.x - Math.cos(heading) * targetRadius,
+        y: t.y - Math.sin(heading) * targetRadius,
+      };
 
       ctx.beginPath();
       ctx.moveTo(s.x, s.y);
-      ctx.quadraticCurveTo(cpx, cpy, t.x, t.y);
       ctx.strokeStyle = accentColor;
+      if (fade) {
+        const stop = Math.min(0.6, (28 / camera.zoom) / len);
+        const gradient = ctx.createLinearGradient(s.x, s.y, s.x + dx * stop, s.y + dy * stop);
+        gradient.addColorStop(0, "transparent");
+        gradient.addColorStop(1, accentColor);
+        ctx.strokeStyle = gradient;
+      }
+      ctx.quadraticCurveTo(cpx, cpy, tip.x, tip.y);
       ctx.globalAlpha = isFocused ? 0.95 : filterMode === "cross" ? 0.82 : 0.52;
       ctx.lineWidth = (isFocused ? 2.4 : filterMode === "cross" ? 1.9 : 1.35) / camera.zoom;
       ctx.stroke();
+      if (arrow) {
+        const size = 7 / camera.zoom;
+        ctx.beginPath();
+        ctx.moveTo(tip.x, tip.y);
+        for (const angle of [heading - 0.46, heading + 0.46]) {
+          ctx.lineTo(tip.x - Math.cos(angle) * size, tip.y - Math.sin(angle) * size);
+        }
+        ctx.closePath();
+        ctx.fillStyle = accentColor;
+        ctx.fill();
+      }
       ctx.globalAlpha = 1;
     }
     for (const edge of layout.edges) {
@@ -594,9 +645,29 @@ export function initGraphView({
       if (!isNodeVisible(s) || !isNodeVisible(t)) continue;
       drawCrossBridge(s, t, s === activeNode || t === activeNode);
     }
-    for (const { sourceArea, targetArea } of layout.projectEdges) {
-      drawCrossBridge({ x: sourceArea.cx, y: sourceArea.cy },
-        { x: targetArea.cx, y: targetArea.cy }, false);
+    const transform = ctx.getTransform();
+    for (const { sourceArea, targetArea, sourceNode, targetNode } of layout.projectEdges) {
+      const source = areaGeometry.get(sourceArea);
+      const target = areaGeometry.get(targetArea);
+      const s = sourceNode || areaBoundary(ctx, transform, source, targetNode || target.center);
+      const t = targetNode || areaBoundary(ctx, transform, target, sourceNode || source.center);
+      drawCrossBridge(s, t, sourceNode === activeNode || targetNode === activeNode, {
+        fade: !sourceNode,
+        arrow: true,
+        targetRadius: targetNode?.r,
+      });
+    }
+
+    // Keep project names legible where a citation crosses the label.
+    ctx.font = `600 ${Math.max(11, 13 / Math.sqrt(camera.zoom))}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.fillStyle = inkColor;
+    ctx.strokeStyle = bgColor;
+    ctx.lineWidth = 3 / camera.zoom;
+    for (const [area, { labelY }] of areaGeometry) {
+      ctx.strokeText(area.name, area.cx, labelY);
+      ctx.fillText(area.name, area.cx, labelY);
     }
 
     // 4. Math Block & Equation Nodes
@@ -728,7 +799,9 @@ export function initGraphView({
     const related = layout.edges.filter(
       (e) => e.sourceNode === node || e.targetNode === node,
     );
-    const crossList = related.filter((e) => e.kind === "cross");
+    const crossList = related.filter((e) => e.kind === "cross").concat(
+      layout.projectEdges.filter((e) => e.sourceNode === node || e.targetNode === node),
+    );
     const internalList = related.filter((e) => e.kind === "internal");
 
     if (crossList.length || internalList.length) {
@@ -738,13 +811,20 @@ export function initGraphView({
       const addSection = (headingText, list) => {
         if (!list.length) return;
         const h = document.createElement("h4");
-        h.textContent = `${headingText} (${list.length})`;
+        h.textContent = `${headingText} (${list.reduce((count, edge) => count + (edge.count ?? 1), 0)})`;
         mentionsWrap.append(h);
         const ul = document.createElement("ul");
         for (const edge of list.slice(0, 12)) {
           const other = edge.sourceNode === node ? edge.targetNode : edge.sourceNode;
           const dir = edge.sourceNode === node ? "→" : "←";
           const li = document.createElement("li");
+          if (!other) {
+            const project = edge.sourceNode === node ? edge.targetArea : edge.sourceArea;
+            const context = edge.sourceNode === node ? "프로젝트" : "본문";
+            li.textContent = `${dir} ${project.name} · ${context}${edge.count > 1 ? ` ${edge.count}건` : ""}`;
+            ul.append(li);
+            continue;
+          }
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = "graph-mention-btn";

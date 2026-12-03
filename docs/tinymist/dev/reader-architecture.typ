@@ -690,8 +690,10 @@ excluding Typst keywords, comments, function calls and canvas frames.
 math-block/equation `nodes` excluding internal `mannot` tags and sized by
 `inDegree`, and directed `@label` internal and `pref` cross-area `edges`).
 Published `data-project-ref-*` metadata identifies citations regardless of
-the Typst import spelling. A citation whose endpoint is outside the math
-graph contributes to a directed project-area bridge in `projectEdges`.
+the Typst import spelling. When an endpoint is outside the math graph,
+`projectEdges` groups the citations by their project pair and any labeled
+math-block endpoint. Both clients fade in prose citations at the source
+project boundary and point to the cited block or the target project boundary.
 
 On Web Viewer Home, `web/home/shared.js`, `web/home/icons.js`,
 `web/home/pull-refresh.js`, `web/home/search.js` and `web/home/graph.js`

@@ -64,11 +64,12 @@ Currently:
     - `areas`: Registered projects with normalized display names, stable IDs, and palette tint indices.
     - `nodes`: Labeled mathematical blocks (`Equation`, `Theorem`, `Lemma`, `Definition`, `Proposition`, etc.) harvested from compiled snapshot `data-flow-label` attributes (excluding internal `mannot` / `flow-native-annotation-*` / `mannot-scope-*` tags), enriched with `cross_project_refs.py` catalog metadata (`Definition 5.1.4`, `Equation (2.10.4)`), plus a lightweight Typst `<label>` scanner fallback for uncompiled projects. Computes `inDegree = internalMentions + crossProjectMentions`.
     - `edges`: Directed `sourceBlock -> targetBlock` citations extracted from `@label` references inside block/section scopes (`source_map.py`) and `#project-ref("project", <label>)` / `data-project-ref-*` cross-project references, tagged `kind: "internal" | "cross"`.
-    - `projectEdges`: Directed project pairs and citation counts when a Typst `pref` citation has an endpoint outside the math graph. Both clients draw a bridge between the project areas.
+    - `projectEdges`: Directed project pairs and citation counts when a Typst `pref` citation has an endpoint outside the math graph. Group by the project pair and any visible block endpoint (`sourceNodeId` or `targetNodeId`). Incoming prose citations count toward their target block's `inDegree`.
   - Incrementally updates per-project when a document revision changes; never leaks filesystem paths.
 - **Frontend (`/graph` route & macOS Native Graph mode)**:
   - Renders via HTML5 `<canvas>` (Web) and CoreGraphics/CALayer (macOS) with Quadtree spatial hit-testing to maintain 60fps at ~2,000 nodes and ~1,300 edges.
   - Visual encoding: smooth padded convex/cluster hull with pastel wash and `1px` border per `Area`; node radius $r = r_{\min} + k \ln(1 + \text{inDegree})$; hairline internal edges and prominent violet curved bridges (`#514A83` / `#C6BEFF`) for cross-area `#project-ref` edges.
+  - For a citation from prose, fade in the bridge at its source project boundary and draw an arrow to the cited block. A target outside the math graph uses its project boundary. Project-boundary endpoints have no node marker.
   - Two-tier cluster physics: intra-area attraction keeps blocks inside their project territory while cross-area `#project-ref` weight pulls related projects adjacent.
   - Controls: top-left `← 문서 목록` return button, filter chips (`[전체 블록]`, `[고립 블록 숨김]`, `[프로젝트 간 인용 강조]`), semantic zoom label LOD, and a right-hand detail inspector showing equation/block preview, incoming `@label` & `#project-ref` citations, and one-click deep-link jump to the exact block.
 

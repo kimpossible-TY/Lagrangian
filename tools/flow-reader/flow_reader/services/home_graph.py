@@ -627,10 +627,17 @@ class HomeGraphIndex:
                 target_nodes = area_data[target_area]["nodes"]
                 dst_rec = target_nodes.get(_nfc(target_lbl))
                 src_rec = nodes_map.get(_nfc(src_lbl)) if src_lbl else None
-                src_id = f"{area_id}::{src_rec['label']}" if src_rec else None
-                dst_id = f"{target_area}::{dst_rec['label']}" if dst_rec else None
+                src_id = f"{area_id}::{src_rec['label']}" if src_rec else ""
+                dst_id = f"{target_area}::{dst_rec['label']}" if dst_rec else ""
                 if src_id not in nodes_out or dst_id not in nodes_out:
-                    project_edges[area_id, target_area] += 1
+                    project_edges[
+                        area_id, target_area,
+                        src_id if src_id in nodes_out else "",
+                        dst_id if dst_id in nodes_out else "",
+                    ] += 1
+                    if dst_id in nodes_out:
+                        nodes_out[dst_id]["crossMentions"] += 1
+                        nodes_out[dst_id]["inDegree"] += 1
                     continue
                 edge_key = (src_id, dst_id, "cross")
                 if edge_key in edges_seen:
@@ -653,8 +660,12 @@ class HomeGraphIndex:
             "nodes": list(nodes_out.values()),
             "edges": edges_out,
             "projectEdges": [
-                {"source": source, "target": target, "count": count}
-                for (source, target), count in sorted(project_edges.items())
+                {
+                    "source": source, "target": target, "count": count,
+                    **({"sourceNodeId": src_id} if src_id else {}),
+                    **({"targetNodeId": dst_id} if dst_id else {}),
+                }
+                for (source, target, src_id, dst_id), count in sorted(project_edges.items())
             ],
             "stats": {
                 "areaCount": len(areas),
