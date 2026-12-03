@@ -1147,3 +1147,8 @@ The Homepage prose canvas correction registers 2 paths from
 `2fa70afd83345518276965450b0ef07a8da37a05` →
 `7c9cf5a13614b97d7788521a5b005af3aef8111d`.
 The canvas computes boundary positions in graph coordinates before applying the camera transform.
+
+The HTML Reader warning correction registers 2 paths from
+`d67945eeeed0361a3b3a6ce0799a46a8e29e5203` →
+`cc10b6f74aa8bc540dfeb50cf36235beae318245`.
+Both HTML audits accept font fallback and layout-only export warnings.
