@@ -1194,3 +1194,8 @@ The Reader preliminary source identities correction registers 6 paths from
 `82e023d78e79fc52e2bd02f77c87cb21e9132656` →
 `a572d54b2361406b10ce7579559d5035c4a7c40c`.
 Temporary carriers connect preliminary ranges to the actual exported passages, and request paths are normalized before executor selection.
+
+The incremental Reader revisions correction registers 15 paths from
+`6cca2284e2e4511bbe533b65454be9065022675f` →
+`dbc962bbcee2afc265eaf9ccd03edabf308afc99`.
+The Viewer patches compatible mounted sections, preserves reading anchors through stylesheet changes, and reuses unchanged offline content.
