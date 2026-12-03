@@ -60,8 +60,9 @@ def _package_overlay_digest(original: Path, overlay: Path) -> str:
     for item in sorted(overlay.rglob("*")):
         if item.is_file():
             rel = item.relative_to(overlay).as_posix()
-            stat = item.stat()
-            hasher.update(f"ovl:{rel}:{stat.st_mtime_ns}:{stat.st_size}\n".encode("utf-8"))
+            with item.open("rb") as source:
+                digest = hashlib.file_digest(source, "sha256").hexdigest()
+            hasher.update(f"ovl:{rel}:{digest}\n".encode("utf-8"))
     return hasher.hexdigest()
 
 

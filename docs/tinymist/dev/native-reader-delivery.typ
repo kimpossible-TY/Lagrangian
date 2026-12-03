@@ -1205,12 +1205,12 @@ The source-map recovery teardown fixtures correction registers 1 paths from
 `5c1513e205415c2c02ea6f225fd62e3a87a64603`.
 observe cancellation through the shared process group teardown
 
-The incremental Reader source maps and exact preliminary source spans correction registers 17 paths from
+The resident PDF timestamps, package cache freshness, and renderer shutdown correction registers 6 paths from
 `ca33079a2d9fc38ba2716526eb262796e27b4dba` →
-`40df58cdf5a42805bf6d1e4da1e492a481001c84`.
-cache warm source maps and verify preliminary source identities
+`4b0bbf62799738ec50d7e6ac6cc42c2f3de510e2`.
+preserve PDF export options and invalidate changed managed inputs
 
-The incremental Reader live revisions and offline snapshots correction registers 15 paths from
-`f891d635ab470a07819fbbbb0c4a266553024cee` →
-`262031a2f1d20ce8f2d85978d1b1cc6811372c82`.
-apply stable live blocks and cache only changed immutable sections
+The incremental Reader source maps and exact preliminary source spans correction registers 17 paths from
+`5cef48d3af50af704df5ad90de2259e8efa18fae` →
+`3315f02e86d4c494ee7b76ebaa1fe11366d71cb2`.
+cache warm source maps and verify preliminary source identities

@@ -28,6 +28,7 @@ use tinymist_reader_html::{
 };
 use tinymist_std::ImmutPath;
 use tinymist_std::typst::{TypstHtmlDocument, TypstPagedDocument};
+use tinymist_task::compute::pdf_options;
 use typst::diag::SourceDiagnostic;
 use typst::foundations::{Bytes, Dict, IntoValue};
 use typst::syntax::{FileId, Source, Span, SyntaxKind};
@@ -688,12 +689,13 @@ impl ResidentCompilerServer {
                         Ok(EitherArtifact::Html(html))
                     })
                 } else {
+                    let options = pdf_options(None, &[], false, req.creation_timestamp)
+                        .map_err(|err| anyhow!("invalid PDF export options: {err}"))?;
                     let compiled = CompilationTask::<TypstPagedDocument>::execute(&world);
                     append_diagnostics(&mut diagnostics, "warning", &compiled.warnings);
-                    compiled.output.and_then(|doc| {
-                        typst_pdf::pdf(&doc, &typst_pdf::PdfOptions::default())
-                            .map(EitherArtifact::Pdf)
-                    })
+                    compiled
+                        .output
+                        .and_then(|doc| typst_pdf::pdf(&doc, &options).map(EitherArtifact::Pdf))
                 };
 
             let depended = world
@@ -1394,11 +1396,15 @@ mod tests {
             "packagePath": packages,
             "target": "pdf",
             "entry": "main.typ",
+            "creationTimestamp": 0,
             "outputPath": pdf_out,
         });
         let resp_pdf = server.handle_line(&req_pdf.to_string());
         assert_eq!(resp_pdf.returncode, Some(0), "{resp_pdf:?}");
-        assert!(fs::read(&pdf_out).unwrap().starts_with(b"%PDF"));
+        let pdf = fs::read(&pdf_out).unwrap();
+        let date = b"/CreationDate(D:19700101000000Z)";
+        assert!(pdf.starts_with(b"%PDF"));
+        assert!(pdf.windows(date.len()).any(|window| window == date));
 
         // 6. Traversal outside workspace root is rejected.
         let bad_overlay = serde_json::json!({
