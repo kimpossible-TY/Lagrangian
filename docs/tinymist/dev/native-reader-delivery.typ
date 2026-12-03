@@ -1125,3 +1125,9 @@ The Homepage updater inventory correction registers 3 paths from
 `d14ad3b9659534317be01dee7310e0d2d839b057` →
 `abafefb06254f95876f8bac2b8ef1e193d0e1654`.
 The updater preserves existing Reader bindings and verifies newly auto-provisioned shared Readers before recording a successful install.
+
+The Homepage pref correction registers 11 paths from
+`6c84e04d4ce44bb909548d27dd148ce408e6f389` →
+`df04218f5601dbb557ab5d9904da0d2924f9bf0c`.
+The graph connects project areas when a Typst citation lacks a visible
+math endpoint. Both clients use the published citation metadata.
