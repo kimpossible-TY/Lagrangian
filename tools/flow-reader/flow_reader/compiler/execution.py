@@ -24,19 +24,23 @@ class CompileCancelled(Exception):
 def stop_compile_process(process, grace_seconds=1):
     # Recovery processes lead their own session. Kill the group even if its
     # leader exits on TERM: a child may ignore TERM and keep pipes open.
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
+    def signal_group(sig):
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            # macOS may return EPERM for a group whose leader just exited.
+            if process.poll() is None:
+                raise
+
+    signal_group(signal.SIGTERM)
     try:
         process.wait(timeout=grace_seconds)
     except subprocess.TimeoutExpired:
         pass
     finally:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        signal_group(signal.SIGKILL)
     process.wait(timeout=3)
 
 
