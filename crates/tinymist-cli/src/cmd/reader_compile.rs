@@ -30,7 +30,7 @@ use tinymist_std::ImmutPath;
 use tinymist_std::typst::{TypstHtmlDocument, TypstPagedDocument};
 use typst::diag::SourceDiagnostic;
 use typst::foundations::{Bytes, Dict, IntoValue};
-use typst::syntax::{FileId, Source, Span, SyntaxKind, VirtualRoot};
+use typst::syntax::{FileId, Source, Span, SyntaxKind};
 use typst::utils::LazyHash;
 use typst::{Features, World};
 use typst_html::{HtmlElement, HtmlNode};
@@ -822,9 +822,6 @@ struct SavedSource {
 
 impl SavedSource {
     fn open(world: &TypstSystemWorld, root: &Path, id: FileId) -> Option<Self> {
-        if !matches!(id.root(), VirtualRoot::Project) {
-            return None;
-        }
         let path = world
             .path_for_id(id)
             .ok()?
@@ -835,6 +832,7 @@ impl SavedSource {
         if !path.starts_with(root)
             || path == root.join(RESIDENT_WRAPPER_NAME)
             || path.extension()?.to_str()? != "typ"
+            || world.id_for_path(&path) != Some(id)
         {
             return None;
         }
