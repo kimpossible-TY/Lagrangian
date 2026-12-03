@@ -1219,3 +1219,8 @@ The reader compiler alias and response framing checks correction registers 4 pat
 `a5685c177784a9b628ce17ef9132a869ed785b32` →
 `d05edb44bbe4aa86ce093644d86e5b7fcac5a21e`.
 use the requested in-root alias and require a single complete response frame
+
+The browser compiler asset loading under concurrent requests correction registers 2 paths from
+`08994de949fb60f754611fcbb6a4e8ea91a22401` →
+`994bca67373326494bb7690093341aa3622fab0c`.
+share the first verified raw and gzip buffers across all Reader states

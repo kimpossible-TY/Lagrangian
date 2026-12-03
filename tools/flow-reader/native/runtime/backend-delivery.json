@@ -5596,6 +5596,22 @@
             "sha256": "2c4ae5cd8944ab2f9cdc775c3ebfac8a6b095e42832e5dc564b4b73671e08e09"
           }
         ]
+      },
+      {
+        "revision": "994bca67373326494bb7690093341aa3622fab0c",
+        "baseRevision": "08994de949fb60f754611fcbb6a4e8ea91a22401",
+        "files": [
+          {
+            "path": "tools/flow-reader/flow_reader/server/compiler_assets.py",
+            "baseSHA256": "1835c87c9c11d34aa5a3935c25be8d8b7d671c11557e626eae25ae5291918b1c",
+            "sha256": "29b276bd8164b544658c0fa313387443b01f2b4a76b47985dbdc1417a1bbc4ac"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_resident_compiler.py",
+            "baseSHA256": "2c4ae5cd8944ab2f9cdc775c3ebfac8a6b095e42832e5dc564b4b73671e08e09",
+            "sha256": "008f657b7d689ad70fb50e83f9955c25cc1dc9eab56774255d4b6e64af6a6fd3"
+          }
+        ]
       }
     ]
   }
