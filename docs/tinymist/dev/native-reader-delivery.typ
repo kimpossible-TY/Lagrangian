@@ -1142,3 +1142,8 @@ The Homepage prose citation spec registers one path from
 `738c8a14960be7040751222b65d389d7e8924981` →
 `c60afcfa7179036d6ecdf3d0ccdf99c623966e44`.
 The graph specification records the rendering and indexing behavior for prose citations.
+
+The Homepage prose canvas correction registers 2 paths from
+`2fa70afd83345518276965450b0ef07a8da37a05` →
+`7c9cf5a13614b97d7788521a5b005af3aef8111d`.
+The canvas computes boundary positions in graph coordinates before applying the camera transform.
