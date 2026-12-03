@@ -210,6 +210,7 @@ impl DaemonResponse {
 struct FontKey {
     font_paths: Vec<PathBuf>,
     ignore_system_fonts: bool,
+    generation: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -223,6 +224,7 @@ struct UniverseKey {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ObservedFileState {
+    Unobserved,
     Missing,
     Present {
         modified: Option<SystemTime>,
@@ -314,6 +316,10 @@ impl ResidentCompilerServer {
             font_paths: key.font_paths.clone(),
             ignore_system_fonts: key.ignore_system_fonts,
         })?);
+        self.fonts.retain(|existing, _| {
+            existing.font_paths != key.font_paths
+                || existing.ignore_system_fonts != key.ignore_system_fonts
+        });
         self.fonts.insert(key.clone(), resolver.clone());
         Ok(resolver)
     }
@@ -321,8 +327,14 @@ impl ResidentCompilerServer {
     fn acquire_slot(&mut self, key: UniverseKey) -> Result<usize> {
         self.clock = self.clock.wrapping_add(1);
         if let Some(idx) = self.slots.iter().position(|slot| slot.key == key) {
-            self.slots[idx].last_used = self.clock;
-            return Ok(idx);
+            // Failed evaluations can cache missing files that never reached the
+            // dependency graph. Start the next request with a fresh filesystem view.
+            if self.slots[idx].had_error {
+                self.slots.swap_remove(idx);
+            } else {
+                self.slots[idx].last_used = self.clock;
+                return Ok(idx);
+            }
         }
 
         let font_resolver = self.resolve_fonts(&key.font_key)?;
@@ -371,6 +383,7 @@ impl ResidentCompilerServer {
 
     fn evict_all(&mut self) {
         self.slots.clear();
+        self.fonts.clear();
         comemo::evict(0);
     }
 
@@ -535,6 +548,7 @@ impl ResidentCompilerServer {
             package_path,
             package_cache_path,
             font_key: FontKey {
+                generation: font_generation(&canonical_fonts),
                 font_paths: canonical_fonts,
                 ignore_system_fonts: req.ignore_system_fonts,
             },
@@ -608,9 +622,14 @@ impl ResidentCompilerServer {
         };
         let compile_millis = compile_started.elapsed().as_millis() as u64;
 
-        // Record true on-disk observations after temporary shadows have been unmapped.
         slot.had_error = !ok;
-        record_disk_observations(&root, &depended_paths, &mut slot.observed);
+        for path in &depended_paths {
+            // The file could have changed after Typst read it. A dependency
+            // first seen in this run needs an unconditional refresh next time.
+            slot.observed
+                .entry(path.clone())
+                .or_insert(ObservedFileState::Unobserved);
+        }
 
         let mut dep_strings = Vec::with_capacity(depended_paths.len());
         for path in depended_paths {
@@ -774,87 +793,75 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
-fn inspect_disk_file(root: &Path, path: &Path) -> (ObservedFileState, Option<Bytes>) {
+fn font_generation(paths: &[PathBuf]) -> u64 {
+    let mut hash = DefaultHasher::new();
+    for path in paths {
+        for entry in walkdir::WalkDir::new(path)
+            .follow_links(true)
+            .sort_by_file_name()
+        {
+            match entry {
+                Ok(entry) => {
+                    entry.path().hash(&mut hash);
+                    if let Ok(metadata) = entry.metadata() {
+                        metadata.len().hash(&mut hash);
+                        metadata.modified().ok().hash(&mut hash);
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::MetadataExt;
+                            (metadata.ino(), metadata.ctime(), metadata.ctime_nsec())
+                                .hash(&mut hash);
+                        }
+                    }
+                }
+                Err(_) => 0u8.hash(&mut hash),
+            }
+        }
+    }
+    hash.finish()
+}
+
+fn inspect_disk_file(root: &Path, path: &Path) -> ObservedFileState {
     let Ok(meta) = fs::metadata(path) else {
-        return (ObservedFileState::Missing, None);
+        return ObservedFileState::Missing;
     };
     if !meta.is_file() {
-        return (ObservedFileState::Missing, None);
+        return ObservedFileState::Missing;
     }
     let len = meta.len();
-    let modified = meta.modified().ok();
-    if path.starts_with(root) && len <= MAX_HASHED_WORKSPACE_FILE_BYTES {
+    let content_hash = if path.starts_with(root) && len <= MAX_HASHED_WORKSPACE_FILE_BYTES {
         match fs::read(path) {
-            Ok(bytes) => {
-                let digest = hash_bytes(&bytes);
-                (
-                    ObservedFileState::Present {
-                        modified,
-                        len,
-                        content_hash: Some(digest),
-                    },
-                    Some(Bytes::new(bytes)),
-                )
-            }
-            Err(_) => (ObservedFileState::Missing, None),
+            Ok(bytes) => Some(hash_bytes(&bytes)),
+            Err(_) => return ObservedFileState::Missing,
         }
     } else {
-        (
-            ObservedFileState::Present {
-                modified,
-                len,
-                content_hash: None,
-            },
-            None,
-        )
+        None
+    };
+    ObservedFileState::Present {
+        modified: meta.modified().ok(),
+        len,
+        content_hash,
     }
 }
 
 fn refresh_disk_changes(slot: &mut UniverseSlot) {
-    if slot.had_error {
-        slot.universe.reset();
-        slot.observed.clear();
-        slot.had_error = false;
-        return;
-    }
-    if slot.observed.is_empty() {
-        return;
-    }
-
     let mut removes: Vec<ImmutPath> = Vec::new();
-    let mut inserts = Vec::new();
-    for (path, previous) in &slot.observed {
-        let (current, maybe_bytes) = inspect_disk_file(&slot.key.root, path);
-        if &current == previous {
-            continue;
-        }
-        let immut: ImmutPath = path.as_path().into();
-        match (current, maybe_bytes) {
-            (ObservedFileState::Missing, _) => removes.push(immut),
-            (ObservedFileState::Present { .. }, Some(bytes)) => {
-                inserts.push((immut, Ok(bytes).into()));
-            }
-            (ObservedFileState::Present { .. }, None) => removes.push(immut),
+    for (path, previous) in &mut slot.observed {
+        let current = inspect_disk_file(&slot.key.root, path);
+        if current != *previous {
+            removes.push(path.as_path().into());
+            *previous = current;
         }
     }
-
-    if !removes.is_empty() || !inserts.is_empty() {
-        let changeset = FileChangeSet { removes, inserts };
-        slot.universe.increment_revision(|w| {
-            w.vfs().notify_fs_changes(changeset);
+    if !removes.is_empty() {
+        // Invalidate cached disk data and let the next read go to the filesystem.
+        // Notification inserts pin bytes until explicitly removed.
+        slot.universe.increment_revision(|world| {
+            world.vfs().notify_fs_changes(FileChangeSet {
+                removes,
+                inserts: Vec::new(),
+            });
         });
-    }
-}
-
-fn record_disk_observations(
-    root: &Path,
-    depended_paths: &[PathBuf],
-    observed: &mut HashMap<PathBuf, ObservedFileState>,
-) {
-    observed.clear();
-    for path in depended_paths {
-        let (state, _) = inspect_disk_file(root, path);
-        observed.insert(path.clone(), state);
     }
 }
 
@@ -1016,6 +1023,11 @@ mod tests {
         assert!(resp1.audit_report.as_ref().unwrap().content_gate_passed);
         let html1 = fs::read_to_string(&norm1).unwrap();
         assert!(html1.contains("Initial alpha."));
+        assert_eq!(
+            server.slots[0].observed.get(&root.join("part.typ")),
+            Some(&ObservedFileState::Unobserved),
+            "a newly encountered file has no pre-compile observation"
+        );
         assert!(
             !resp1
                 .dependencies
@@ -1090,6 +1102,18 @@ mod tests {
             fs::read_to_string(&norm3)
                 .unwrap()
                 .contains("Updated omega.")
+        );
+
+        // The failing generation must not pin syntax errors or missing inputs.
+        fs::write(root.join("part.typ"), "#let broken = (").unwrap();
+        assert_eq!(server.handle_line(&req3.to_string()).returncode, Some(1));
+        fs::write(root.join("part.typ"), "Recovered after saving.").unwrap();
+        let recovered = server.handle_line(&req3.to_string());
+        assert_eq!(recovered.returncode, Some(0), "{recovered:?}");
+        assert!(
+            fs::read_to_string(&norm3)
+                .unwrap()
+                .contains("Recovered after saving.")
         );
 
         // 5. PDF target compiles cleanly via entry path.

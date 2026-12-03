@@ -1169,3 +1169,8 @@ The resident Reader compiler correction registers 24 paths from
 `aa163606e0c05b8ee3fa60cb11431ebef11ce09d` →
 `ef2a72806ef2f1ea0732ec86422c9d75412e9a87`.
 The resident worker reuses native compiler state, and managed services require explicit opt-in for browser WASM workers.
+
+The resident Reader compiler recovery correction registers 7 paths from
+`f8bc3cec4b19dde1265ed3145a60d5305af4c8fa` →
+`0f9dd1f9125c872d94cd7ffc00923466ed8dea9d`.
+Disk observations are refreshed before compilation, failed universes are replaced, and pipe writes honor the request deadline.
