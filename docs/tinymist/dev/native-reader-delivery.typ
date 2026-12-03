@@ -1184,3 +1184,8 @@ The resident Reader response validation correction registers 4 paths from
 `4f15e4e137a94208884da7865d027c7897031b61` →
 `85082eacccc36f113650ad33acd5405cfe7f531d`.
 Resident operations share a checked response schema, and CLI compilation reuses the existing shadow workspace builder.
+
+The resident Reader input compatibility correction registers 4 paths from
+`7d51a1004f57e01dff7661a1b263cb41da49ac37` →
+`a241747753e6fa34510094bd47612d879ed67c4b`.
+Compiler freshness tracks the engine and effective font paths, relative inputs are normalized once, and worker reaping shares the compile cancellation policy.
