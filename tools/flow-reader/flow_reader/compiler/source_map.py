@@ -21,7 +21,7 @@ from flow_reader.document.content import MathHtmlEmbedding, namespace_svg_ids, u
 from flow_reader.document.figures import stamp_canvas_identities
 from flow_reader.document.passages import PassageIndex, map_raw_range
 from flow_reader.document.sections import assign_block_ids, separate_assets
-from flow_reader.services.compile_daemon import ResidentCompileDaemon, ResidentCompileError
+from flow_reader.services.compile_daemon import ResidentCompileDaemon
 from flow_reader.services.html_kernel import resolve_kernel
 
 MAX_RANGES = 100000
@@ -102,18 +102,13 @@ def resident_source_map(executor, request, sources, carriers, baseline, baseline
     if baseline_path is None:
         baseline_path = work / "source-map-baseline.html"
         baseline_path.write_text(baseline, encoding="utf-8")
-    carriers_path = work / "source-map-carriers.json"
-    carriers_path.write_text(json.dumps(carriers.payload(), ensure_ascii=False), encoding="utf-8")
-    response, output = executor.compile_source_map(request, sources, carriers_path, baseline_path, work)
+    response, mapping = executor.compile_source_map(request, sources, carriers, baseline_path, work)
     compile_seconds = round(response.get("compileMillis", 0) / 1000, 3)
     extract_seconds = round(response.get("auditMillis", 0) / 1000, 3)
     if response.get("returncode") != 0 or unhandled_warnings(diagnostic_warnings(response.get("stderr", ""))):
         result = {"sourceMap": {}, "sourceMapStatus": "compiler-rejected"}
     else:
-        try:
-            result = carriers.result(json.loads(output.read_text(encoding="utf-8")))
-        except (OSError, ValueError) as error:
-            raise ResidentCompileError("Invalid source map from resident compiler") from error
+        result = mapping
         result.pop("complete")
         result.pop("verified")
     result["sourceMapTimings"] = {

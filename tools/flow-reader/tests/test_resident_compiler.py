@@ -148,7 +148,7 @@ if args[1:2] == ["serve"]:
                 "id": req_id,
                 "returncode": 0,
                 "stderr": "",
-                "dependencies": [str(root / "main.typ")],
+                "dependencies": "invalid" if MODE == "bad-dependencies" else [str(root / "main.typ")],
                 "compileMillis": 4,
                 "auditMillis": 1,
                 "revision": rev,
@@ -164,7 +164,7 @@ if args[1:2] == ["serve"]:
             sys.stdout.write(json.dumps({{
                 "ok": True,
                 "id": req_id,
-                "returncode": 0,
+                "returncode": False if MODE == "bad-status" else 0,
                 "stderr": "",
                 "dependencies": [str(root / "main.typ")],
                 "compileMillis": 3,
@@ -302,6 +302,24 @@ class ResidentCompilerContractTests(unittest.TestCase):
                 compile_project(project, output, map_sources=False)
             self.assertFalse((output / "document.html").exists())
             self.assertIsNone(daemon._process)
+
+    def test_raw_and_fused_compiles_reject_malformed_response_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            packages = work / "packages"
+            packages.mkdir()
+            (work / "main.typ").write_text("A paragraph.")
+            request = CompileRequest("typst", work, packages, "html", entry=work / "main.typ")
+            for mode in ("bad-status", "bad-dependencies"):
+                with self.subTest(mode=mode):
+                    daemon = ResidentCompileDaemon(str(_make_mock_engine(work, mode)))
+                    self.addCleanup(daemon.close)
+                    with self.assertRaisesRegex(ResidentCompileError, "returned invalid"):
+                        if mode == "bad-status":
+                            daemon(request)
+                        else:
+                            daemon.compile_and_audit(request, work / "document.html")
+                    self.assertIsNone(daemon._process)
 
     def test_cancellation_terminates_worker_process_group_and_recovers(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1180,12 +1180,12 @@ The resident Reader compiler validation correction registers 11 paths from
 `0199ae550a136e67a873cde9813270956269b234`.
 Managed services resolve the installed engine before assigning a worker, and fused audits verify the report and normalized bytes before publishing.
 
-The incremental Reader source mapping correction registers 15 paths from
+The resident Reader response validation correction registers 4 paths from
 `4f15e4e137a94208884da7865d027c7897031b61` →
-`637adff2dd90d39200abc3de77edb7fd92d75532`.
-File-local carriers and a resident extraction slot provide complete correspondence after an initial exact-text map.
+`85082eacccc36f113650ad33acd5405cfe7f531d`.
+Resident operations share a checked response schema, and CLI compilation reuses the existing shadow workspace builder.
 
-The incremental Reader revisions correction registers 15 paths from
-`a9a7455f3900f2219bd4c290dac484e73441cc78` →
-`44f6952928c387fcaa2658f62ba39e84358adb76`.
-The Viewer patches compatible mounted sections, reuses offline responses, exposes bounded section deltas, and reflects browser compiler availability.
+The incremental Reader source mapping correction registers 15 paths from
+`7d51a1004f57e01dff7661a1b263cb41da49ac37` →
+`f95290f17bc38af2511d13e2242085b1f063edd6`.
+File-local carriers and a resident extraction slot provide complete correspondence after an initial exact-text map.
