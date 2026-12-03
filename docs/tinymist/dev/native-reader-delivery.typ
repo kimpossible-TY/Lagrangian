@@ -1137,3 +1137,8 @@ The Homepage prose citation correction registers 12 paths from
 `2337928375e93bfb76496f1f426e238667915736`.
 Project bridges retain any visible block endpoint. Prose citations fade in
 at the source project boundary and point to the cited math block.
+
+The Homepage prose citation spec registers one path from
+`738c8a14960be7040751222b65d389d7e8924981` →
+`c60afcfa7179036d6ecdf3d0ccdf99c623966e44`.
+The graph specification records the rendering and indexing behavior for prose citations.

@@ -5002,6 +5002,17 @@
             "sha256": "5d9c61b83ec86081b0d86248ea058d5bc19e815aaf92b231e9846368d6b0a646"
           }
         ]
+      },
+      {
+        "revision": "c60afcfa7179036d6ecdf3d0ccdf99c623966e44",
+        "baseRevision": "738c8a14960be7040751222b65d389d7e8924981",
+        "files": [
+          {
+            "path": "openspec/changes/redesign-homepage-ux/specs/homepage-search-graph/spec.md",
+            "baseSHA256": "0479249b2fadf85e9b5752efb605123eeaa52c2f5bc05245ad0f02067cba85fc",
+            "sha256": "6c5947ad51403d3e437e2b3bb58753cf9eecb339a03f9e2da2ea20188bf5a5dd"
+          }
+        ]
       }
     ]
   }
