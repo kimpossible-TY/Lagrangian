@@ -224,6 +224,19 @@ main {
   margin: auto;
   padding: 1.5rem 1.25rem 3rem;
 }
+body.is-graph-mode { --graph-inset: 20px; }
+body.is-graph-mode .site-header { max-width: none; }
+body.is-graph-mode :is(.site-header, .graph-toolbar) {
+  padding-left: max(var(--graph-inset), env(safe-area-inset-left));
+  padding-right: max(var(--graph-inset), env(safe-area-inset-right));
+}
+@media (max-width: 480px) {
+  body.is-graph-mode { --graph-inset: 16px; }
+}
+@media (max-width: 360px) {
+  body.is-graph-mode .brand { font-size: 1rem; gap: 6px; }
+  body.is-graph-mode .header-actions { gap: 0.3rem; }
+}
 body.is-graph-mode main {
   max-width: none;
   padding: 0;

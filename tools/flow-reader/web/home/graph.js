@@ -24,6 +24,20 @@ export function nodeRadius(inDegree) {
   return 4.2 + 3.1 * Math.log(1 + deg);
 }
 
+// The radial distance r maps to r + strength * R * r / (R + r).
+// Its derivative is always >= 1, so inverse picking preserves spatial-index bounds.
+export function focusProjection(point, focus, strength, inverse = false) {
+  if (!strength) return point;
+  const dx = point.x - focus.x, dy = point.y - focus.y;
+  const distance = Math.hypot(dx, dy);
+  const radius = 135;
+  const b = radius * (1 + strength) - distance;
+  const scale = inverse
+    ? 2 * radius / (Math.sqrt(b * b + 4 * radius * distance) + b)
+    : 1 + strength * radius / (radius + distance);
+  return { x: focus.x + dx * scale, y: focus.y + dy * scale };
+}
+
 export class Quadtree {
   constructor(bounds, capacity = 12, depth = 0, maxDepth = 8) {
     this.bounds = bounds;
@@ -444,6 +458,11 @@ export function initGraphView({
   let hoveredNode = null;
   let selectedNode = null;
   let camera = { x: 0, y: 0, zoom: 1 };
+  let fitZoom = 1;
+  let focus = { x: 0, y: 0 };
+  function project(point, inverse = false) {
+    return focusProjection(point, focus, Math.min(1.5, Math.max(0, camera.zoom / fitZoom - 1) * 0.45), inverse);
+  }
   let dragStart = null;
   let movedDuringDrag = false;
   let rafId = 0;
@@ -482,6 +501,7 @@ export function initGraphView({
     camera.x = (minX + maxX) / 2;
     camera.y = (minY + maxY) / 2;
     camera.zoom = Math.max(0.25, Math.min(1.35, Math.min((w - 80) / spanX, (h - 80) / spanY)));
+    fitZoom = camera.zoom;
     requestDraw();
   }
 
@@ -553,12 +573,56 @@ export function initGraphView({
     ctx.scale(camera.zoom, camera.zoom);
     ctx.translate(-camera.x, -camera.y);
 
+    const positions = new Map(layout.nodes.map(node => [node, project(node)]));
+    const labels = [];
+    const buckets = new Map();
+    const cell = 48 / camera.zoom;
+    const left = camera.x - width / (2 * camera.zoom), top = camera.y - height / (2 * camera.zoom);
+    const right = 2 * camera.x - left, bottom = 2 * camera.y - top;
+    const columns = Math.ceil(width / 48) + 1;
+    function visitCells(box, visit) {
+      const x0 = Math.max(0, Math.floor((box.x - left) / cell));
+      const y0 = Math.max(0, Math.floor((box.y - top) / cell));
+      const x1 = Math.floor((Math.min(right, box.x + box.w) - left) / cell);
+      const y1 = Math.floor((Math.min(bottom, box.y + box.h) - top) / cell);
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          if (visit(y * columns + x)) return true;
+        }
+      }
+      return false;
+    }
+    function reserve(box) {
+      visitCells(box, key => {
+        if (!buckets.has(key)) buckets.set(key, []);
+        buckets.get(key).push(box);
+      });
+    }
+    function fits(box) {
+      if (box.x < left || box.y < top || box.x + box.w > right || box.y + box.h > bottom) return false;
+      return !visitCells(box, key => buckets.get(key)?.some(b =>
+        box.x < b.x + b.w && box.x + box.w > b.x && box.y < b.y + b.h && box.y + box.h > b.y));
+    }
+    function queueLabel(s, c, t, name, priority) {
+      if (camera.zoom / fitZoom < 1.3) return;
+      // A quadratic curve stays inside the bounds of its three control points.
+      if (Math.max(s.x, c.x, t.x) < left || Math.min(s.x, c.x, t.x) > right ||
+          Math.max(s.y, c.y, t.y) < top || Math.min(s.y, c.y, t.y) > bottom) return;
+      labels.push({ s, c, t, name, priority });
+    }
+    for (const node of layout.nodes) {
+      if (!isNodeVisible(node)) continue;
+      const { x, y } = positions.get(node), r = node.r;
+      if (x + r >= left && x - r <= right && y + r >= top && y - r <= bottom)
+        reserve({ x: x-r, y: y-r, w: 2*r, h: 2*r });
+    }
+
     // 1. Project Territory Areas (organic padded hulls)
     const areaGeometry = new Map();
     for (const area of layout.areas) {
       const tint = tints[area.colorIndex % tints.length];
       const areaNodes = area.nodes.filter(isNodeVisible);
-      const pts = areaNodes.length ? areaNodes : [{ x: area.cx, y: area.cy }];
+      const pts = areaNodes.length ? areaNodes.map(n => positions.get(n)) : [project({ x: area.cx, y: area.cy })];
       const hull = convexHull(pts);
       const pad = areaNodes.length > 2 ? 32 : Math.max(46, area.radius * 0.55);
 
@@ -590,15 +654,17 @@ export function initGraphView({
       if (filterMode === "cross" && !isFocused) continue;
 
       ctx.beginPath();
-      ctx.moveTo(edge.sourceNode.x, edge.sourceNode.y);
-      ctx.lineTo(edge.targetNode.x, edge.targetNode.y);
+      const s = positions.get(edge.sourceNode), t = positions.get(edge.targetNode);
+      ctx.moveTo(s.x, s.y);
+      ctx.lineTo(t.x, t.y);
+      queueLabel(s, { x: (s.x + t.x)/2, y: (s.y + t.y)/2 }, t, "블록 인용", isFocused ? 2 : 0);
       ctx.strokeStyle = isFocused ? accentColor : internalEdgeColor;
       ctx.lineWidth = (isFocused ? 1.5 : 0.85) / camera.zoom;
       ctx.stroke();
     }
 
     // 3. Cross-project citation curves join labeled blocks or their project areas.
-    function drawCrossBridge(s, t, isFocused, { fade = false, arrow = false, targetRadius = 0 } = {}) {
+    function drawCrossBridge(s, t, isFocused, { fade = false, arrow = false, targetRadius = 0, count = 1 } = {}) {
       const mx = (s.x + t.x) / 2;
       const my = (s.y + t.y) / 2;
       const dx = t.x - s.x;
@@ -623,6 +689,8 @@ export function initGraphView({
         gradient.addColorStop(1, accentColor);
         ctx.strokeStyle = gradient;
       }
+      const name = fade ? "본문 인용" : "블록 인용";
+      queueLabel(s, { x: cpx, y: cpy }, tip, count > 1 ? `${name} ×${count}` : name, isFocused ? 2 : 1);
       ctx.quadraticCurveTo(cpx, cpy, tip.x, tip.y);
       ctx.globalAlpha = isFocused ? 0.95 : filterMode === "cross" ? 0.82 : 0.52;
       ctx.lineWidth = (isFocused ? 2.4 : filterMode === "cross" ? 1.9 : 1.35) / camera.zoom;
@@ -645,15 +713,15 @@ export function initGraphView({
       const s = edge.sourceNode;
       const t = edge.targetNode;
       if (!isNodeVisible(s) || !isNodeVisible(t)) continue;
-      drawCrossBridge(s, t, s === activeNode || t === activeNode);
+      drawCrossBridge(positions.get(s), positions.get(t), s === activeNode || t === activeNode);
     }
-    for (const { sourceArea, targetArea, sourceNode, targetNode } of layout.projectEdges) {
+    for (const { sourceArea, targetArea, sourceNode, targetNode, count } of layout.projectEdges) {
       const source = areaGeometry.get(sourceArea);
       const target = areaGeometry.get(targetArea);
-      const s = sourceNode || areaBoundary(ctx, source, targetNode || target.center);
-      const t = targetNode || areaBoundary(ctx, target, sourceNode || source.center);
-      drawCrossBridge(s, t, sourceNode === activeNode || targetNode === activeNode, {
-        fade: !sourceNode,
+      const s = positions.get(sourceNode) || areaBoundary(ctx, source, positions.get(targetNode) || target.center);
+      const t = positions.get(targetNode) || areaBoundary(ctx, target, positions.get(sourceNode) || source.center);
+      drawCrossBridge(s, t, activeNode && (sourceNode === activeNode || targetNode === activeNode), {
+        count, fade: !sourceNode,
         arrow: true,
         targetRadius: targetNode?.r,
       });
@@ -667,13 +735,18 @@ export function initGraphView({
     ctx.strokeStyle = bgColor;
     ctx.lineWidth = 3 / camera.zoom;
     for (const [area, { labelY }] of areaGeometry) {
-      ctx.strokeText(area.name, area.cx, labelY);
-      ctx.fillText(area.name, area.cx, labelY);
+      const x = project({ x: area.cx, y: area.cy }).x;
+      const w = ctx.measureText(area.name).width + 4;
+      const h = Math.max(11, 13 / Math.sqrt(camera.zoom)) * 1.4;
+      reserve({ x: x-w/2, y: labelY-h, w, h });
+      ctx.strokeText(area.name, x, labelY);
+      ctx.fillText(area.name, x, labelY);
     }
 
     // 4. Math Block & Equation Nodes
     for (const node of layout.nodes) {
       if (!isNodeVisible(node)) continue;
+      const { x, y } = positions.get(node);
       const area = layout.areaById.get(node.areaId);
       const tint = tints[(area?.colorIndex || 0) % tints.length];
       const isSelected = node === selectedNode;
@@ -684,7 +757,7 @@ export function initGraphView({
 
       if (isSelected || isHovered || node.inDegree >= 4) {
         ctx.beginPath();
-        ctx.arc(node.x, node.y, node.r + (isSelected ? 4.5 : 3), 0, Math.PI * 2);
+        ctx.arc(x, y, node.r + (isSelected ? 4.5 : 3), 0, Math.PI * 2);
         ctx.fillStyle = isSelected || isHovered ? accentColor : tint.dot;
         ctx.globalAlpha = isSelected ? 0.28 : isHovered ? 0.22 : 0.12;
         ctx.fill();
@@ -692,7 +765,7 @@ export function initGraphView({
       }
 
       ctx.beginPath();
-      ctx.arc(node.x, node.y, node.r, 0, Math.PI * 2);
+      ctx.arc(x, y, node.r, 0, Math.PI * 2);
       ctx.fillStyle = isSelected || isHovered ? accentColor : tint.dot;
       ctx.fill();
 
@@ -716,12 +789,45 @@ export function initGraphView({
         ctx.textBaseline = "top";
         ctx.fillStyle = isSelected || isHovered ? inkColor : mutedColor;
         const short = node.title.length > 26 ? `${node.title.slice(0, 25)}…` : node.title;
-        ctx.fillText(short, node.x, node.y + node.r + 3.5);
+        const w = ctx.measureText(short).width + 4 / camera.zoom;
+        const h = 15 / Math.max(0.75, Math.sqrt(camera.zoom));
+        for (const labelY of [y + node.r + 3.5, y - node.r - h - 3.5]) {
+          const box = { x: x-w/2, y: labelY, w, h };
+          if (!fits(box)) continue;
+          reserve(box);
+          ctx.fillText(short, x, labelY);
+          break;
+        }
       }
 
       ctx.globalAlpha = 1;
     }
 
+    if (camera.zoom / fitZoom >= 1.3) {
+      ctx.font = `500 ${11 / camera.zoom}px system-ui, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = inkColor;
+      ctx.strokeStyle = bgColor;
+      ctx.lineWidth = 3 / camera.zoom;
+      for (const { s, t, c, name } of labels.sort((a,b) => b.priority-a.priority)) {
+        const w = ctx.measureText(name).width + 6 / camera.zoom, h = 17 / camera.zoom;
+        let placed = false;
+        for (const u of [0.5, 0.35, 0.65]) {
+          const v = 1-u, x = v*v*s.x + 2*u*v*c.x + u*u*t.x, y = v*v*s.y + 2*u*v*c.y + u*u*t.y;
+          for (const side of [-1, 1]) {
+            const cy = y + side*h/2, box = { x: x-w/2, y: cy-h/2, w, h };
+            if (!fits(box)) continue;
+            reserve(box);
+            ctx.strokeText(name, x, cy);
+            ctx.fillText(name, x, cy);
+            placed = true;
+            break;
+          }
+          if (placed) break;
+        }
+      }
+    }
     ctx.restore();
   }
 
@@ -836,6 +942,7 @@ export function initGraphView({
               : `${dir} ${other.title || other.label}`;
           btn.addEventListener("click", () => {
             selectedNode = other;
+            focus = other;
             camera.x = other.x;
             camera.y = other.y;
             camera.zoom = Math.max(camera.zoom, 1.05);
@@ -943,12 +1050,14 @@ export function initGraphView({
     const rect = canvas.getBoundingClientRect();
     const world = screenToWorld(clientX - rect.left, clientY - rect.top);
     const searchR = 16 / camera.zoom;
-    const candidates = layout.quadtree.queryCircle(world.x, world.y, searchR);
+    const original = project(world, true);
+    const candidates = layout.quadtree.queryCircle(original.x, original.y, searchR);
     let best = null;
     let bestDist = Infinity;
     for (const node of candidates) {
       if (!isNodeVisible(node)) continue;
-      const d = Math.hypot(node.x - world.x, node.y - world.y) - node.r;
+      const point = project(node);
+      const d = Math.hypot(point.x - world.x, point.y - world.y) - node.r;
       if (d < bestDist && d <= 8 / camera.zoom) {
         best = node;
         bestDist = d;
@@ -1004,17 +1113,48 @@ export function initGraphView({
     }
   }
 
+  let pinch = null;
+  function touchPair(event) {
+    if (event.touches.length !== 2) return null;
+    const [a, b] = event.touches;
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (a.clientX + b.clientX) / 2 - rect.left,
+      y: (a.clientY + b.clientY) / 2 - rect.top,
+      distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+    };
+  }
+  function startPinch(event) {
+    pinch = touchPair(event);
+    if (pinch && dragStart) endDrag(dragStart.pointerId);
+  }
+  function movePinch(event) {
+    const next = touchPair(event);
+    if (!pinch || !next || !pinch.distance || !next.distance) return;
+    event.preventDefault();
+    zoomAt(pinch.x, pinch.y, next.distance / pinch.distance);
+    camera.x -= (next.x - pinch.x) / camera.zoom;
+    camera.y -= (next.y - pinch.y) / camera.zoom;
+    pinch = next;
+    requestDraw();
+  }
+
   function onWheel(event) {
     event.preventDefault();
     const rect = canvas.getBoundingClientRect();
     const sx = event.clientX - rect.left;
     const sy = event.clientY - rect.top;
-    const before = screenToWorld(sx, sy);
-    const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
-    camera.zoom = Math.max(0.18, Math.min(4.5, camera.zoom * factor));
+    zoomAt(sx, sy, event.deltaY < 0 ? 1.12 : 1 / 1.12);
+  }
+
+  function zoomAt(sx, sy, factor) {
+    const next = Math.max(0.18, Math.min(4.5, camera.zoom * factor));
+    if (next === camera.zoom) return;
+    focus = project(screenToWorld(sx, sy), true);
+    camera.zoom = next;
     const after = screenToWorld(sx, sy);
-    camera.x += before.x - after.x;
-    camera.y += before.y - after.y;
+    camera.x += focus.x - after.x;
+    camera.y += focus.y - after.y;
     requestDraw();
   }
 
@@ -1030,18 +1170,23 @@ export function initGraphView({
     }
   }
 
-  openButton?.addEventListener("click", () => (visible ? close() : open()));
+  const toggle = () => (visible ? close() : open());
+  openButton?.addEventListener("click", toggle);
   backButton?.addEventListener("click", close);
-  zoomInBtn?.addEventListener("click", () => {
-    camera.zoom = Math.min(4.5, camera.zoom * 1.25);
-    requestDraw();
-  });
-  zoomOutBtn?.addEventListener("click", () => {
-    camera.zoom = Math.max(0.18, camera.zoom / 1.25);
-    requestDraw();
-  });
+  function zoomCenter(factor) {
+    const rect = canvas.getBoundingClientRect();
+    zoomAt(rect.width / 2, rect.height / 2, factor);
+  }
+  const zoomIn = () => zoomCenter(1.25);
+  const zoomOut = () => zoomCenter(1 / 1.25);
+  zoomInBtn?.addEventListener("click", zoomIn);
+  zoomOutBtn?.addEventListener("click", zoomOut);
   zoomResetBtn?.addEventListener("click", fitToView);
 
+  canvas.addEventListener("touchstart", startPinch, { passive: true });
+  canvas.addEventListener("touchmove", movePinch, { passive: false });
+  canvas.addEventListener("touchend", startPinch, { passive: true });
+  canvas.addEventListener("touchcancel", startPinch, { passive: true });
   canvas.addEventListener("pointerdown", onPointerDown);
   canvas.addEventListener("pointermove", onPointerMove);
   canvas.addEventListener("pointerup", onPointerUp);
@@ -1087,6 +1232,16 @@ export function initGraphView({
       }
       if (rafId) window.cancelAnimationFrame(rafId);
       themeObserver?.disconnect();
+      pinch = null;
+      openButton?.removeEventListener("click", toggle);
+      backButton?.removeEventListener("click", close);
+      zoomInBtn?.removeEventListener("click", zoomIn);
+      zoomOutBtn?.removeEventListener("click", zoomOut);
+      zoomResetBtn?.removeEventListener("click", fitToView);
+      canvas.removeEventListener("touchstart", startPinch);
+      canvas.removeEventListener("touchmove", movePinch);
+      canvas.removeEventListener("touchend", startPinch);
+      canvas.removeEventListener("touchcancel", startPinch);
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUp);
