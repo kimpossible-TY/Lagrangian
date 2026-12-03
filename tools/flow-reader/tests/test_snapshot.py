@@ -44,6 +44,14 @@ class SnapshotTests(unittest.TestCase):
             snapshot.dependencies(["/workspace/newer-file.typ"])
         self.assertEqual(snapshot.dependencies(["/workspace/chapter.typ"]), (str(self.chapter),))
 
+    def test_new_overlay_files_count_toward_snapshot_limit(self):
+        with patch("flow_reader.compiler.snapshot.MAX_FILES", 2):
+            replaced = replace(self.request, overlays=(("chapter.typ", b"Changed"),))
+            self.assertEqual(len(self.capture(replaced).files), 2)
+            added = replace(self.request, overlays=(("added.typ", b"New"),))
+            with self.assertRaisesRegex(SnapshotUnavailable, "input file limit"):
+                self.capture(added)
+
     def test_candidate_uses_changed_shadow_bytes_without_reading_unrelated_files(self):
         shadow = self.work / "candidate"
         shadow.mkdir()

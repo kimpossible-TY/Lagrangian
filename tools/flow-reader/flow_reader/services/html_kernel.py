@@ -6,67 +6,44 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
-import threading
 
 from flow_reader.compiler.execution import CompileCancellation, CompileCancelled
 from flow_reader.document.sections import SectionBundle
+from flow_reader.services.engine_capability import clear_engine_probe_cache, resolve_capable_engine
 
 PROTOCOL_VERSION = "reader-html-v1"
-PROBE_TIMEOUT_SECONDS = 10
 DEFAULT_KERNEL_TIMEOUT_SECONDS = 180
 
-_PROBE_LOCK = threading.Lock()
-_PROBE_CACHE: dict[tuple[str, int, int], bool] = {}
 
 
 class HtmlKernelError(ValueError):
     """Fail-closed error from a selected reader-html-capable engine."""
 
 
+def validate_normalized_artifact(path, revision, report):
+    """Validate the shared report and exact normalized bytes before publication."""
+    if (not isinstance(revision, str) or not revision
+            or not isinstance(report, dict)
+            or not isinstance(report.get("contentGatePassed"), bool)):
+        raise HtmlKernelError("Rust HTML kernel `normalize-audit` returned invalid schema")
+    if not path.is_file():
+        raise HtmlKernelError("Rust HTML kernel `normalize-audit` did not write output file")
+    try:
+        digest = hashlib.sha256()
+        with path.open("rb") as artifact:
+            while chunk := artifact.read(65536):
+                digest.update(chunk)
+    except OSError as error:
+        raise HtmlKernelError("Rust HTML kernel `normalize-audit` produced unreadable output") from error
+    if digest.hexdigest() != revision:
+        raise HtmlKernelError("Rust HTML kernel `normalize-audit` output hash mismatch")
+
+
 def clear_probe_cache() -> None:
     """Clear cached capability probes (intended for tests)."""
-    with _PROBE_LOCK:
-        _PROBE_CACHE.clear()
-
-
-def _resolve_candidate_path(candidate: str) -> str | None:
-    expanded = str(Path(candidate).expanduser())
-    executable = shutil.which(expanded)
-    if not executable:
-        return None
-    try:
-        return str(Path(executable).resolve())
-    except OSError:
-        return None
-
-
-def _probe_capability(executable: str) -> bool:
-    try:
-        info = Path(executable).stat()
-    except OSError:
-        return False
-    cache_key = (executable, info.st_mtime_ns, info.st_size)
-    with _PROBE_LOCK:
-        cached = _PROBE_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-    capable = False
-    try:
-        result = CompileCancellation().run(
-            [executable, "reader-html", "--help"],
-            input=None,
-            cwd=None,
-            timeout=PROBE_TIMEOUT_SECONDS,
-        )
-        capable = result.returncode == 0 and PROTOCOL_VERSION in (result.stdout + "\n" + result.stderr)
-    except (OSError, subprocess.SubprocessError):
-        capable = False
-    with _PROBE_LOCK:
-        _PROBE_CACHE[cache_key] = capable
-    return capable
+    clear_engine_probe_cache()
 
 
 def resolve_kernel(explicit: str | None = None, *, allow_default: bool = False) -> HtmlKernelClient | None:
@@ -82,27 +59,10 @@ def resolve_kernel(explicit: str | None = None, *, allow_default: bool = False) 
     lacks `reader-html-v1` capability. Once a client is returned, all calls are
     strictly fail-closed and never fall back to Python.
     """
-    candidates: list[str] = []
-    if explicit:
-        candidates.append(explicit)
-    else:
-        for env_var in ("FLOW_TEST_ENGINE", "FLOW_ENGINE_PATH"):
-            value = os.environ.get(env_var)
-            if value:
-                candidates.append(value)
-                break
-        if not candidates and allow_default:
-            from flow_reader.services.edit_location import resolve_engine
-            try:
-                candidates.append(resolve_engine(None))
-            except ValueError:
-                return None
-
-    for candidate in candidates:
-        resolved = _resolve_candidate_path(candidate)
-        if resolved and _probe_capability(resolved):
-            return HtmlKernelClient(resolved)
-    return None
+    executable = resolve_capable_engine(
+        explicit, "reader-html", PROTOCOL_VERSION, allow_default=allow_default,
+    )
+    return HtmlKernelClient(executable) if executable else None
 
 
 class HtmlKernelClient:
@@ -171,21 +131,7 @@ class HtmlKernelClient:
 
             revision = payload.get("revision")
             report = payload.get("report")
-            if (
-                not isinstance(revision, str)
-                or not revision
-                or not isinstance(report, dict)
-                or not isinstance(report.get("contentGatePassed"), bool)
-            ):
-                raise HtmlKernelError("Rust HTML kernel `normalize-audit` returned invalid schema")
-            if not staged.is_file():
-                raise HtmlKernelError("Rust HTML kernel `normalize-audit` did not write output file")
-            try:
-                staged_bytes = staged.read_bytes()
-            except OSError as error:
-                raise HtmlKernelError("Rust HTML kernel `normalize-audit` produced unreadable output") from error
-            if hashlib.sha256(staged_bytes).hexdigest() != revision:
-                raise HtmlKernelError("Rust HTML kernel `normalize-audit` output hash mismatch")
+            validate_normalized_artifact(staged, revision, report)
             os.replace(staged, output_path)
         return revision, report
 
