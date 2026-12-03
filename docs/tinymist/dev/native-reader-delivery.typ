@@ -1209,3 +1209,8 @@ The resident PDF timestamps, package cache freshness, and renderer shutdown corr
 `ca33079a2d9fc38ba2716526eb262796e27b4dba` →
 `4b0bbf62799738ec50d7e6ac6cc42c2f3de510e2`.
 preserve PDF export options and invalidate changed managed inputs
+
+The incremental Reader source maps and exact preliminary source spans correction registers 17 paths from
+`5cef48d3af50af704df5ad90de2259e8efa18fae` →
+`3315f02e86d4c494ee7b76ebaa1fe11366d71cb2`.
+cache warm source maps and verify preliminary source identities
