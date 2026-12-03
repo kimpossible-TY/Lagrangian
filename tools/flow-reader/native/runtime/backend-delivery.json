@@ -5168,6 +5168,22 @@
             "sha256": "40cb89519f3f412183ab0031c2b0f576e2aaef2b9e950ffd1f2cc8e26c00addf"
           }
         ]
+      },
+      {
+        "revision": "a66619445becb3344f53284ad31e7a4f10c9335f",
+        "baseRevision": "2285daf7dd2d543bbf94c826c6b7a51ca72e8400",
+        "files": [
+          {
+            "path": "apps/macos/NativeHomeGraphView.swift",
+            "baseSHA256": "ca576a972ab90a42bbf1380026b042060fbad5434f7617a04638e3b4b4211129",
+            "sha256": "99a55ee7028049728c41ec60713f6dfa0860498f356ab6974cc771a9a40c3b8b"
+          },
+          {
+            "path": "tools/flow-reader/web/home/graph.js",
+            "baseSHA256": "ece058658a349a46c47d2c74d57d4709f5bcb1b705ac7f99ff191e9cda5add01",
+            "sha256": "23020d4ebb21f71fdc5e87397a03091b83048f7680fc837a59a6e364ec7b3d7a"
+          }
+        ]
       }
     ]
   }

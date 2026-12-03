@@ -1156,3 +1156,7 @@ Both HTML audits accept font fallback and layout-only export warnings.
 The graph focus layout registers 9 paths from
 `6e959722dfb3b17af21f9a938aed53f4c0600187` →
 `2129a820d86b94fa91e171e0f1582a39d1eb570a`.
+
+The graph focus layout registers 2 paths from
+`2285daf7dd2d543bbf94c826c6b7a51ca72e8400` →
+`a66619445becb3344f53284ad31e7a4f10c9335f`.
