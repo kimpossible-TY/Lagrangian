@@ -5,7 +5,7 @@ import { DocumentStorage } from "./features/session/document-storage.js";
 import { StatusLogo } from "./features/session/status-logo.js";
 import { ReaderActivity } from "./features/session/activity.js";
 import { ReaderRecovery, sameSnapshot, sameSession } from "./features/session/recovery.js";
-import { ReaderTransport } from "./features/session/transport.js";
+import { ReaderTransport, mapConcurrent } from "./features/session/transport.js";
 import { OfflineReader } from "./features/session/offline.js";
 import { BrowserCompilerClient } from "./compiler/client.js";
 import { compilerDiagnostics } from "./compiler/diagnostics.js";
@@ -481,6 +481,10 @@ function parseDocument(html) {
   return parsed;
 }
 
+const blockFingerprints = new WeakMap();
+const noteMarkup =
+  '[data-flow-mark],[data-flow-targets],[role="doc-noteref"],[role="doc-endnotes"],.flow-notes';
+
 function prepareSection(html, section) {
   const parsed = parseDocument(html);
   const shellIdentity = `${manifest.documentID}:${revision}`;
@@ -493,10 +497,22 @@ function prepareSection(html, section) {
     document.title = parsed.title ? `${parsed.title} · Lagrangian Web Viewer` : "Lagrangian Web Viewer";
     shellRevision = shellIdentity;
   }
+  const originalBlocks = new Map(
+    [...parsed.body.children]
+      .filter(
+        (node) =>
+          node.dataset.readerKey && !node.matches(noteMarkup) && !node.querySelector(noteMarkup),
+      )
+      .map((node) => [node, node.outerHTML]),
+  );
   prepareNotes(parsed.body, section);
   annotations.prepareFootnotes(parsed.body, section);
   prepareResponsiveTables(parsed.body);
   containWideMathematics(parsed.body);
+  for (const [node, source] of originalBlocks) {
+    if (node.parentElement === parsed.body && !node.querySelector(noteMarkup))
+      blockFingerprints.set(node, source + "\0" + node.outerHTML);
+  }
   graphics.prepare(parsed.body);
   mathematics.prepare(parsed.body);
   const content = document.createDocumentFragment();
@@ -668,20 +684,43 @@ async function loadSection(nextManifest, section, options = {}) {
   activity.refresh();
   article.setAttribute("aria-busy", "true");
   try {
-    const reuse =
+    const canReuse =
       options.update &&
       !options.crossProjectReturn &&
       !options.target &&
       !options.history &&
       !options.referenceReturn &&
-      section === currentSection &&
+      section === currentSection;
+    const reuse =
+      canReuse &&
       reusableSectionSlice(
         manifest,
         nextManifest,
         [...sections.entries.values()],
         annotations.loadedFootnoteSections,
       );
-    const html = reuse ? null : await fetchSection(nextManifest, section, options.signal);
+    const patchIDs =
+      canReuse && !reuse
+        ? sections.revisionPlan?.(nextManifest, annotations.loadedFootnoteSections)
+        : null;
+    const patch = patchIDs?.length
+      ? new Map(
+          await mapConcurrent(patchIDs, sections.concurrency, async (id) => [
+            id,
+            await fetchSection(nextManifest, id, options.signal),
+          ]),
+        )
+      : null;
+    // A section can finish mounting or be parked while the new bodies download.
+    // Recheck the actual slice before applying the fetched revision.
+    const currentPatch = patch
+      ? sections.revisionPlan(nextManifest, annotations.loadedFootnoteSections)
+      : null;
+    const canPatch = currentPatch && currentPatch.every((id) => patch.has(id));
+    const html =
+      reuse || canPatch
+        ? null
+        : (patch?.get(section) ?? (await fetchSection(nextManifest, section, options.signal)));
     if (
       disposed ||
       options.signal?.aborted ||
@@ -718,13 +757,17 @@ async function loadSection(nextManifest, section, options = {}) {
       if (destination !== section) return loadSection(nextManifest, destination, options);
     }
     if (options.history) navigationHistory(section, options.target);
-    if (reuse) {
+    if (reuse || canPatch) {
       activity.state.mounting(sequence);
       manifest = nextManifest;
       revision = nextManifest.revision;
       pending = null;
-      shellRevision = `${manifest.documentID}:${revision}`;
-      sections.adoptManifest(manifest);
+      if (canPatch) {
+        sections.patchRevision(manifest, patch, blockFingerprints);
+      } else {
+        shellRevision = `${manifest.documentID}:${revision}`;
+        sections.adoptManifest(manifest);
+      }
       outlineNavigation.index(manifest);
       selectionActions?.onDocument(manifest, currentSection);
       decorations.schedule();

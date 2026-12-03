@@ -14,6 +14,7 @@ import {
   sectionCacheLimit,
   cacheSection,
   reusableSectionSlice,
+  sectionRevisionPlan,
 } from "../web/features/session/continuous-sections.js";
 import { OfflineSnapshots, runOfflineWorker } from "../web/features/session/offline-worker.js";
 import { MathDecorations } from "../web/rendering/math/decorations.js";
@@ -629,6 +630,8 @@ test("DOM reuse requires nonempty matching hashes for every ready section and co
   });
   assert.equal(reusableSectionSlice(previous, changed(2, "new parked body"), entries), true);
   assert.equal(reusableSectionSlice(previous, changed(3, "new"), entries), false);
+  assert.deepEqual(sectionRevisionPlan(previous, changed(3, "new"), entries), ["c"]);
+  assert.deepEqual(sectionRevisionPlan(previous, changed(2, "new parked body"), entries), []);
   assert.equal(reusableSectionSlice(previous, changed(1, ""), entries), false);
   assert.equal(reusableSectionSlice(previous, { ...next, documentID: "other" }, entries), false);
   assert.equal(

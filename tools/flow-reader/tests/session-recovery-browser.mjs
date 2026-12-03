@@ -8,6 +8,9 @@ import { createServer } from "node:http";
 const playwright = await import(process.env.FLOW_READER_PLAYWRIGHT_MODULE || "playwright");
 const web = new URL("../web/", import.meta.url);
 const assets = JSON.parse(await readFile(new URL("assets.json", web), "utf8"));
+const mathjax = "vendor/mathjax-4.1.3/";
+const mathAssets = JSON.parse(await readFile(new URL(mathjax + "manifest.json", web), "utf8"));
+for (const file of Object.keys(mathAssets.files)) assets[mathjax + file] = mathjax + file;
 let manifest;
 let unavailable = false;
 let stateRequests = 0;
@@ -31,7 +34,9 @@ function body() {
     { length: 50 },
     (_, i) =>
       `<p id="paragraph-${i}" data-reader-key="paragraph-${i}">Passage ${i}: The reader preserves this exact selected text through a connection interruption. ${i === 49 ? manifest.revision + " " + manifest.documentID : "Reading stays at the same location."}</p>`,
-  ).join("")}</body></html>`;
+  ).join("")}<div class="flow-equation" id="equation" data-reader-key="equation">
+    <math display="block"><mfrac><mi>x</mi><mn>2</mn></mfrac></math>
+    </div></body></html>`;
 }
 const server = createServer(async (request, response) => {
   try {
@@ -125,6 +130,69 @@ try {
       };
       await page.goto(`http://127.0.0.1:${server.address().port}/`);
       await ready();
+      if (process.argv.includes("--patch-only")) {
+        manifest = documentManifest("r3-patch-before", "book", 4);
+        manifest.sections[0].contentHash = "a".repeat(16);
+        await wake();
+        await page.waitForFunction(() =>
+          document.querySelector("#paragraph-49").textContent.includes("r3-patch-before"),
+        );
+        await page.evaluate(() => document.querySelector("#equation").scrollIntoView());
+        await page.waitForSelector("#equation .flow-math-view mjx-container", {
+          state: "attached",
+        });
+        await page.evaluate(() => {
+          const node = document.querySelector("#paragraph-47");
+          scrollBy(0, node.getBoundingClientRect().top - 110);
+          const range = document.createRange();
+          range.setStart(node.firstChild, 12);
+          range.setEnd(node.firstChild, 52);
+          getSelection().removeAllRanges();
+          getSelection().addRange(range);
+          globalThis.recoveryTest = {
+            selected: getSelection().toString(),
+            equation: document.querySelector("#equation .flow-math-view mjx-container"),
+            edited: document.querySelector("#paragraph-49"),
+            anchor: node,
+            anchorTop: node.getBoundingClientRect().top,
+          };
+        });
+        manifest = documentManifest("r3-patch-after", "book", 4);
+        manifest.sections[0].contentHash = "b".repeat(16);
+        await wake();
+        await phase("selection-held");
+        check(
+          "a selected passage defers applying the changed section",
+          await page.evaluate(
+            () =>
+              getSelection().toString() === recoveryTest.selected &&
+              recoveryTest.edited === document.querySelector("#paragraph-49"),
+          ),
+        );
+        await page.evaluate(() => getSelection().removeAllRanges());
+        await wake();
+        await page.waitForFunction(() =>
+          document.querySelector("#paragraph-49").textContent.includes("r3-patch-after"),
+        );
+        await ready();
+        check(
+          "a changed section retains rendered MathJax and its reading anchor while replacing the edit",
+          await page.evaluate(
+            () =>
+              recoveryTest.equation ===
+                document.querySelector("#equation .flow-math-view mjx-container") &&
+              recoveryTest.edited !== document.querySelector("#paragraph-49") &&
+              recoveryTest.anchor === document.querySelector("#paragraph-47") &&
+              Math.abs(recoveryTest.anchor.getBoundingClientRect().top - recoveryTest.anchorTop) <
+                2,
+          ),
+        );
+
+        assert.deepEqual(errors, []);
+        console.log(`PASS ${engine} incremental Reader revision`);
+        await context.close();
+        continue;
+      }
       await page.evaluate(() => {
         const node = document.querySelector("#paragraph-20");
         scrollBy(0, node.getBoundingClientRect().top - 110);

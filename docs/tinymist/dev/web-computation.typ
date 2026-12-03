@@ -397,3 +397,7 @@ confirmed termination cause. Further physical whole-document repetition should
 follow measured reductions or bounds in the WASM runtime. Smaller delegated tasks
 need independently measured memory use; splitting an output alone does not avoid
 Typst evaluation of shared document state.
+
+= Incremental Reader revisions
+
+The Web Viewer keeps the mounted reading slice when an accepted revision preserves its section order and loaded footnote dependencies. It downloads changed ready sections and keeps independently prepared blocks with identical source and prepared markup connected. The service worker copies matching section responses and content-addressed assets from its previous committed snapshot before checking the final inventory identity and publishing a new pointer.

@@ -1,5 +1,7 @@
 import { mapConcurrent } from "./transport.js";
 
+const contentAddressedAsset = /^api\/assets\/[0-9a-f]{64}\.(?:svg|png|jpg|webp|gif)$/;
+
 /** Transactional accepted snapshots. A failed download never changes the pointer. */
 export class OfflineSnapshots {
   constructor({ caches, fetch, base, prefix, nonce = () => crypto.randomUUID(), concurrency = 4 }) {
@@ -45,6 +47,36 @@ export class OfflineSnapshots {
     ]);
   }
 
+  async previousResources(pointer, manifest) {
+    if (!pointer.current || !pointer.current.startsWith(this.prefix + "snapshot-")) return null;
+    const cache = await this.caches.open(pointer.current);
+    const state = await (await cache.match(this.url("api/state")))?.json();
+    if (state?.documentID !== manifest.documentID || !state?.revision) return null;
+    const oldRevision = encodeURIComponent(state.revision);
+    const previous = await (
+      await cache.match(this.url(`api/manifest?revision=${oldRevision}`))
+    )?.json();
+    if (previous?.documentID !== manifest.documentID || previous?.revision !== state.revision)
+      return null;
+
+    const oldHashes = new Map(previous.sections?.map(({ id, contentHash }) => [id, contentHash]));
+    const sections = new Map();
+    const revision = encodeURIComponent(manifest.revision);
+    for (const { id, contentHash } of manifest.sections ?? []) {
+      if (!/^[0-9a-f]{16}$/.test(contentHash) || oldHashes.get(id) !== contentHash) continue;
+      const path = `api/sections/${encodeURIComponent(id)}`;
+      sections.set(`${path}?revision=${revision}`, `${path}?revision=${oldRevision}`);
+    }
+    return { cache, sections };
+  }
+
+  async reuse(path, previous) {
+    if (!previous) return undefined;
+    const cachedPath = contentAddressedAsset.test(path) ? path : previous.sections.get(path);
+    const response = cachedPath && (await previous.cache.match(this.url(cachedPath)));
+    return response?.ok ? response : undefined;
+  }
+
   async save() {
     const inventory = await (await this.download("api/offline")).json();
     const { state, manifest, resources } = inventory;
@@ -66,10 +98,19 @@ export class OfflineSnapshots {
         if (!relative.startsWith("api/sections/") && !relative.startsWith("api/assets/"))
           throw new Error("Invalid offline resource");
       }
+      // Missing or unreadable older metadata just leaves the resources uncached.
+      const canReuse =
+        manifest.sections?.some(({ contentHash }) => contentHash) ||
+        resources.some((path) => contentAddressedAsset.test(path));
+      const previous = canReuse
+        ? await this.previousResources(pointer, manifest).catch(() => null)
+        : null;
       const controller = new AbortController();
       await mapConcurrent(resources, this.concurrency, async (path) => {
         try {
-          const response = await this.download(path, controller.signal);
+          const response =
+            (previous && (await this.reuse(path, previous))) ??
+            (await this.download(path, controller.signal));
           if (controller.signal.aborted) throw new DOMException("Download aborted", "AbortError");
           await cache.put(this.url(path), response);
         } catch (error) {

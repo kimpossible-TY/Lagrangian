@@ -744,6 +744,33 @@ class TransportTests(unittest.TestCase):
             self.state.close()
             self.assertEqual(response.read(), b'')
 
+    def test_sse_section_delta_tracks_publication_and_omits_large_changes(self):
+        from flow_reader.compiler.inputs import source_signature
+
+        self.state.output.mkdir(exist_ok=True)
+        stamp = source_signature(self.state.project, self.state.dependencies)
+        _, response = self.event_response()
+        self.assertNotIn("changedSections", self.event_data(response))
+
+        def publish(revision, paragraphs):
+            document = "<html><body>" + "".join(f"<p>{text}</p>" for text in paragraphs) + "</body></html>"
+            bundle = split_document(document, revision, max_blocks=1)
+            (self.state.output / "report.json").write_text(json.dumps({
+                "exitCode": 0, "contentGatePassed": True, "revision": revision,
+            }))
+            (self.state.output / "document.html").write_text(document)
+            with patch("flow_reader.server.state.split_document", return_value=bundle):
+                self.state.load_result(stamp)
+
+        publish("small", ["Changed paragraph"])
+        event = self.event_data(response)
+        self.assertEqual(event["revision"], self.state.revision)
+        self.assertEqual(event["changedSections"], ["section-0"])
+        publish("large", [f"Paragraph {i}" for i in range(12)])
+        event = self.event_data(response)
+        self.assertEqual(event["revision"], self.state.revision)
+        self.assertNotIn("changedSections", event)
+
     def test_sse_heartbeat_lifetime_and_mounted_connection_close(self):
         with patch.object(http, 'EVENT_KEEPALIVE_SECONDS', .05), patch.object(http, 'EVENT_LIFETIME_SECONDS', .18):
             started = time.monotonic()
