@@ -228,7 +228,8 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
                 if sm_timings:
                     timings["sourceMap"] = sm_timings
                 timings["sourceMapSeconds"] = round(time.monotonic() - sm_started, 3)
-                if mapped.get("sourceMap") or not report.get("sourceMapProvisional"):
+                if (mapped.get("sourceMapStatus") in {"verified", "partial"}
+                        or not report.get("sourceMapProvisional")):
                     report.update(mapped)
                 report.pop("sourceMapProvisional", None)
             report["revision"] = revision
