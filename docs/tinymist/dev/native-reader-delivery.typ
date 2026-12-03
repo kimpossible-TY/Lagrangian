@@ -1152,3 +1152,7 @@ The HTML Reader warning correction registers 2 paths from
 `d67945eeeed0361a3b3a6ce0799a46a8e29e5203` →
 `cc10b6f74aa8bc540dfeb50cf36235beae318245`.
 Both HTML audits accept font fallback and layout-only export warnings.
+
+The graph focus layout registers 9 paths from
+`6e959722dfb3b17af21f9a938aed53f4c0600187` →
+`2129a820d86b94fa91e171e0f1582a39d1eb570a`.

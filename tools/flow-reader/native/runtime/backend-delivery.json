@@ -5117,6 +5117,57 @@
             "sha256": "b77cde95412e2a6a06c08538665178b37c195b4a90828cbd20a17f559b9d8b72"
           }
         ]
+      },
+      {
+        "revision": "2129a820d86b94fa91e171e0f1582a39d1eb570a",
+        "baseRevision": "6e959722dfb3b17af21f9a938aed53f4c0600187",
+        "files": [
+          {
+            "path": "apps/macos/NativeHomeGraphView.swift",
+            "baseSHA256": "010fe7dca0580f7c42ddf2aae0d2726ec2c3bbaf51511456c32abb401dd122d8",
+            "sha256": "ca576a972ab90a42bbf1380026b042060fbad5434f7617a04638e3b4b4211129"
+          },
+          {
+            "path": "apps/macos/NativeHomeView.swift",
+            "baseSHA256": "3457d35c974a1efdcdf261a09718f18a2b4a727d1ca43eeb2ecd39168550af33",
+            "sha256": "fd700a71b5421401e9971158e4b2afd516c057c979a9ab7247356526008f25a7"
+          },
+          {
+            "path": "openspec/changes/redesign-homepage-ux/design.md",
+            "baseSHA256": "9deb3a2366baca25a40a1d078f6eb5e2b27c1f0bfe695971a2a644438fc5d9b0",
+            "sha256": "f9d4d23c92b9e6a2ab2a68cbcd5a8fd95e47ccdad58afc8444bf49ecc6836f34"
+          },
+          {
+            "path": "openspec/changes/redesign-homepage-ux/specs/homepage-search-graph/spec.md",
+            "baseSHA256": "6c5947ad51403d3e437e2b3bb58753cf9eecb339a03f9e2da2ea20188bf5a5dd",
+            "sha256": "458a90eea5f7ad3022335d617057623cb02485737d87e919de081992ef41ddbe"
+          },
+          {
+            "path": "openspec/changes/redesign-homepage-ux/tasks.md",
+            "baseSHA256": "b3e8f8ab1d96d1656064d171285b6b67f74212a5014c953b92c55b1c002b5277",
+            "sha256": "a9b5f08eac9b0f1de9d5e1ef6fbb86cdc2c50a3c88679750ac71f4e89d6a7ca5"
+          },
+          {
+            "path": "tests/flow-app/FlowAppTests.swift",
+            "baseSHA256": "f4c93c6e8ade426adb73fe34002d9b3c33d0fef8fd4f56df14491835eeaba5f6",
+            "sha256": "d69f8a0b8ce1751df02ddf32dfada8feaf3e891350fe0e5e9f2d94b2d2e84400"
+          },
+          {
+            "path": "tools/flow-reader/tests/home-browser.mjs",
+            "baseSHA256": "1e84aa9eea450007ac98834d178984b2075d5f3c7bf009a9b5653af474e19f74",
+            "sha256": "e18a2eae8920cb90d0c37df87335b83820c766607413e8b1ee86484ec9b7fd52"
+          },
+          {
+            "path": "tools/flow-reader/web/home/graph.js",
+            "baseSHA256": "3623d9953574ab42733b4c59004bf8593bd71dc3c56a40f47b5dff32977395ab",
+            "sha256": "ece058658a349a46c47d2c74d57d4709f5bcb1b705ac7f99ff191e9cda5add01"
+          },
+          {
+            "path": "tools/flow-reader/web/home/home.css",
+            "baseSHA256": "5991d2a94a78384b95f0e464790b8b5f7ba11ef768b628fd8b8b03c754ac9e55",
+            "sha256": "40cb89519f3f412183ab0031c2b0f576e2aaef2b9e950ffd1f2cc8e26c00addf"
+          }
+        ]
       }
     ]
   }
