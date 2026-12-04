@@ -1234,3 +1234,8 @@ The incremental Reader live revisions and offline snapshots correction registers
 `7824754fb3f33069a894c109cb7e1445e59652d4` →
 `a461699cc97da2d219c010fce728a993e12927b6`.
 apply stable live blocks and cache only changed immutable sections
+
+The Reader device compiler retirement correction registers 54 paths from
+`cc86d2ca37fb0bf053be28275923587a8b60a8f3` →
+`1ffe11ff21fe145ee93ac587a8ad09a9036d6a80`.
+The HTML Reader delegates Typst compilation to the host and no longer ships the browser worker in its served assets.
