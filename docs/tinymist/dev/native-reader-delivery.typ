@@ -1239,3 +1239,8 @@ The Reader device compiler retirement correction registers 54 paths from
 `cc86d2ca37fb0bf053be28275923587a8b60a8f3` →
 `1ffe11ff21fe145ee93ac587a8ad09a9036d6a80`.
 The HTML Reader delegates Typst compilation to the host and no longer ships the browser worker in its served assets.
+
+The server font parity test correction registers 1 paths from
+`7de438fd1834c7c591619e77ce3f30e564df4903` →
+`182567d4ac77737335e423c0c95cc4fd18eafcd4`.
+Deferred source mapping checks the saved compile inputs against the server's document request.
