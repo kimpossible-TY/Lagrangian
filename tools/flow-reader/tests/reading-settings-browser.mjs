@@ -32,10 +32,7 @@ const server = createServer(async (request, response) => {
     else if (path === "/api/sections/intro") {
       body = content;
       type = "text/html";
-    } else if (path.endsWith("/api/compiler/config")) body = JSON.stringify({ enabled: false });
-    else if (path.endsWith("/api/compiler/status"))
-      body = JSON.stringify({ workers: [], history: [] });
-    else {
+    } else {
       const file = new URL(path === "/" ? "index.html" : path.slice(1), web);
       if (!file.href.startsWith(web.href)) throw new Error("Outside fixture assets");
       body = await readFile(file);
@@ -102,15 +99,10 @@ async function verify(browser, viewport, { fallback = false, zoom = false } = {}
     "reader-smaller",
     "reader-larger",
     "reader-theme",
-    "reader-compute-level",
     "reader-apply-update",
     "reader-offline-status",
     "reader-highlight-queue-status",
     "reader-highlight-results-clear",
-    "reader-compiler-diagnostics",
-    "reader-diagnostic-copy",
-    "reader-compiler-devices",
-    "reader-compiler-history",
   ])
     assert.equal(await panel.locator(`[id="${id}"]`).count(), 1, `${id} remains available`);
   const original = Number(await page.locator("#reader-size").textContent());
@@ -139,16 +131,17 @@ async function verify(browser, viewport, { fallback = false, zoom = false } = {}
     assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
   }
   await fits();
-  await panel.locator("#reader-compiler-diagnostics > summary").click();
-  assert.equal(await panel.locator("#reader-compiler-diagnostics").getAttribute("open"), "");
-  assert.equal(await panel.locator('[data-diagnostic="quick"]').isDisabled(), true);
-  await panel.locator(".reader-compiler-log-details > summary").click();
+  const advanced = panel.locator(".reader-settings-advanced");
+  await advanced.locator("summary").press("Enter");
+  assert.equal(await advanced.getAttribute("open"), "");
+  assert.equal(await advanced.locator("#reader-offline-status").isVisible(), true);
+  assert.equal(await advanced.locator("#reader-highlight-queue-status").isVisible(), true);
   await fits();
-  // Expanded diagnostics must remain reachable without hiding oversized children.
+  // Expanded settings must stay within the panel horizontally.
   assert.deepEqual(
     await panel.evaluate((node) => {
       const bounds = node.getBoundingClientRect();
-      return [...node.querySelectorAll("button, input[type=range], summary")]
+      return [...node.querySelectorAll("button, input, select, summary")]
         .filter((control) => control.getClientRects().length)
         .filter((control) => {
           const rect = control.getBoundingClientRect();
@@ -158,11 +151,8 @@ async function verify(browser, viewport, { fallback = false, zoom = false } = {}
     }),
     [],
   );
-  const compute = panel.locator("#reader-compute-level");
-  await compute.focus();
-  await page.keyboard.press("ArrowRight");
-  assert.equal(await compute.inputValue(), "1");
-  assert.equal(await compute.getAttribute("aria-valuetext"), "High");
+  const retired = panel.locator("#reader-compute-level, #reader-compiler-diagnostics");
+  assert.equal(await retired.count(), 0, "retired device compiler controls are absent");
   checks++;
   await page.keyboard.press("Escape");
   await panel.waitFor({ state: "hidden" });
@@ -198,12 +188,12 @@ async function verify(browser, viewport, { fallback = false, zoom = false } = {}
   await page.reload();
   await opened();
   assert.equal(Number(await page.locator("#reader-size").textContent()), original);
-  assert.equal(await compute.inputValue(), "1", "explicit High choice survives reload");
-  assert.equal(await compute.getAttribute("aria-valuetext"), "High");
-  await compute.focus();
-  await page.keyboard.press("ArrowLeft");
-  assert.equal(await compute.inputValue(), "0");
-  assert.equal(await compute.getAttribute("aria-valuetext"), "Low");
+  assert.equal(
+    await page.locator("html").getAttribute("data-theme"),
+    fallback ? "dark" : "light",
+    "the explicit appearance choice survives reload",
+  );
+  assert.equal(await retired.count(), 0);
   checks++;
   assert.deepEqual(errors, []);
   await page.close();
