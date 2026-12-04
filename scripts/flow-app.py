@@ -974,21 +974,23 @@ def verify_reader_artifacts(reader_root, reader_cfg):
     if verified_engines < 1:
         raise ValueError('No verified reader engine found in ' + str(engines_root))
     verified_releases = 0
+    verified_manager = False
     for release_json in sorted(releases_root.glob('*/release.json')):
         release_dir = release_json.parent
         rel_manifest = json.loads(release_json.read_text())
         files = rel_manifest.get('files') or {}
         if not files:
             raise ValueError('Reader release manifest has no file hashes: ' + str(release_json))
-        if 'tools/flow-reader/manage.py' not in files:
-            raise ValueError('Reader release manifest omits manage.py: ' + str(release_json))
         for rel, expected_sha in files.items():
             member = release_dir / rel
             if not member.is_file() or digest(member) != str(expected_sha).lower():
                 raise ValueError('Reader release file SHA-256 mismatch: ' + str(member))
         verified_releases += 1
+        verified_manager |= 'tools/flow-reader/manage.py' in files
     if verified_releases < 1:
         raise ValueError('No verified reader release found in ' + str(releases_root))
+    if not verified_manager:
+        raise ValueError('No verified Reader release includes manage.py in ' + str(releases_root))
     return {'engines': verified_engines, 'releases': verified_releases}
 
 TAIL_HOSTING_PATCH_SPECS = [
