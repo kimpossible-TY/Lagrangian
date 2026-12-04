@@ -721,8 +721,9 @@ def import_accepted_document(bundle, *, document_id: str, service_id: str,
                     raise NativeImportError("asset-digest-mismatch")
             key = asset(original, mime)
             value.update(kind="image", assetID=key, alt=attrs.get("alt", ""))
-            overflow = mime == "image/svg+xml" and any("overflow" in e.attrs for e in _walk(_Tree(original.decode("utf-8")).root))
-            layout = _image_layout(attrs, natural_unit="pt" if mime == "image/svg+xml" else "px", svg_overflow=overflow)
+            is_svg = mime == "image/svg+xml"
+            overflow = is_svg and any("overflow" in e.attrs for e in _walk(_Tree(original.decode("utf-8")).root))
+            layout = _image_layout(attrs, natural_unit="pt" if is_svg else "px", svg_overflow=overflow, svg=is_svg)
             if layout is not None:
                 value["imageLayout"] = layout
         else:

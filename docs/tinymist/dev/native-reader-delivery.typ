@@ -1235,12 +1235,7 @@ The incremental Reader live revisions and offline snapshots correction registers
 `a461699cc97da2d219c010fce728a993e12927b6`.
 apply stable live blocks and cache only changed immutable sections
 
-The Reader device compiler retirement correction registers 54 paths from
+The extracted SVG layout correction registers two paths from
 `cc86d2ca37fb0bf053be28275923587a8b60a8f3` →
-`1ffe11ff21fe145ee93ac587a8ad09a9036d6a80`.
-The HTML Reader delegates Typst compilation to the host and no longer ships the browser worker in its served assets.
-
-The server font parity test correction registers 1 paths from
-`7de438fd1834c7c591619e77ce3f30e564df4903` →
-`182567d4ac77737335e423c0c95cc4fd18eafcd4`.
-Deferred source mapping checks the saved compile inputs against the server's document request.
+`502c9375a97ee1e7e9e8085e370a3ec7bebe1512`.
+The native importer preserves compiler dimensions and placement for SVG images delivered through a section asset or a data URI.
