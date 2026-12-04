@@ -27,9 +27,6 @@ from flow_reader.services.accepted_snapshot import AcceptedSnapshot
 from flow_reader.services.cross_project_refs import CatalogAvailability, PreviewImportCache
 from flow_reader.services.html_kernel import resolve_kernel
 from flow_reader.services.home_shared import atomic_write_bytes
-from flow_reader.compiler.pool import BrowserCompilePool
-from flow_reader.compiler.diagnostics import CompilerDiagnostics
-from flow_reader.server.compiler_assets import CompilerAssets
 
 
 def event_property(name):
@@ -56,7 +53,7 @@ class ReaderState:
 
     def __init__(self, project, output, original_url, allow_incomplete, focus_file=None,
                  *, editor_server=None, nvim="nvim", change_file=None, source_history=None,
-                 browser_compiler=None, compile_daemon=None, chat_provider=None, chat_data=None,
+                 compile_daemon=None, chat_provider=None, chat_data=None,
                  source_map_retry_delay=0.0):
         self.project = project
         self.output = output
@@ -119,21 +116,7 @@ class ReaderState:
             if resolved_daemon is not None:
                 self._owned_compile_daemon = ResidentCompileDaemon(resolved_daemon)
                 compile_daemon = self._owned_compile_daemon
-        native_executor = compile_daemon or project.execute
-        self.compiler_assets = (browser_compiler if isinstance(browser_compiler, CompilerAssets)
-                                else CompilerAssets(browser_compiler) if browser_compiler else None)
-        self.compiler_pool = None
-        self.compiler_diagnostics = None
-        if self.compiler_assets:
-            def dependencies():
-                with self.lock:
-                    return set(self.dependencies)
-            self.compiler_pool = BrowserCompilePool(
-                project, dependencies, self.compiler_assets.engine, fallback=native_executor,
-            )
-            self.project = replace(project, execute=self.compiler_pool)
-            self.compiler_diagnostics = CompilerDiagnostics(self)
-        elif compile_daemon is not None and project.execute is local_compile:
+        if compile_daemon is not None and project.execute is local_compile:
             self.project = replace(project, execute=compile_daemon)
         try:
             self.dependencies.update(json.loads((output / "report.json").read_text()).get("dependencies", []))
@@ -377,9 +360,6 @@ class ReaderState:
                 self.canvases = report.get("canvases", [])
                 self.decorations = report.get("decorations", {})
                 self.renderer.invalidate()
-                if self.compiler_pool:
-                    self.compiler_pool.record(executor="publication", purpose="document", status="published",
-                                              revision=self.revision[:12])
                 self._schedule_source_map_recovery()
         if cancellation is not None:
             cancellation.cancel()
@@ -691,7 +671,7 @@ class ReaderState:
                    "editorAttachments": 1,
                   "originalURL": self.original_url, "development": self.allow_incomplete,
                   "semanticCanvases": self.project.semantic_canvases,
-                  "browserCompilerEnabled": self.compiler_pool is not None,
+                  "browserCompilerEnabled": False,
                   "graphics": self.graphics, "canvases": self.canvases, "decorations": self.decorations}
             if getattr(self, "changed_sections", None) is not None:
                 result["changedSections"] = self.changed_sections
@@ -720,8 +700,6 @@ class ReaderState:
             cancellation.cancel()
         if self._paragraph_chat:
             self._paragraph_chat.close()
-        if self.compiler_pool:
-            self.compiler_pool.close()
         if getattr(self, "_owned_compile_daemon", None) is not None:
             self._owned_compile_daemon.close()
         try:

@@ -255,24 +255,21 @@ class PythonPipelineEdgeCaseTests(unittest.TestCase):
         stripped_passages = PassageIndex(stripped_keyed, block_sections).passages
         self.assertEqual(stripped_passages, ref_passages)
 
-    def test_browser_accepted_artifact_is_audited_once_not_twice(self):
+    def test_compiler_artifact_is_audited_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             (root / "main.typ").write_text("Hello", encoding="utf-8")
             packages = root / "packages"
             packages.mkdir()
 
-            class BrowserExecutor:
+            class ServerExecutor:
                 def __call__(self, request):
                     return CompileResult(
                         0, "", b"<html><body><p>Hello</p></body></html>",
-                        (str(root / "main.typ"),), 0.01, executor="browser",
+                        (str(root / "main.typ"),), 0.01,
                     )
 
-                def fallback_after_rejection(self, request):
-                    raise AssertionError("accepted browser output must not retry")
-
-            project = Project(root, Path("main.typ"), packages, execute=BrowserExecutor())
+            project = Project(root, Path("main.typ"), packages, execute=ServerExecutor())
             with patch("flow_reader.compiler.build.resolve_kernel", return_value=None), \
                  patch("flow_reader.compiler.build.audit_compiled_html", wraps=audit_compiled_html) as spy:
                 report = compile_project(project, root / "out", map_sources=False)
@@ -475,26 +472,6 @@ else:
                 ):
                     with self.assertRaises(HtmlKernelError):
                         compile_project(project, project_root / "out", map_sources=False)
-
-                # 1b. Browser-WASM pre-audit MUST fail closed immediately on HtmlKernelError
-                # without invoking fallback_after_rejection or Python audit.
-                class BrowserExecutor:
-                    def __call__(inner, request):
-                        return replace(fake_exec(request), executor="browser")
-
-                    def fallback_after_rejection(inner, request):
-                        raise AssertionError("HtmlKernelError must not trigger fallback_after_rejection")
-
-                browser_project = Project(
-                    project_root, Path("main.typ"), packages,
-                    execute=BrowserExecutor(), engine=str(engine),
-                )
-                with patch(
-                    "flow_reader.compiler.build.audit_compiled_html",
-                    side_effect=AssertionError("MUST NOT fall back to Python"),
-                ):
-                    with self.assertRaises(HtmlKernelError):
-                        compile_project(browser_project, project_root / "browser-out", map_sources=False)
 
                 # 2. ReaderState._build_publication_payload MUST fail closed (never call Python split_document).
                 state = ReaderState(project, project_root / "state-out", "", False)

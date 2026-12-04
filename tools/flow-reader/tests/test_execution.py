@@ -45,44 +45,6 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(report["missingLinkTargets"], ["missing"])
         self.assertEqual(len(self.requests), 1)
 
-    def test_rejected_browser_output_retries_native_before_server_acceptance(self):
-        class BrowserExecutor:
-            def __init__(inner):
-                inner.requests = []
-
-            def prepare_request(inner, request):
-                return replace(request, system_fonts=False, timestamp=123)
-
-            def __call__(inner, request):
-                inner.requests.append(request)
-                return replace(self.result(request), artifact=b'<a href="#missing">Browser</a>',
-                               executor="browser")
-
-            def fallback_after_rejection(inner, request):
-                inner.requests.append(request)
-                return replace(self.result(request), artifact=b'<p>Native</p>', executor="server")
-
-        executor = BrowserExecutor()
-        report = compile_project(self.project(executor), self.root / "output", map_sources=False)
-        self.assertTrue(report["contentGatePassed"], report)
-        self.assertEqual(report["missingLinkTargets"], [])
-        self.assertEqual(len(executor.requests), 2)
-        self.assertEqual(executor.requests[0], executor.requests[1])
-        self.assertEqual(executor.requests[0].timestamp, 123)
-        self.assertIn("Native", (self.root / "output" / "document.html").read_text())
-
-    def test_browser_result_that_passes_gate_does_not_use_native_retry(self):
-        class BrowserExecutor:
-            def __call__(inner, request):
-                return replace(self.result(request), executor="browser")
-
-            def fallback_after_rejection(inner, request):
-                raise AssertionError("accepted browser result must not retry")
-
-        report = compile_project(self.project(BrowserExecutor()), self.root / "output", map_sources=False)
-        self.assertTrue(report["contentGatePassed"], report)
-        self.assertIn("Hello", (self.root / "output" / "document.html").read_text())
-
     def test_server_rejects_unhandled_warning_from_any_executor(self):
         def execute(request):
             return replace(self.result(request), stderr="warning: unknown content dropped\n")
@@ -141,44 +103,29 @@ class ExecutionTests(unittest.TestCase):
                 self.assertEqual(report["sourceMapStatus"], "unavailable")
 
     def test_deferred_source_mapping_uses_prepared_document_inputs_and_overlay(self):
-        class Executor:
-            def __init__(inner):
-                inner.prepared = []
-
-            def prepare_request(inner, request):
-                self.assertTrue((request.packages / "local/flow-reader/0.1.0/typst.toml").is_file())
-                request = replace(request, system_fonts=False, timestamp=123 + len(inner.prepared))
-                inner.prepared.append(request)
-                return request
-
-            def __call__(inner, request):
-                return self.result(request)
-
-        executor = Executor()
-        project = replace(self.project(executor), semantic_canvases=True, fonts=(Path("fonts"),))
+        project = replace(self.project(self.result), semantic_canvases=True, fonts=(Path("fonts"),))
         output = self.root / "output"
         with patch("flow_reader.compiler.build.document_request", wraps=document_request) as overlay, \
                 patch("flow_reader.compiler.build.compile_source_map", wraps=compile_source_map) as mapping:
             report = compile_project(project, output)
             self.assertEqual(overlay.call_count, 1)
             prepared, work = mapping.call_args.args[2], mapping.call_args.args[4]
-            self.assertIs(prepared, executor.prepared[0])
+            self.assertIs(prepared, self.requests[0])
             self.assertEqual(work, prepared.packages.parent)
             self.assertEqual(self.requests[0].packages, self.requests[1].packages)
             frozen = json.loads((output / "report.json").read_text())["compileInputs"]
-            self.assertEqual(frozen, {"timestamp": 123, "systemFonts": False})
+            self.assertEqual(frozen, {"timestamp": self.requests[0].timestamp, "systemFonts": True})
             compile_document_source_map(project, output, report["dependencies"],
                                         (output / "document.html").read_text(),
                                         timestamp=frozen["timestamp"], system_fonts=frozen["systemFonts"])
             self.assertEqual(overlay.call_count, 2)
-        self.assertEqual(len(executor.prepared), 1)
         self.assertEqual([r.purpose for r in self.requests], ["document", "source-map", "source-map"])
         for request in self.requests:
             self.assertEqual(request.inputs, (("flow-reader", "true"), ("flow-native-labels", "true")))
             self.assertEqual(request.source, self.requests[0].source)
             self.assertEqual(request.fonts, (self.root / "fonts",))
-            self.assertFalse(request.system_fonts)
-            self.assertEqual(request.timestamp, 123)
+            self.assertTrue(request.system_fonts)
+            self.assertEqual(request.timestamp, frozen["timestamp"])
             self.assertFalse(request.packages.exists())
 
     def test_source_mapping_overlay_preparation_failure_is_optional(self):

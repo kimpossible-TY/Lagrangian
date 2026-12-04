@@ -1,5 +1,9 @@
 ## Why
 
+> The [Reader device compiler retirement](../retire-reader-device-compiler/proposal.md)
+> supersedes the browser compilation and High setting described by this change.
+
+
 After `reader-html-v1` moved HTML normalization, auditing, section splitting, and source-map extraction into Rust, 98% of remaining HTML Reader compilation latency comes from `local_compile()` spawning a cold `typst compile --jobs 1` subprocess on every edit, candidate highlight check, and uncached dynamic render:
 
 - Each cold invocation reloads fonts, re-parses all `.typ` workspace and package files, discards Typst's `comemo` incremental memoization cache, and runs single-threaded (`--jobs 1`), taking 11.4–46.0 s on the 9.56 MB PDE corpus.

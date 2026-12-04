@@ -973,21 +973,6 @@ def verify_reader_artifacts(reader_root, reader_cfg):
         verified_engines += 1
     if verified_engines < 1:
         raise ValueError('No verified reader engine found in ' + str(engines_root))
-    compiler_path = Path(str(reader_cfg.get('browserCompiler', '')))
-    compiler_manifest_path = compiler_path / 'manifest.json'
-    if not compiler_manifest_path.is_file():
-        raise ValueError('Reader browserCompiler manifest is missing: ' + str(compiler_manifest_path))
-    compiler_manifest = json.loads(compiler_manifest_path.read_text())
-    for rel, expected_sha in (compiler_manifest.get('files') or {}).items():
-        asset = compiler_path / rel
-        if not asset.is_file() or digest(asset) != str(expected_sha).lower():
-            raise ValueError('Reader browserCompiler asset SHA-256 mismatch: ' + str(asset))
-    manage_candidates = [compiler_path.parent / 'manage.py']
-    if len(compiler_path.parents) > 2:
-        manage_candidates.append(compiler_path.parents[2] / 'tools/flow-reader/manage.py')
-    manage_py = next((p for p in manage_candidates if p.is_file()), None)
-    if manage_py is None:
-        raise ValueError('Reader release manage.py is missing under ' + str(compiler_path))
     verified_releases = 0
     for release_json in sorted(releases_root.glob('*/release.json')):
         release_dir = release_json.parent
@@ -995,6 +980,8 @@ def verify_reader_artifacts(reader_root, reader_cfg):
         files = rel_manifest.get('files') or {}
         if not files:
             raise ValueError('Reader release manifest has no file hashes: ' + str(release_json))
+        if 'tools/flow-reader/manage.py' not in files:
+            raise ValueError('Reader release manifest omits manage.py: ' + str(release_json))
         for rel, expected_sha in files.items():
             member = release_dir / rel
             if not member.is_file() or digest(member) != str(expected_sha).lower():
@@ -1002,7 +989,7 @@ def verify_reader_artifacts(reader_root, reader_cfg):
         verified_releases += 1
     if verified_releases < 1:
         raise ValueError('No verified reader release found in ' + str(releases_root))
-    return {'engines': verified_engines, 'releases': verified_releases, 'managePy': manage_py}
+    return {'engines': verified_engines, 'releases': verified_releases}
 
 TAIL_HOSTING_PATCH_SPECS = [
     (
@@ -1485,8 +1472,6 @@ def finalize_reader_migration(reader_services, reader_cfg, target_reader, app, d
         ]
         if reader_cfg.get('engine'):
             cmd.extend(['--engine', str(reader_cfg['engine'])])
-        if reader_cfg.get('browserCompiler'):
-            cmd.extend(['--browser-compiler', str(reader_cfg['browserCompiler'])])
         if entry.get('development'):
             cmd.append('--development')
         if 'semanticCanvases' in entry:

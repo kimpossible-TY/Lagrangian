@@ -63,9 +63,6 @@ def document_request(project: Project, output: Path, *, geometry=None, canvases=
             timestamp=timestamp if timestamp is not None else int(time.time()),
             system_fonts=True if system_fonts is None else system_fonts,
             inputs=tuple(inputs), purpose=purpose, timeout=180 if purpose == "document" else 90)
-        prepare_request = getattr(project.execute, "prepare_request", None)
-        if timestamp is None and system_fonts is None and callable(prepare_request):
-            request = prepare_request(request)
         yield request, work
 
 
@@ -148,22 +145,6 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
                 pre_audited = ("rust", None, fused_rev, fused_audit, fused_audit_sec)
         else:
             result = executor(request)
-        if result.returncode == 0 and result.executor == "browser":
-            retry = getattr(project.execute, "fallback_after_rejection", None)
-            if callable(retry):
-                try:
-                    pre_audited = _audit_artifact(
-                        result.artifact, result.stderr, work, kernel, cancellation,
-                    )
-                    accepted = pre_audited[3]["contentGatePassed"]
-                except (HtmlKernelError, ResidentCompileError):
-                    raise
-                except (AttributeError, UnicodeDecodeError, ValueError, RecursionError):
-                    pre_audited = None
-                    accepted = False
-                if not accepted:
-                    pre_audited = None
-                    result = retry(request)
         if cancellation is not None:
             cancellation.check()
         document_compile_seconds = round(time.monotonic() - compile_started, 3)

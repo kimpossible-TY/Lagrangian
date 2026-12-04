@@ -58,43 +58,35 @@ class RuntimeTests(unittest.TestCase):
         connection.close()
         return result
 
-    def test_managed_implicit_engine_shares_daemon_and_respects_browser_opt_in(self):
+    def test_managed_implicit_engine_shares_daemon(self):
         engine = str(self.work / "installed-flow-engine")
-        assets = str(self.work / "browser-assets")
-        arguments = self.manager.document_arguments.side_effect
-        self.manager.document_arguments.side_effect = lambda profile: [
-            *arguments(profile), "--browser-compiler", assets,
-        ]
-        for enabled in (False, True):
-            with self.subTest(enabled=enabled):
-                self.args.enable_browser_compiler = enabled
-                resident = Mock()
-                with patch("flow_reader.server.cli.ChatAuth", FakeAuth), \
-                        patch("flow_reader.server.cli.resolve_engine", return_value=engine) as resolve, \
-                        patch("flow_reader.server.cli.resolve_compile_executable", return_value=engine) as probe, \
-                        patch("flow_reader.server.cli.ResidentCompileDaemon", return_value=resident) as daemon, \
-                        patch("flow_reader.server.cli.CompilerAssets") as browser, \
-                        patch("flow_reader.server.cli.create_state", side_effect=lambda plan, provider, directory, **_: (
-                            self.factory(plan, provider, directory)
-                        )) as create:
-                    runtime = ReaderRuntime(self.args, self.manager, state_factory=create)
-                    try:
-                        daemon.assert_called_once_with(engine)
-                        self.assertEqual([call.args for call in resolve.call_args_list], [(None,), (None,)])
-                        self.assertEqual([call.args for call in probe.call_args_list], [(engine,), (engine,)])
-                        self.assertEqual([call.args[0].engine for call in create.call_args_list], [engine, engine])
-                        self.assertTrue(all(call.kwargs["compile_daemon"] is resident for call in create.call_args_list))
-                        if enabled:
-                            browser.assert_called_once_with(Path(assets))
-                            self.assertTrue(all(call.kwargs["shared_compiler_assets"] is browser.return_value
-                                                for call in create.call_args_list))
-                        else:
-                            browser.assert_not_called()
-                            self.assertTrue(all(call.args[0].browser_compiler is None
-                                                for call in create.call_args_list))
-                    finally:
-                        runtime.close()
-                resident.close.assert_called_once()
+        resident = Mock()
+        with patch("flow_reader.server.cli.ChatAuth", FakeAuth), \
+                patch("flow_reader.server.cli.resolve_engine", return_value=engine) as resolve, \
+                patch("flow_reader.server.cli.resolve_compile_executable", return_value=engine) as probe, \
+                patch("flow_reader.server.cli.ResidentCompileDaemon", return_value=resident) as daemon, \
+                patch("flow_reader.server.cli.create_state", side_effect=lambda plan, provider, directory, **_: (
+                    self.factory(plan, provider, directory)
+                )) as create:
+            runtime = ReaderRuntime(self.args, self.manager, state_factory=create)
+            try:
+                daemon.assert_called_once_with(engine)
+                self.assertEqual([call.args for call in resolve.call_args_list], [(None,), (None,)])
+                self.assertEqual([call.args for call in probe.call_args_list], [(engine,), (engine,)])
+                self.assertEqual([call.args[0].engine for call in create.call_args_list], [engine, engine])
+                self.assertTrue(all(call.kwargs["compile_daemon"] is resident for call in create.call_args_list))
+            finally:
+                runtime.close()
+        resident.close.assert_called_once()
+
+    def test_server_parser_rejects_retired_device_compiler_flags(self):
+        for mode in ([], ["--managed"]):
+            for flag in (["--browser-compiler", "/unused/assets"], ["--enable-browser-compiler"]):
+                with self.subTest(mode=mode, flag=flag), redirect_stderr(io.StringIO()) as stderr:
+                    with self.assertRaises(SystemExit) as raised:
+                        argument_parser().parse_args(mode + flag)
+                    self.assertEqual(raised.exception.code, 2)
+                    self.assertIn("unrecognized arguments: " + flag[0], stderr.getvalue())
 
     def test_missing_shared_rejects_before_states_or_occupied_legacy_port_binds(self):
         from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler

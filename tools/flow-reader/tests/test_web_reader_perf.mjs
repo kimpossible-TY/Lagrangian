@@ -1906,8 +1906,6 @@ function navigationHarness(initial, ops = {}) {
     const requestAnimationFrame = action => frames.push(action);
     const indexDocument = noop, outlineNavigation = { index: noop };
     const preferences = { key: "flow-reader:book", read: () => null };
-    const compilerPreferences = preferences, compilerLevel = {}, browserCompiler = { setEnabled: noop };
-    const restoreCompilerLevel = noop, appearance = { restore: noop };
     const terminalEditor = { update: noop }, selectionActions = { onDocument: noop, updateActions: noop, connectionChanged: noop };
     const crossProjects = { update: noop, pendingReturn: () => null };
     const sectionCache = new Map(), footnoteSections = new Map(), status = { dataset: {} };

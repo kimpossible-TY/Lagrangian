@@ -12,7 +12,6 @@ import signal
 import threading
 from flow_reader.compiler.execution import CompileCancellation
 from flow_reader.compiler.project import Project
-from flow_reader.server.compiler_assets import CompilerAssets
 from flow_reader.server.state import ReaderState
 from flow_reader.server.http import handler_for, tune_socket
 from flow_reader.server.watch import watch
@@ -49,10 +48,6 @@ def argument_parser():
     parser.add_argument("--package-path", type=Path)
     parser.add_argument("--font-path", type=Path, action="append", default=[])
     parser.add_argument("--compiler", default="typst")
-    parser.add_argument("--browser-compiler", type=Path,
-                        help="Generated WASM compiler directory; uses explicit and bundled fonts for all executors")
-    parser.add_argument("--enable-browser-compiler", action="store_true",
-                        help="Keep browser WASM worker offloading enabled alongside a resident native engine")
     parser.add_argument("--engine", help="Flow engine supporting shared source history (FLOW_ENGINE_PATH or installed engine)")
     parser.add_argument("--semantic-canvases", action="store_true")
     parser.add_argument("--output", type=Path)
@@ -75,7 +70,7 @@ def argument_parser():
     return parser
 
 
-def create_state(args, provider, directory, *, compile_daemon=None, shared_compiler_assets=None):
+def create_state(args, provider, directory, *, compile_daemon=None):
     project = Project(args.root.resolve(), args.entry, args.package_path.resolve(),
                       tuple(args.font_path), args.compiler, args.semantic_canvases,
                       engine=args.engine)
@@ -83,12 +78,11 @@ def create_state(args, provider, directory, *, compile_daemon=None, shared_compi
     source_history = SourceHistoryClient(project, engine=args.engine, change_file=args.change_file)
     if project.engine is None:
         project = replace(project, engine=source_history.engine)
-    browser_compiler = shared_compiler_assets if shared_compiler_assets is not None else args.browser_compiler
     try:
         state = ReaderState(project, args.output.resolve(), args.original_url, args.allow_incomplete,
                             focus_file=args.focus_file, editor_server=args.editor_server, nvim=args.nvim,
                             change_file=args.change_file, source_history=source_history,
-                            browser_compiler=browser_compiler, compile_daemon=compile_daemon,
+                            compile_daemon=compile_daemon,
                             chat_provider=provider, chat_data=directory)
     except BaseException:
         source_history.close()
@@ -148,7 +142,6 @@ class ReaderRuntime:
         provider = ResponsesProvider(self.auth)
         account = HomeAccount(self.auth, provider)
         shared_daemons = {}
-        shared_assets_cache = {}
         default_factory = state_factory is create_state
         for key, plan in plans.items():
             document_prefix(key)
@@ -161,19 +154,7 @@ class ReaderRuntime:
                     daemon = ResidentCompileDaemon(resolved_daemon)
                     shared_daemons[resolved_daemon] = daemon
                     self.stack.callback(daemon.close)
-                if daemon is not None and not (args.enable_browser_compiler or plan.enable_browser_compiler):
-                    effective_plan.browser_compiler = None
-                shared_assets = None
-                if effective_plan.browser_compiler is not None:
-                    bc_key = str(Path(effective_plan.browser_compiler).resolve())
-                    shared_assets = shared_assets_cache.get(bc_key)
-                    if shared_assets is None:
-                        shared_assets = CompilerAssets(effective_plan.browser_compiler)
-                        shared_assets_cache[bc_key] = shared_assets
-                state = create_state(
-                    effective_plan, provider, self.directory,
-                    compile_daemon=daemon, shared_compiler_assets=shared_assets,
-                )
+                state = create_state(effective_plan, provider, self.directory, compile_daemon=daemon)
             else:
                 state = state_factory(plan, provider, self.directory)
             self.stack.callback(state.close)

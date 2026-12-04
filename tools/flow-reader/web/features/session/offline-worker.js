@@ -214,7 +214,6 @@ export function runOfflineWorker(scope, config) {
         path.startsWith("api/assets/"));
     const largeTransfer =
       immutable ||
-      path.startsWith("compiler-assets/") ||
       path.startsWith("api/assets/") ||
       path.startsWith("api/sections/");
     url.search = "";

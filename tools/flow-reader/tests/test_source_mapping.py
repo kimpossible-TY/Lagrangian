@@ -23,7 +23,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from flow_reader.compiler.build import Project, compile_project
 from flow_reader.compiler.execution import CompileResult, local_compile, stop_compile_process
-from flow_reader.compiler.pool import BrowserCompilePool
 from flow_reader.compiler.source_map import SourceCarriers, markup_ranges
 from flow_reader.document.passages import PassageIndex, validate_fragments
 from flow_reader.document.sections import split_document
@@ -438,7 +437,7 @@ class RecoveryCancellationTests(unittest.TestCase):
             process.wait(timeout=5)
         self.processes.clear()
 
-    def deferred_state(self, *, pause=False, timeout=False, browser=False):
+    def deferred_state(self, *, pause=False, timeout=False):
         ready = self.work / "ready.json"
         child_ready = self.work / "child.json"
         child_code = (
@@ -472,7 +471,6 @@ class RecoveryCancellationTests(unittest.TestCase):
         entered, release = threading.Event(), threading.Event()
         requests = []
         project = Project(self.root, Path("main.typ"), self.packages, compiler=str(compiler))
-        pool = BrowserCompilePool(project, lambda: state.dependencies, "fixture")
 
         def execute(request):
             if request.purpose == "source-map":
@@ -484,17 +482,13 @@ class RecoveryCancellationTests(unittest.TestCase):
                     raise subprocess.TimeoutExpired("recovery-fixture", request.timeout)
                 if timeout == "process":
                     request = replace(request, timeout=5)
-                return pool(request)
+                return local_compile(request)
             self.assertIsNone(getattr(request, "cancellation", None))
             return CompileResult(0, "", b"<html><body><p>Hello</p></body></html>",
                                  (str(self.root / "main.typ"),), 0.01)
 
-        execute.prepare_request = pool.prepare_request
         state = ReaderState(replace(project, execute=execute), self.work / "output", "", False,
                             source_map_retry_delay=0.01)
-        state.compiler_pool = pool
-        if browser:
-            pool.register("fixture")
 
         timer = None
 
@@ -529,22 +523,6 @@ class RecoveryCancellationTests(unittest.TestCase):
         self.assertIn(b"Hello", state.document)
         self.assertEqual(gzip.decompress(state.compressed), state.document)
         self.assertEqual(json.loads(state.manifest_json), state.bundle.manifest)
-
-    def test_republication_cancels_queued_browser_recovery(self):
-        state, timer, ready, release, requests = self.deferred_state(browser=True)
-        pool = state.compiler_pool
-        with pool.condition:
-            self.assertTrue(pool.condition.wait_for(lambda: bool(pool.jobs), 2),
-                            "Recovery never reached the browser queue")
-        state.load_result(state.source_stamp)
-        timer.join(2)
-        self.assertFalse(timer.is_alive(), "Browser recovery survived cancellation")
-        self.assertFalse(pool.jobs)
-        event, = (event for event in pool.status()["history"] if event["executor"] == "browser")
-        self.assertEqual(event["status"], "cancelled")
-        self.assertTrue(pool.available())
-        self.assertEqual(self.spawn.call_count, 0)
-        self.assert_single_attempt(state, requests)
 
     def test_source_map_attempted_stays_bounded_across_repeated_publications(self):
         from flow_reader.compiler.inputs import source_signature
@@ -623,9 +601,6 @@ class RecoveryCancellationTests(unittest.TestCase):
         self.assertFalse(timer.is_alive(), "Cancelled recovery thread did not finish")
         self.assertEqual(state.revision, revision)
         self.assertEqual(state.document, document)
-        event, = [event for event in state.compiler_pool.history if event["executor"] == "server"]
-        self.assertEqual(event["status"], "cancelled")
-        self.assertNotIn("failure", event)
         self.assert_single_attempt(state, requests)
 
     def test_compile_stops_running_recovery_process_group(self):
@@ -683,8 +658,6 @@ class RecoveryCancellationTests(unittest.TestCase):
         self.assertFalse(timer.is_alive(), "Local process timeout did not finish")
         self.poll(lambda: all(self.gone(pid) for pid in pids),
                   f"Timeout left recovery child/grandchild running: {pids}")
-        event, = [event for event in state.compiler_pool.history if event["executor"] == "server"]
-        self.assertEqual((event["status"], event["failure"]), ("failed", "timeout"))
         self.assert_single_attempt(state, requests, expected_status="unavailable")
 
     def test_cancel_during_start_terminates_before_cancel_returns(self):
@@ -772,13 +745,7 @@ class CompiledSourceMappingTests(unittest.TestCase):
         self.entry.write_text(source)
         entered, release = threading.Event(), threading.Event()
         recovery_requests = []
-        prepared_requests = []
         document_requests = []
-
-        def prepare_request(request):
-            request = replace(request, timestamp=1700000000 + len(prepared_requests), system_fonts=False)
-            prepared_requests.append(request)
-            return request
 
         def execute(request):
             if request.purpose == "document":
@@ -787,7 +754,6 @@ class CompiledSourceMappingTests(unittest.TestCase):
                 self.assertFalse(state.compiling)
                 self.assertEqual(request.timestamp, document_requests[-1].timestamp)
                 self.assertEqual(request.system_fonts, document_requests[-1].system_fonts)
-                self.assertEqual(len(prepared_requests), len(document_requests))
                 call_index = len(recovery_requests)
                 recovery_requests.append(request)
                 if call_index == 0:
@@ -805,7 +771,6 @@ class CompiledSourceMappingTests(unittest.TestCase):
                     b"</body>", b"<p>Additional unmapped output.</p></body>"))
             return result
 
-        execute.prepare_request = prepare_request
         state = ReaderState(replace(self.project, execute=execute), self.work / "output", "", False,
                             source_map_retry_delay=delay)
         def cleanup():
@@ -824,7 +789,6 @@ class CompiledSourceMappingTests(unittest.TestCase):
         self.assertEqual(state.public()["sourceMapStatus"], "pending")
         self.assertEqual(state.report["compileInputs"], {
             "timestamp": document_requests[-1].timestamp, "systemFonts": False})
-        self.assertEqual(len(prepared_requests), len(document_requests))
         self.assertIsNotNone(state.source_map_timer)
         return state, entered, release, state.source_map_timer, recovery_requests
 
