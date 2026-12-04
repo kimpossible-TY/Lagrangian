@@ -1234,3 +1234,8 @@ The incremental Reader live revisions and offline snapshots correction registers
 `7824754fb3f33069a894c109cb7e1445e59652d4` →
 `a461699cc97da2d219c010fce728a993e12927b6`.
 apply stable live blocks and cache only changed immutable sections
+
+The extracted SVG layout correction registers two paths from
+`cc86d2ca37fb0bf053be28275923587a8b60a8f3` →
+`502c9375a97ee1e7e9e8085e370a3ec7bebe1512`.
+The native importer preserves compiler dimensions and placement for SVG images delivered through a section asset or a data URI.

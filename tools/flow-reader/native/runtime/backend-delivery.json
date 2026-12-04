@@ -5784,6 +5784,22 @@
             "sha256": "21213c950789e0374815f2c3e7b12fc2f9c2c8212f72610f075d5744aa4ac5c4"
           }
         ]
+      },
+      {
+        "revision": "502c9375a97ee1e7e9e8085e370a3ec7bebe1512",
+        "baseRevision": "cc86d2ca37fb0bf053be28275923587a8b60a8f3",
+        "files": [
+          {
+            "path": "tests/flow-app/native-reader-app/test_contract.py",
+            "baseSHA256": "522ac215b558b043aa5e5cf8ca71e36a9d9100b65795bcc947a229b737212159",
+            "sha256": "8f82824349a85d678f266847ed0a724ef6d09a94981cd5b715a407e274bb09ee"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/document/native_document.py",
+            "baseSHA256": "2dcbac40fb244a3e82bdefb82b0b35eb36d477d16c5e6ff9bcb751c104f403fd",
+            "sha256": "9a086a3ea8e276af0d13ab1884858bbcba0d17d7e9f6aa9095e194c951193668"
+          }
+        ]
       }
     ]
   }
