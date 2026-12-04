@@ -14,9 +14,11 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.request
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 _SCRIPTS = Path(__file__).resolve().parent
@@ -568,11 +570,26 @@ def install_engine_payload(repo, run_id, dest, record=None):
     incoming.rmdir()
     try:
         with tempfile.TemporaryDirectory(prefix='flow-engine-download-') as tmp:
-            download = Path(tmp) / 'artifact'
-            download.mkdir()
-            download_engine_artifact(repo, run_id, download)
-            native_delivery_artifact.unpack(download, incoming, repository=repo, run_id=run_id,
-                head=record['headSha'] if record else None)
+            work = Path(tmp)
+            incremental = False
+            if record is not None:
+                try:
+                    incremental = native_delivery_artifact.fetch_incremental(
+                        repo, record, dest, incoming, work, _actions_gh)
+                except (OSError, ValueError, RuntimeError, tarfile.TarError, zipfile.BadZipFile,
+                        subprocess.CalledProcessError) as error:
+                    if incoming.exists():
+                        shutil.rmtree(incoming)
+                    print(f'Native delta unavailable ({type(error).__name__}); downloading full artifact',
+                          file=sys.stderr)
+            if incremental:
+                print('Reused cached native delivery bytes', file=sys.stderr)
+            else:
+                download = work / 'artifact'
+                download.mkdir()
+                download_engine_artifact(repo, run_id, download)
+                native_delivery_artifact.unpack(download, incoming, repository=repo, run_id=run_id,
+                    head=record['headSha'] if record else None)
             # Raw archive/inventory authentication precedes engine-only normalization/probes.
             verify_engine_payload(incoming)
         engine = incoming / 'flow-engine'

@@ -78,6 +78,135 @@ class NativeArtifactTests(unittest.TestCase):
         self.assertEqual((restored/'Lagrangian.app/internal').readlink(),Path('bin'))
         self.assertEqual((restored/'Lagrangian.app/.hidden').read_bytes(),b'never omitted')
 
+    def test_incremental_recreates_full_transport_from_prior_run(self):
+        cache = self.root / 'cache'
+        cache.mkdir()
+        base = cache / '17'
+        artifact.unpack(self.output, base, repository='fixture/repo', run_id='17', head=self.head)
+        (base / 'flow-engine').chmod(0o755)
+        app = self.payload / 'Lagrangian.app'
+        (app / 'bin/native').write_bytes(b'updated signed bytes')
+        (app / '.hidden').unlink()
+        (app / '.moved').write_bytes(b'never omitted')
+        (app / '.moved').chmod(0o640)
+        full = self.root / 'target'
+        target_record = {'databaseId': 18, 'headSha': 'b' * 40}
+        artifact.pack(self.payload, full, repository='fixture/repo', run_id='18',
+                      head=target_record['headSha'])
+        index = self.root / 'published-index'
+        delta = self.root / artifact.DELTA
+
+        def producer_gh(args):
+            if args[:2] == ['run', 'list']:
+                return json.dumps([{'databaseId': 17, 'headSha': self.head}])
+            shutil.copyfile(self.output / artifact.MANIFEST,
+                            Path(args[-1]) / artifact.MANIFEST)
+            return ''
+
+        artifact.prepare_incremental_publication(full, index, delta, 'fixture/repo', 'main', producer_gh)
+        self.assertEqual((index / artifact.BASE_RUN).read_text().strip(), '17')
+        with zipfile.ZipFile(delta) as received:
+            self.assertEqual(len(received.namelist()), 1)
+
+        def fetch_gh(args):
+            if args[args.index('--name') + 1] == artifact.INDEX_ARTIFACT:
+                shutil.copytree(index, args[-1])
+            else:
+                Path(args[-1]).mkdir()
+                shutil.copyfile(delta, Path(args[-1]) / artifact.DELTA)
+
+        scratch = self.root / 'scratch'
+        scratch.mkdir()
+        incoming = cache / '.incoming'
+        self.assertTrue(artifact.fetch_incremental('fixture/repo', target_record, cache / '18',
+                                                   incoming, scratch, fetch_gh))
+        self.assertEqual(artifact.inventory(incoming, cached=True), artifact.inventory(self.payload))
+        self.assertEqual((incoming / artifact.CACHE / artifact.ARCHIVE).read_bytes(),
+                         (full / artifact.ARCHIVE).read_bytes())
+        self.assertEqual((base / 'Lagrangian.app' / 'bin/native').read_bytes(), b'signed-bytes fixture')
+
+        engine = base / 'flow-engine'
+        engine.write_bytes(b'bad' + engine.read_bytes()[3:])
+        corrupt_scratch = self.root / 'corrupt-scratch'
+        corrupt_scratch.mkdir()
+        with self.assertRaisesRegex(ValueError, 'archiveSHA256 mismatch'):
+            artifact.fetch_incremental('fixture/repo', target_record, cache / '18',
+                                       cache / '.corrupt', corrupt_scratch, fetch_gh)
+        self.assertFalse((cache / '.corrupt').exists())
+
+    def test_published_inventory_authenticates_cached_app_without_full_download(self):
+        spec = importlib.util.spec_from_file_location('indexed_consumer_package', ROOT / 'scripts/flow-app.py')
+        package = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(package)
+        consumer = package.native_delivery_consumer
+        engine = self.payload / 'flow-engine'
+        manifest = self.output / artifact.MANIFEST
+        payload = self.payload / 'Lagrangian.app/Contents/Resources/native-reader'
+        payload.mkdir(parents=True)
+        (payload / 'delivery-manifest.json').write_text('{}')
+        receipt = dict.fromkeys(consumer.FIELDS)
+        receipt.update(schemaVersion=2, repository='fixture/repo', runId='17',
+                       runHeadSHA=self.head, enginePath=str(engine),
+                       transport={'manifestSHA256': reader_bundle.file_digest(manifest)})
+        (engine.parent / consumer.CONTEXT).write_text(json.dumps(receipt))
+        owner = Mock()
+        owner.read.return_value = receipt
+
+        def require(condition, message):
+            if not condition:
+                raise ValueError(message)
+
+        owner.require.side_effect = require
+
+        class AppReached(Exception):
+            pass
+
+        record = {'databaseId': 17, 'headSha': self.head}
+        with patch.object(package, 'github_repo', return_value='fixture/repo'), \
+             patch.object(package, 'capture', return_value=self.head), \
+             patch.object(package, 'delivery_module', return_value=owner), \
+             patch.object(consumer.flow_engine_runs, 'select_run', return_value=record), \
+             patch.object(consumer, 'context', return_value=receipt), \
+             patch.object(artifact, 'download_index', return_value=manifest), \
+             patch.object(package, 'download_engine_artifact') as full_download, \
+             patch.object(package, 'validate', side_effect=AppReached) as validate:
+            with self.assertRaises(AppReached), consumer.consume(package, engine):
+                self.fail('Expected validation of cached application')
+            validate.assert_called_once_with(self.payload / 'Lagrangian.app')
+            manifest.write_bytes(manifest.read_bytes() + b' ')
+            with self.assertRaisesRegex(ValueError, 'exact run inventory'), consumer.consume(package, engine):
+                self.fail('Expected refusal of mismatched inventory')
+            full_download.assert_not_called()
+            self.assertEqual(validate.call_count, 1)
+
+    def test_failed_incremental_fetch_uses_full_transport_before_engine_probe(self):
+        spec = importlib.util.spec_from_file_location('fallback_update_package', ROOT / 'scripts/flow-app.py')
+        package = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(package)
+        record = {'databaseId': 17, 'headSha': self.head}
+        dest = self.root / 'cache' / '17'
+
+        def incremental_failure(repo, record, dest, incoming, scratch, gh):
+            incoming.mkdir()
+            (incoming / 'incomplete').touch()
+            raise ValueError('archiveSHA256 mismatch')
+
+        def full_download(repo, run_id, download):
+            shutil.copytree(self.output, download, dirs_exist_ok=True)
+
+        with patch.object(artifact, 'fetch_incremental', side_effect=incremental_failure), \
+             patch.object(package, 'download_engine_artifact', side_effect=full_download) as download, \
+             patch.object(package, 'verify_engine_payload', return_value='fixture-engine'), \
+             patch.object(package, 'clear_quarantine'), \
+             patch.object(package, 'resolve_engine') as probe:
+            package.install_engine_payload('fixture/repo', '17', dest, record)
+        download.assert_called_once()
+        self.assertFalse((dest / 'incomplete').exists())
+        self.assertEqual((dest / 'flow-engine').read_bytes(), (self.payload / 'flow-engine').read_bytes())
+        self.assertTrue((dest / artifact.CONTEXT).is_file())
+        if sys.platform == 'darwin':
+            self.assertEqual(probe.call_count, 1)
+
     def test_archive_tamper_missing_legacy_and_mixed_flat_do_not_fallback(self):
         for name in ['tamper','missing','legacy','mixed']:
             with self.subTest(name=name):

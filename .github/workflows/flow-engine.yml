@@ -198,6 +198,39 @@ jobs:
           if-no-files-found: error
           compression-level: 6
 
+      - name: Prepare incremental native delivery
+        id: native_delta_preparation
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DELIVERY_BRANCH: ${{ github.ref_name }}
+        run: |
+          python3 scripts/native_delivery_artifact.py dist/flow-engine-darwin-arm64 dist/flow-native-inventory dist/files.zip \
+            --repository "$GITHUB_REPOSITORY" --branch "$DELIVERY_BRANCH"
+
+      - name: Upload native delivery inventory
+        id: native_inventory
+        if: steps.native_delta_preparation.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: flow-native-inventory
+          path: dist/flow-native-inventory/
+          retention-days: 30
+          if-no-files-found: error
+          compression-level: 6
+
+      - name: Upload native delivery delta
+        if: ${{ steps.native_inventory.outcome == 'success' && hashFiles('dist/files.zip') != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: flow-native-delta
+          path: dist/files.zip
+          retention-days: 30
+          if-no-files-found: error
+          compression-level: 0
+
       - name: Upload engine input hash
         uses: actions/upload-artifact@v4
         with:
