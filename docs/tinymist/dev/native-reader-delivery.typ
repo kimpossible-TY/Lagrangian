@@ -1244,8 +1244,3 @@ The server font parity test correction registers 1 paths from
 `7de438fd1834c7c591619e77ce3f30e564df4903` →
 `182567d4ac77737335e423c0c95cc4fd18eafcd4`.
 Deferred source mapping checks the saved compile inputs against the server's document request.
-
-The historical Reader rollback migration correction registers 0 paths from
-`9e3b4ac9ad4b3b891dcc97fb2f1a0ba6db91a63e` →
-`7645ccf0c722984cd4a8bb2688b500b931d383d7`.
-Migration verifies every file hash and accepts older rollback artifacts when an installed release includes the Reader manager.
