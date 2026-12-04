@@ -44,11 +44,11 @@ test('auto proof follows active beat, manual collapse lasts until departure, man
   const otherId = idFor(index, 'other'), nextId = idFor(index, 'next');
   assert.equal(expansion.isExpanded(beatId), false);
   expansion.syncActive(stepId, index);
-  assert.deepEqual([...expansion.autoExpandedBeatIds], [beatId]);
+  assert.deepEqual([...expansion.autoExpandedIds], [beatId]);
   assert.equal(expansion.isExpanded(otherId), false);
-  expansion.toggle(beatId);
+  expansion.toggle(beatId, index);
   expansion.syncActive(stepId, index);
-  assert.equal(expansion.manuallyCollapsedBeatIds.has(beatId), true);
+  assert.equal(expansion.manuallyCollapsedIds.has(beatId), true);
   assert.equal(expansion.isExpanded(beatId), false);
   expansion.syncActive(nextId, index);
   assert.equal(expansion.isExpanded(otherId), true);
@@ -56,10 +56,10 @@ test('auto proof follows active beat, manual collapse lasts until departure, man
   assert.equal(expansion.isExpanded(beatId), true);
   expansion.syncActive(null, index);
   assert.equal(expansion.isExpanded(beatId), false);
-  expansion.toggle(beatId);
+  expansion.toggle(beatId, index);
   expansion.syncActive(nextId, index);
   assert.equal(expansion.isExpanded(beatId), true);
-  expansion.toggle(beatId);
+  expansion.toggle(beatId, index);
   assert.equal(expansion.isExpanded(beatId), false);
 });
 
@@ -68,9 +68,9 @@ test('nested beats own their children and leaf beats never auto-expand', () => {
   const index = buildFlowIndex({ files: [{ sections: [{ nodes: [node('root', 'beat', [1, 9], [], [nested]), node('leaf', 'beat', [10, 10], [])] }] }] });
   const expansion = new FlowExpansionState();
   expansion.syncActive(idFor(index, 'deep'), index);
-  assert.deepEqual([...expansion.autoExpandedBeatIds], [idFor(index, 'nested'), idFor(index, 'root')]);
+  assert.deepEqual([...expansion.autoExpandedIds], [idFor(index, 'nested'), idFor(index, 'root')]);
   expansion.syncActive(idFor(index, 'leaf'), index);
-  assert.equal(expansion.autoExpandedBeatIds.size, 0);
+  assert.equal(expansion.autoExpandedIds.size, 0);
 });
 
 test('duplicate extractor IDs stay isolated across files, sections and recursive paths', () => {
@@ -98,7 +98,7 @@ test('duplicate extractor IDs stay isolated across files, sections and recursive
     assert.equal(index.parentBeatById.get(step.indexId), beat.indexId);
     expansion.syncActive(step.indexId, index);
     assert.deepEqual(beats.map((b) => expansion.isExpanded(b.indexId)), beats.map((b) => b === beat));
-    expansion.toggle(beat.indexId);
+    expansion.toggle(beat.indexId, index);
     assert.equal(expansion.isExpanded(beat.indexId), false);
   }
   assert.equal(JSON.stringify(duplicatePayload), before);
@@ -114,14 +114,14 @@ test('nested ancestor collapse overrides expire only on departure from each subt
   sync('deep');
   assert.equal(expansion.isExpanded(rootId), true);
   assert.equal(expansion.isExpanded(nestedId), true);
-  expansion.toggle(rootId);
-  expansion.toggle(nestedId);
+  expansion.toggle(rootId, index);
+  expansion.toggle(nestedId, index);
   sync('deep');
   assert.equal(expansion.isExpanded(rootId), false);
   assert.equal(expansion.isExpanded(nestedId), false);
   sync('sibling');
   assert.equal(expansion.isExpanded(rootId), false, 'still inside root subtree');
-  assert.equal(expansion.manuallyCollapsedBeatIds.has(nestedId), false, 'left nested subtree');
+  assert.equal(expansion.manuallyCollapsedIds.has(nestedId), false, 'left nested subtree');
   sync('deep');
   assert.equal(expansion.isExpanded(rootId), false);
   assert.equal(expansion.isExpanded(nestedId), true);
@@ -130,6 +130,43 @@ test('nested ancestor collapse overrides expire only on departure from each subt
   sync('deep');
   assert.equal(expansion.isExpanded(rootId), true);
   assert.equal(expansion.isExpanded(nestedId), true);
+});
+
+test('nested proof containers share expansion, collapse pruning and manual intent with beats', () => {
+  const deep = node('deep', 'proof_step', [4, 5], []);
+  const inner = node('inner', 'proof_step', [3, 6], [], [deep]);
+  const branch = node('branch', 'proof_step', [2, 8], [], [inner, node('sibling', 'proof_step', [7, 7], [])]);
+  const root = node('root', 'beat', [1, 9], [], [branch, node('outside', 'proof_step', [8, 9], [])]);
+  const index = buildFlowIndex({ files: [{ sections: [{ nodes: [root, other] }] }] });
+  const expansion = new FlowExpansionState();
+  const rootId = idFor(index, 'root'), branchId = idFor(index, 'branch'), innerId = idFor(index, 'inner');
+  const sync = (id) => expansion.syncActive(idFor(index, id), index);
+  sync('deep');
+  assert.deepEqual([...expansion.autoExpandedIds], [innerId, branchId, rootId]);
+  expansion.toggle(branchId, index);
+  expansion.toggle(innerId, index);
+  sync('deep');
+  assert.equal(expansion.isExpanded(branchId), false);
+  assert.equal(expansion.isExpanded(innerId), false);
+  sync('sibling');
+  assert.equal(expansion.manuallyCollapsedIds.has(branchId), true, 'still inside branch');
+  assert.equal(expansion.manuallyCollapsedIds.has(innerId), false, 'left inner subtree');
+  sync('deep');
+  assert.equal(expansion.isExpanded(innerId), true);
+  assert.equal(expansion.isExpanded(branchId), false);
+  sync('outside');
+  assert.equal(expansion.manuallyCollapsedIds.size, 0);
+  sync('deep');
+  assert.equal(expansion.isExpanded(branchId), true, 'return auto-expands proof branch again');
+  sync('next');
+  expansion.toggle(innerId, index);
+  sync('outside');
+  assert.equal(expansion.isExpanded(innerId), true, 'manual expansion survives departure');
+  expansion.toggle(innerId, index);
+  assert.equal(expansion.isExpanded(innerId), false);
+  expansion.toggle(idFor(index, 'deep'), index);
+  expansion.toggle('missing', index);
+  assert.equal(expansion.manuallyExpandedIds.size, 0, 'leaves and unknown IDs cannot expand');
 });
 
 const text = (value) => ({ type: 'text', value });
