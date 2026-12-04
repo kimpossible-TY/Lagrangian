@@ -1240,7 +1240,7 @@ The extracted SVG layout correction registers two paths from
 `502c9375a97ee1e7e9e8085e370a3ec7bebe1512`.
 The native importer preserves compiler dimensions and placement for SVG images delivered through a section asset or a data URI.
 
-The Reader device compiler retirement after the extracted SVG layout correction correction registers 55 paths from
+The compiler exit correction registers two paths from
 `a892222960fff06bd77a01b72b6e881ceb378a06` →
-`f7db7de016ed270ae882fdf3ad2298941b644956`.
-The HTML Reader delegates Typst document compilation to the host. The extracted SVG layout correction remains in the earlier delivery inventory.
+`269f0cf63fa76994589f0b8e7714b686132f929b`.
+After a denied group signal the Reader waits briefly for an exiting compiler before reporting cleanup failure.

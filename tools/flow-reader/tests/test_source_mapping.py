@@ -16,7 +16,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -374,8 +374,30 @@ class SourceExcerptTests(unittest.TestCase):
             self.assertEqual(validated['suffix'], ', limit')
 
 
+class CompileProcessExitTests(unittest.TestCase):
+    def test_group_signal_denied_while_leader_exits(self):
+        process = Mock(pid=123)
+        process.poll.return_value = None
+        process.wait.side_effect = [subprocess.TimeoutExpired("compiler", 0.15), -signal.SIGTERM, -signal.SIGTERM]
+
+        with patch("flow_reader.compiler.execution.os.killpg", side_effect=[None, PermissionError()]) as send:
+            stop_compile_process(process, grace_seconds=0.15)
+
+        self.assertEqual(send.call_args_list, [call(123, signal.SIGTERM), call(123, signal.SIGKILL)])
+        self.assertEqual(process.wait.call_args_list, [call(timeout=0.15), call(timeout=1), call(timeout=3)])
+
+    def test_group_signal_denial_propagates_if_leader_stays_alive(self):
+        process = Mock(pid=123)
+        process.poll.return_value = None
+        process.wait.side_effect = subprocess.TimeoutExpired("compiler", 1)
+
+        with patch("flow_reader.compiler.execution.os.killpg", side_effect=PermissionError("group signal denied")):
+            with self.assertRaisesRegex(PermissionError, "group signal denied"):
+                stop_compile_process(process)
+
+
 class RecoveryCancellationTests(unittest.TestCase):
-    """Hermetic recovery ownership, through the real build/pool/local executor."""
+    """Hermetic recovery ownership through document build and local execution."""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="recovery-cancel-")
