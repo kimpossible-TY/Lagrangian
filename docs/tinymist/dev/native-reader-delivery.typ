@@ -1244,3 +1244,8 @@ The compiler exit correction registers two paths from
 `a892222960fff06bd77a01b72b6e881ceb378a06` →
 `269f0cf63fa76994589f0b8e7714b686132f929b`.
 After a denied group signal the Reader waits briefly for an exiting compiler before reporting cleanup failure.
+
+The Reader device compiler retirement after the macOS compiler exit correction correction registers 55 paths from
+`d3b0999e05ee414c434e8a9064bd13def8b3c603` →
+`0152ab9adfe4bca6da8b6133e4029edf93db807f`.
+The HTML Reader delegates Typst document compilation to the host. Delivery preserves the extracted SVG layout and compiler exit corrections.

@@ -7,8 +7,6 @@ import { ReaderActivity } from "./features/session/activity.js";
 import { ReaderRecovery, sameSnapshot, sameSession } from "./features/session/recovery.js";
 import { ReaderTransport, mapConcurrent } from "./features/session/transport.js";
 import { OfflineReader } from "./features/session/offline.js";
-import { BrowserCompilerClient } from "./compiler/client.js";
-import { compilerDiagnostics } from "./compiler/diagnostics.js";
 import { createReadingPosition } from "./features/navigation/reading-position.js";
 import { MathDecorations } from "./rendering/math/decorations.js";
 import { GraphicalAnnotations } from "./rendering/graphics/annotations.js";
@@ -57,7 +55,6 @@ readingSettings(
 );
 let gestures = null;
 const preferences = new DocumentStorage(`flow-reader:${location.pathname}`);
-const compilerPreferences = new DocumentStorage(preferences.key);
 let revision = null;
 let pending = null;
 let pendingNavigation = null;
@@ -75,55 +72,6 @@ let serverState = null;
 let disposed = false;
 let awaitingEntryChange = false;
 const transport = new ReaderTransport();
-const compilerLevel = document.querySelector("#reader-compute-level");
-const showCompilerLevel = () => {
-  const high = compilerLevel.value === "1";
-  const name = high ? "High" : "Low";
-  document.querySelector("#reader-compute-value").value = name;
-  compilerLevel.setAttribute("aria-valuetext", name);
-  document.querySelector("#reader-compute-description").textContent = compilerLevel.disabled
-    ? "이 뷰어에서는 서버가 문서를 계산합니다."
-    : high
-      ? "이 기기의 로컬 컴파일러로 문서 계산을 돕습니다. 큰 문서는 메모리와 배터리를 많이 사용할 수 있습니다."
-      : "문서 컴파일은 서버에 맡기고, 이 기기에서는 수식·그림을 화면에 맞춥니다.";
-};
-const browserCompiler = new BrowserCompilerClient({
-  changed(state) {
-    document.querySelector("#reader-compiler-status").textContent = !browserCompiler.enabled
-      ? "Low · 이 기기의 로컬 컴파일러를 사용하지 않습니다."
-      : {
-          loading: "이 기기의 문서 계산을 준비하고 있습니다.",
-          ready: "이 화면이 열려 있는 동안 문서 계산을 도울 수 있습니다.",
-          working: "이 기기에서 문서를 계산하고 있습니다.",
-          retrying: "문서 계산 연결을 다시 시도합니다.",
-          unavailable: "서버에서 기기 계산을 사용하도록 설정하지 않았습니다.",
-          idle: "이 기기의 문서 계산이 쉬고 있습니다.",
-        }[state];
-  },
-});
-function restoreCompilerLevel() {
-  compilerLevel.value =
-    !compilerLevel.disabled && compilerPreferences.read("compiler-enabled", false) === true
-      ? "1"
-      : "0";
-  showCompilerLevel();
-}
-
-function updateCompilerAvailability(enabled) {
-  compilerLevel.disabled = !enabled;
-  document.querySelector("#reader-compiler-diagnostics").hidden = !enabled;
-  restoreCompilerLevel();
-  browserCompiler.setEnabled(compilerLevel.value === "1");
-}
-
-restoreCompilerLevel();
-const diagnostics = compilerDiagnostics(browserCompiler, compilerPreferences);
-compilerLevel.addEventListener("input", () => {
-  showCompilerLevel();
-  const high = compilerLevel.value === "1";
-  compilerPreferences.write("compiler-enabled", high);
-  browserCompiler.setEnabled(high);
-});
 let activity;
 const updateButton = document.querySelector("#reader-apply-update");
 const offline = new OfflineReader({
@@ -571,16 +519,6 @@ function renderDocument(html, nextManifest, section, options) {
     preferences.key = documentStorageKey;
     appearance.restore();
   }
-  // Older builds wrote this choice under the document key after mounting.
-  // Restore it before offering capacity; newer explicit viewer choices win.
-  const legacyCompilerChoice = preferences.read("compiler-enabled");
-  if (
-    compilerPreferences.read("compiler-enabled") === undefined &&
-    typeof legacyCompilerChoice === "boolean"
-  )
-    compilerPreferences.write("compiler-enabled", legacyCompilerChoice);
-  restoreCompilerLevel();
-  browserCompiler.setEnabled(compilerLevel.value === "1");
   sections.reset(manifest, section, html);
   indexDocument();
   mathematics.sync();
@@ -1009,9 +947,7 @@ window.addEventListener("pagehide", (event) => {
   savePosition();
   if (!event.persisted) {
     disposed = true;
-    browserCompiler.dispose();
     offline.dispose();
-    diagnostics.dispose();
     gestures.dispose();
     toolbarVisibility.dispose();
     clearTimeout(saveTimer);
@@ -1130,8 +1066,6 @@ async function refresh(signal, current, pushedState) {
     }
     if (pending && !sameSession(pending, state)) pending = null;
   }
-  if (state.browserCompilerEnabled !== serverState?.browserCompilerEnabled)
-    updateCompilerAvailability(state.browserCompilerEnabled !== false);
   serverState = state;
   crossProjects.update();
   activity.state.update(state);

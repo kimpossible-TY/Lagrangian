@@ -1,16 +1,13 @@
 """Reader HTTP protocol and explicit immutable asset delivery."""
 import gzip
 import hashlib
-import inspect
 import socket
-import zlib
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler
 import json
 import time
 from urllib.parse import parse_qs, urlsplit, unquote
 from flow_reader.resources import READER_ROOT as HERE
-from flow_reader.compiler.pool import checked_known_digests
 from flow_reader.errors import RevisionChanged
 from flow_reader.services.editor_sync import UNSPECIFIED_EDITOR
 from flow_reader.server.assets import reader_assets
@@ -24,7 +21,6 @@ COMPRESSIBLE_STATIC_SUFFIXES = frozenset({".js", ".css", ".html", ".webmanifest"
 EVENT_KEEPALIVE_SECONDS = 15.0
 EVENT_LIFETIME_SECONDS = 55.0
 EVENT_SHARED_CHECK_SECONDS = 0.25
-MAX_COMPILER_RESULT = 90 * 1024 * 1024
 
 
 def reject_get_body(handler):
@@ -117,36 +113,10 @@ def tune_socket(connection):
             pass
 
 
-class RequestTooLarge(ValueError):
-    pass
-
-
-def read_json_body(stream, length, encoding, limit):
-    """Bound both input reads and decompressor output, rejecting extra members."""
-    if encoding != "gzip":
-        data = stream.read(length)
-        if len(data) != length:
-            raise ValueError("Truncated request")
-        return json.loads(data)
-    inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
-    data = bytearray()
-    remaining = length
-    read_chunk = getattr(stream, "read1", stream.read)
-    try:
-        while remaining:
-            chunk = read_chunk(min(65536, remaining))
-            if not chunk:
-                raise ValueError("Truncated gzip")
-            remaining -= len(chunk)
-            data.extend(inflater.decompress(chunk, limit + 1 - len(data)))
-            if len(data) > limit or inflater.unconsumed_tail:
-                raise RequestTooLarge("Expanded request too large")
-            if inflater.unused_data:
-                raise ValueError("Trailing gzip data")
-        if not inflater.eof:
-            raise ValueError("Truncated gzip")
-    except zlib.error as error:
-        raise ValueError("Malformed gzip") from error
+def read_json_body(stream, length):
+    data = stream.read(length)
+    if len(data) != length:
+        raise ValueError("Truncated request")
     return json.loads(data)
 
 
@@ -175,8 +145,6 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
     cross_project = (CrossProjectPreviewService(state, peer_lookup, allowed_origin=public_url)
                      if state is not None else None)
     native_posts = {"/api/native-action", "/api/native-chat", "/api/native-editor"}
-    compiler_pool = getattr(state, "compiler_pool", None)
-    compiler_assets = getattr(state, "compiler_assets", None)
     compiler_actions = {"/api/compiler/" + action for action in
                         ("register", "heartbeat", "poll", "release", "result", "diagnose")}
     chat_actions = {"/api/chat/" + action for action in
@@ -220,22 +188,19 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                 return self.respond(b"Origin does not match the reader", "text/plain", 403)
             if path in chat_actions and not origin:
                 return self.respond(b"Reader origin is required", "text/plain", 403)
-            if path in compiler_actions and not compiler_pool:
+            if path in compiler_actions:
                 return self.respond(b"Browser compilation is disabled", "text/plain", 503)
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 return self.respond(b"Expected application/json", "text/plain", 415)
             try:
                 if len(self.headers.get_all("Content-Length", [])) != 1 or self.headers.get("Transfer-Encoding"):
                     raise ValueError("Invalid request framing")
-                encodings = self.headers.get_all("Content-Encoding", [])
-                encoding = encodings[0].strip().lower() if len(encodings) == 1 else ""
-                if encodings and (len(encodings) != 1 or encoding != "gzip" or path != "/api/compiler/result"):
+                if self.headers.get_all("Content-Encoding"):
                     return self.respond(b"Unsupported content encoding", "text/plain", 415)
                 length = int(self.headers.get("Content-Length", "0"))
-                limit = MAX_COMPILER_RESULT if path == "/api/compiler/result" else 262144
-                if not 0 < length <= limit:
+                if not 0 < length <= 262144:
                     return self.respond(b"Invalid request size", "text/plain", 413)
-                request = read_json_body(self.rfile, length, encoding, limit)
+                request = read_json_body(self.rfile, length)
                 self.body_consumed = True
                 if not isinstance(request, dict):
                     raise ValueError("Expected a JSON object")
@@ -278,42 +243,6 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                         result = chat.open(request)
                     else:
                         result = chat.mutate(request, action)
-                elif path in compiler_actions:
-                    if path == "/api/compiler/register":
-                        result = compiler_pool.register(request.get("engine"), request.get("name", "Browser"),
-                                                        request.get("recovery"), request.get("diagnosticsVersion", 0))
-                    else:
-                        worker = request.get("worker")
-                        if not isinstance(worker, str) or len(worker) > 128:
-                            raise ValueError("Invalid worker identity")
-                        if path == "/api/compiler/diagnose":
-                            result = state.compiler_diagnostics.start(worker, request.get("mode"))
-                        elif path == "/api/compiler/poll":
-                            known = request.get("knownDigests")
-                            if "knownDigests" in request:
-                                if not isinstance(known, list):
-                                    raise ValueError("Invalid known digests")
-                                known = checked_known_digests(known)
-                            try:
-                                parameters = inspect.signature(compiler_pool.poll).parameters
-                            except (TypeError, ValueError):
-                                parameters = {}
-                            parameter = parameters.get("known_digests")
-                            supports_known = ((parameter is not None and parameter.kind != inspect.Parameter.POSITIONAL_ONLY)
-                                              or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()))
-                            result = {"task": (compiler_pool.poll(worker, known_digests=known)
-                                               if "knownDigests" in request and supports_known else compiler_pool.poll(worker))}
-                        elif path == "/api/compiler/heartbeat":
-                            compiler_pool.heartbeat(worker, request.get("progress"))
-                            result = {"ok": True}
-                        elif path == "/api/compiler/release":
-                            compiler_pool.release(worker, request.get("reason", "released"))
-                            result = {"ok": True}
-                        else:
-                            job, lease = request.get("job"), request.get("lease")
-                            if not all(isinstance(value, str) and len(value) <= 128 for value in (job, lease)):
-                                raise ValueError("Invalid compiler lease")
-                            result = compiler_pool.submit(worker, job, lease, request.get("result"))
                 elif path == "/api/editor-attachment":
                     result = {"connected": state.editor_attachments.record(request.get("token")) is not None}
                 elif path == "/api/focus":
@@ -344,10 +273,7 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                     result = state.render_canvases(request.get("revision"), request.get("canvases"))
                 else:
                     result = state.render_graphics(request.get("revision"), request.get("graphs"))
-                self.respond(json.dumps(result).encode(), "application/json",
-                             compress=path == "/api/compiler/poll")
-            except RequestTooLarge:
-                self.respond(b"Invalid request size", "text/plain", 413)
+                self.respond(json.dumps(result).encode(), "application/json")
             except RevisionChanged as error:
                 self.respond(json.dumps({"error": str(error)}).encode(), "application/json", 409)
             except ChatProviderError as error:
@@ -525,17 +451,11 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                     return self.respond(b'{"error":"Invalid native document request"}', "application/json", 400)
                 except OSError:
                     return self.respond(b'{"error":"Native snapshot unavailable"}', "application/json", 503)
+            # Cached shells from older releases use these replies to disable their worker.
             if path == "/api/compiler/status":
-                result = compiler_pool.status() if compiler_pool else {"workers": [], "history": []}
-                return self.respond(json.dumps(result).encode(), "application/json")
+                return self.respond(b'{"workers":[],"history":[]}', "application/json")
             if path == "/api/compiler/config":
-                config = compiler_assets.config() if compiler_assets else {"enabled": False}
-                return self.respond(json.dumps(config).encode(), "application/json")
-            if compiler_assets and path in compiler_assets.routes:
-                payload, content_type, compressed, cache, etag = compiler_assets.response(path, url.query, self.headers)
-                if cache != IMMUTABLE and etag_matches(self.headers, etag):
-                    return self.respond(b"", content_type, 304, compressed=compressed, cache=cache, etag=etag)
-                return self.respond(payload, content_type, compressed=compressed, cache=cache, etag=etag)
+                return self.respond(b'{"enabled":false}', "application/json")
             if path == "/service-worker.js":
                 return self.respond(offline_worker_compressed if accepts_gzip(self.headers) else offline_worker,
                                     "text/javascript; charset=utf-8", compressed=accepts_gzip(self.headers))
@@ -618,9 +538,7 @@ def handler_for(state, *, public_url=None, homepage_url=None, peer_lookup=None):
                 return self.respond(payload, content_type, compressed=compressed, cache=IMMUTABLE)
             self.respond(b"Not found", "text/plain", 404)
 
-        def respond(self, content, content_type, code=200, compressed=False, cache="no-store", *, compress=False, etag=None):
-            if compress and code == 200 and accepts_gzip(self.headers):
-                content, compressed = gzip.compress(content, mtime=0), True
+        def respond(self, content, content_type, code=200, compressed=False, cache="no-store", *, etag=None):
             if code >= 400 or self.command == "POST":
                 cache = "no-store"
             self.send_response(code)

@@ -93,8 +93,7 @@ def selected_compile_executor(project):
 
 def resident_compile_available(project) -> bool:
     executor = selected_compile_executor(project)
-    return (callable(getattr(executor, "compile_and_audit", None))
-            or isinstance(getattr(executor, "fallback", None), ResidentCompileDaemon))
+    return callable(getattr(executor, "compile_and_audit", None))
 
 
 def _close_all_shared_daemons() -> None:

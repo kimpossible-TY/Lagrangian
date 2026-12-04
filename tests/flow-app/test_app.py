@@ -1396,6 +1396,20 @@ class TailHostingMigration(unittest.TestCase):
         }
         self.assertEqual(before, after)
 
+    def test_reader_preflight_accepts_release_without_browser_compiler(self):
+        reader = self.legacy_data / 'reader'
+        config = dict(self.reader_config)
+        del config['browserCompiler']
+        manifest_file = self.release_dir / 'release.json'
+        manifest = json.loads(manifest_file.read_text())
+        shutil.rmtree(self.release_dir / 'tools/flow-reader/compiler-assets')
+        manifest['files'] = {
+            path: digest for path, digest in manifest['files'].items()
+            if not path.startswith('tools/flow-reader/compiler-assets/')
+        }
+        manifest_file.write_text(json.dumps(manifest))
+        self.assertEqual(package.verify_reader_artifacts(reader, config), {'engines': 1, 'releases': 1})
+
     def test_dry_run_reports_a_running_reader_as_stopped_before_install(self):
         self.place_legacy_reader_plist(self.legacy_data / 'reader/bin/flow-reader')
         before = package.digest(self.services_path)
@@ -1585,7 +1599,7 @@ class TailHostingMigration(unittest.TestCase):
         migrated_reader_cfg = json.loads((self.target_data / 'reader/config.json').read_text())
         self.assertEqual(migrated_reader_cfg['flowManager'], str(package.executable(self.app)))
         self.assertTrue(migrated_reader_cfg['engine'].startswith(str(self.target_data / 'reader/engines/')))
-        self.assertTrue(migrated_reader_cfg['browserCompiler'].startswith(str(self.target_data / 'reader/releases/')))
+        self.assertNotIn('browserCompiler', migrated_reader_cfg)
         migrated_launcher = self.target_data / 'reader/bin/flow-reader'
         launch_plan = json.loads(subprocess.check_output(
             [str(migrated_launcher), '--launch-plan', 'typst-pde-reader'], env=self.env, text=True,

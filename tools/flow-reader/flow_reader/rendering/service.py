@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 import tempfile
 import threading
-import time
 from flow_reader.compiler.build import compile_project
 from flow_reader.compiler.dynamic import DynamicCompiler
 from flow_reader.compiler.execution import CompileCancellation, CompileCancelled
@@ -34,13 +33,13 @@ class DynamicRenderer:
         self.component_cache.clear()
 
     def warm(self):
-        if (self.state.compiler_pool and self.state.compiler_pool.available()) or resident_compile_available(self.state.project):
+        if resident_compile_available(self.state.project):
             return
         with self.graphic_lock:
             if self.closed or self.dynamic_revision == self.state.revision:
                 return
             try:
-                self.compile_dynamic(self.state.revision, "dynamic-warm")
+                self.dynamic(self.state.revision).compile()
             except (OSError, ValueError, TimeoutError):
                 self.reset_dynamic()
 
@@ -50,32 +49,13 @@ class DynamicRenderer:
             self.dynamic_compiler = None
         self.dynamic_revision = None
 
-    def compile_dynamic(self, revision, purpose, **arguments):
-        pool = self.state.compiler_pool
-        event = pool.record(executor="server", purpose=purpose, status="working",
-                            reason="no-ready-device") if pool else None
-        started = time.monotonic()
-        try:
-            result = self.dynamic(revision).compile(**arguments)
-            if event is not None:
-                event["status"] = "result-received"
-            return result
-        except Exception:
-            if event is not None:
-                event["status"] = "failed"
-            raise
-        finally:
-            if event is not None:
-                event["elapsedSeconds"] = round(time.monotonic() - started, 3)
-
     def dynamic(self, revision):
         if self.closed:
             raise ValueError("Reader is stopping")
         if (self.dynamic_revision != revision or
                 (self.dynamic_compiler is not None and self.dynamic_compiler.requests >= 256)):
             self.reset_dynamic()
-            self.dynamic_compiler = DynamicCompiler(self.state.project, self.state.output,
-                                                    system_fonts=self.state.compiler_pool is None)
+            self.dynamic_compiler = DynamicCompiler(self.state.project, self.state.output)
             self.dynamic_revision = revision
         return self.dynamic_compiler
 
@@ -124,10 +104,9 @@ class DynamicRenderer:
                 work = Path(temporary)
                 arguments = {"geometry" if kind == "graphics" else kind: geometry}
                 content = None
-                if not ((self.state.compiler_pool and self.state.compiler_pool.available())
-                        or resident_compile_available(self.state.project)):
+                if not resident_compile_available(self.state.project):
                     try:
-                        content = self.compile_dynamic(revision, kind, **arguments)
+                        content = self.dynamic(revision).compile(**arguments)
                     except (OSError, ValueError, TimeoutError):
                         self.reset_dynamic()
                 if content is None:

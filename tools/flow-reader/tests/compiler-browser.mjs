@@ -10,7 +10,7 @@ import { resolve, join } from "node:path";
 const playwright = await import(process.env.FLOW_READER_PLAYWRIGHT_MODULE || "playwright");
 const assets = resolve(process.env.FLOW_COMPILER_ASSETS || "dist/reader-compiler");
 const manifest = JSON.parse(await readFile(join(assets, "manifest.json")));
-const web = new URL("../web/", import.meta.url);
+const workerFiles = new URL("./wasm-benchmark/", import.meta.url);
 const corpus = process.env.FLOW_COMPILER_CORPUS && resolve(process.env.FLOW_COMPILER_CORPUS);
 const blob = (path, content) => ({
   path,
@@ -40,7 +40,7 @@ const server = createServer(async (request, response) => {
       content = "<!doctype html><title>Compiler benchmark</title>";
       type = "text/html";
     } else if (path === "/compiler/worker.js" || path === "/compiler/runtime.js")
-      content = await readFile(new URL(path.slice(1), web));
+      content = await readFile(new URL(path.slice("/compiler/".length), workerFiles));
     else if (["/compiler.js", "/compiler_bg.wasm"].includes(path)) {
       content = await readFile(join(assets, path.slice(1)));
       if (path.endsWith(".wasm")) type = "application/wasm";

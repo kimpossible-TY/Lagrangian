@@ -104,30 +104,16 @@ else:
                 self.assertEqual(manager.read_bytes(), launcher)
                 self.assertEqual((args.data / "config.json").read_bytes(), config)
                 installed_marker.write_text("immutable source")
-                # A compiler build is part of a new immutable release identity.
-                browser = work / "generated browser compiler"
-                browser.mkdir()
-                (browser / "compiler.js").write_text("export default () => {};\n")
-                (browser / "compiler_bg.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
-                files = {name: hashlib.sha256((browser / name).read_bytes()).hexdigest()
-                         for name in ("compiler.js", "compiler_bg.wasm")}
-                manifest = {"schemaVersion": 1, "files": files,
-                            "engine": hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()}
-                (browser / "manifest.json").write_text(json.dumps(manifest))
-                args.browser_compiler = browser
-                compiled = installer.install(args)
-                self.assertNotEqual(compiled["release"], result["release"])
-                delivery = args.data / "releases" / compiled["release"] / "tools/flow-reader/compiler-assets"
-                self.assertEqual((delivery / "compiler_bg.wasm").read_bytes(), (browser / "compiler_bg.wasm").read_bytes())
+                configured = json.loads(config)
+                configured["browserCompiler"] = str(work / "missing legacy browser compiler")
+                config_path = args.data / "config.json"
+                config_path.write_text(json.dumps(configured))
                 plan = json.loads(subprocess.check_output([manager, "--launch-plan", result['id']], text=True))
-                self.assertEqual(Path(plan['arguments'][plan['arguments'].index('--browser-compiler') + 1]), delivery.resolve())
-                args.browser_compiler = None
-                self.assertEqual(installer.install(args)["release"], compiled["release"])
-                saved = (args.data / "config.json").read_bytes()
-                (delivery / "compiler_bg.wasm").write_bytes(b"changed")
-                with self.assertRaisesRegex(ValueError, "do not match"):
-                    installer.install(args)
-                self.assertEqual((args.data / "config.json").read_bytes(), saved)
+                self.assertNotIn("--browser-compiler", plan["arguments"])
+                self.assertEqual(installer.install(args)["release"], result["release"])
+                self.assertNotIn("browserCompiler", json.loads(config_path.read_text()))
+                self.assertEqual(json.loads((args.data / "config.previous.json").read_text()), configured)
+                self.assertFalse((installed_marker.parent / "compiler-assets").exists())
 
     def verify_installed_delivery(self, release, engine):
         """Exercise imports and HTTP from the archived layout, outside the checkout."""
@@ -241,22 +227,6 @@ def _write_launcher(data_dir, release_id):
     return launcher
 
 
-def _write_browser_compiler(directory, payload):
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / "compiler.js").write_text("export default () => {};\n")
-    (directory / "compiler_bg.wasm").write_bytes(payload)
-    files = {
-        name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
-        for name in ("compiler.js", "compiler_bg.wasm")
-    }
-    manifest = {
-        "schemaVersion": 1,
-        "files": files,
-        "engine": hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest(),
-    }
-    (directory / "manifest.json").write_text(json.dumps(manifest))
-    return directory
-
 
 @unittest.skipUnless(sys.platform == "darwin", "Reader installation targets macOS")
 class ReaderReleaseRetentionTests(unittest.TestCase):
@@ -310,8 +280,7 @@ class ReaderReleaseRetentionTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(source), "-c", "user.name=Reader test", "-c",
                         "user.email=reader-test@example.invalid", "commit", "-qm", text], check=True)
 
-    def _make_args(self, data, flow, engine, *, profile="one", port=25201, browser_compiler=None,
-                   no_browser_compiler=False, start=False, no_prune=False):
+    def _make_args(self, data, flow, engine, *, profile="one", port=25201, start=False, no_prune=False):
         return argparse.Namespace(
             data=data,
             profile=profile,
@@ -322,13 +291,11 @@ class ReaderReleaseRetentionTests(unittest.TestCase):
             python=Path(sys.executable),
             compiler=Path(sys.executable),
             engine=engine,
-            browser_compiler=browser_compiler,
-            no_browser_compiler=no_browser_compiler,
             start=start,
             no_prune=no_prune,
         )
 
-    def test_prune_keeps_active_and_one_rollback_without_and_with_browser_compiler(self):
+    def test_upgrade_preserves_immutable_legacy_release_until_next_upgrade(self):
         with tempfile.TemporaryDirectory(prefix="reader retention ") as temporary:
             work = Path(temporary)
             source, marker, flow, engine = self._create_install_fixture(work)
@@ -336,7 +303,6 @@ class ReaderReleaseRetentionTests(unittest.TestCase):
             releases = data / "releases"
             with patch.object(installer, "__file__", source / "tools/flow-reader/install.py"), \
                  patch.object(installer, "running_process_commands", return_value=[]):
-                # Without browserCompiler: R1 -> R2 -> R3 keeps R3 + R2, prunes R1.
                 r1 = installer.install(self._make_args(data, flow, engine))["release"]
                 self.assertTrue((releases / r1).is_dir())
                 self._commit_marker(source, marker, "release-2")
@@ -351,30 +317,38 @@ class ReaderReleaseRetentionTests(unittest.TestCase):
                 self.assertTrue((releases / r2).is_dir())
                 self.assertTrue((releases / r3).is_dir())
 
-                # With browserCompiler: W1 -> W2 -> W3 keeps W3 + W2, prunes W1 and R2.
-                w1_src = _write_browser_compiler(work / "wasm1", b"\x00asm\x01\x00\x00\x01")
-                w2_src = _write_browser_compiler(work / "wasm2", b"\x00asm\x01\x00\x00\x02")
-                w3_src = _write_browser_compiler(work / "wasm3", b"\x00asm\x01\x00\x00\x03")
-                w1 = installer.install(self._make_args(data, flow, engine, browser_compiler=w1_src))["release"]
-                self.assertFalse((releases / r2).exists())
-                self.assertTrue((releases / r3).is_dir())
-                self.assertTrue((releases / w1).is_dir())
-                w2 = installer.install(self._make_args(data, flow, engine, browser_compiler=w2_src))["release"]
-                self.assertFalse((releases / r3).exists())
-                self.assertTrue((releases / w1).is_dir())
-                self.assertTrue((releases / w2).is_dir())
-                w3 = installer.install(self._make_args(data, flow, engine, browser_compiler=w3_src))["release"]
-                self.assertFalse((releases / w1).exists())
-                self.assertTrue((releases / w2).is_dir())
-                self.assertTrue((releases / w3).is_dir())
+                legacy = r3 + "-wasm-1234567890abcdef"
+                (releases / r3).rename(releases / legacy)
+                _write_launcher(data, legacy)
+                legacy_wasm = releases / legacy / "tools/flow-reader/compiler-assets/compiler_bg.wasm"
+                legacy_wasm.parent.mkdir()
+                legacy_wasm.write_bytes(b"legacy asset")
+                config_path = data / "config.json"
+                legacy_config = json.loads(config_path.read_text())
+                legacy_config["browserCompiler"] = str(legacy_wasm.parent)
+                config_path.write_text(json.dumps(legacy_config))
 
-                # Even if previous-release.json is absent, config.previous.json still protects w2.
+                self._commit_marker(source, marker, "release-4")
+                r4 = installer.install(self._make_args(data, flow, engine))["release"]
+                self.assertFalse((releases / r2).exists())
+                self.assertEqual(legacy_wasm.read_bytes(), b"legacy asset")
+                self.assertTrue((releases / r4).is_dir())
+                self.assertFalse((releases / r4 / "tools/flow-reader/compiler-assets").exists())
+                self.assertNotIn("browserCompiler", json.loads(config_path.read_text()))
+                self.assertEqual(json.loads((data / "config.previous.json").read_text()), legacy_config)
+
+                # Legacy rollback metadata continues to pin the previous release.
                 (data / installer.PREVIOUS_RELEASE_FILE).unlink()
                 _write_managed_release(releases, "r-extra-stale")
                 outcome = installer.prune_releases(data, process_commands=lambda: [])
                 self.assertEqual(outcome["pruned"], ["r-extra-stale"])
-                self.assertTrue((releases / w2).is_dir())
-                self.assertTrue((releases / w3).is_dir())
+                self.assertTrue((releases / legacy).is_dir())
+                self.assertTrue((releases / r4).is_dir())
+
+                self._commit_marker(source, marker, "release-5")
+                installer.install(self._make_args(data, flow, engine))
+                self.assertFalse((releases / legacy).exists())
+                self.assertTrue((releases / r4).is_dir())
 
     def test_two_service_same_release_install_without_no_prune_preserves_rollback(self):
         with tempfile.TemporaryDirectory(prefix="reader two-service ") as temporary:
@@ -409,20 +383,15 @@ class ReaderReleaseRetentionTests(unittest.TestCase):
                 self.assertTrue((releases / r2_second).is_dir())
                 self.assertTrue((releases / r3).is_dir())
 
-                # Also verify seeding previous-release.json from config.previous.json on same-release re-install
-                # when previous-release.json does not yet exist.
-                w1_src = _write_browser_compiler(work / "wasm-seed", b"\x00asm\x01\x00\x00\x09")
-                w1 = installer.install(self._make_args(data, flow, engine, profile="one", port=25201,
-                                                       browser_compiler=w1_src))["release"]
+                # A same-release reinstall can seed rollback from legacy metadata.
                 (data / installer.PREVIOUS_RELEASE_FILE).unlink()
-                # Simulate config.previous.json pointing at r3 while active is w1.
                 prev_cfg = json.loads((data / "config.previous.json").read_text())
-                prev_cfg["browserCompiler"] = str(releases / r3 / "tools/flow-reader/compiler-assets")
+                prev_cfg["browserCompiler"] = str(releases / r2_second / "tools/flow-reader/compiler-assets")
                 (data / "config.previous.json").write_text(json.dumps(prev_cfg))
                 installer.install(self._make_args(data, flow, engine, profile="two", port=25202))
+                self.assertTrue((releases / r2_second).is_dir())
                 self.assertTrue((releases / r3).is_dir())
-                self.assertTrue((releases / w1).is_dir())
-                self.assertEqual(json.loads((data / installer.PREVIOUS_RELEASE_FILE).read_text())["release"], r3)
+                self.assertEqual(json.loads((data / installer.PREVIOUS_RELEASE_FILE).read_text())["release"], r2_second)
 
     def test_historical_config_backup_does_not_pin_stale_release(self):
         with tempfile.TemporaryDirectory(prefix="reader historical ") as temporary:

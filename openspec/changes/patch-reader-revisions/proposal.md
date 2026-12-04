@@ -1,5 +1,9 @@
 ## Why
 
+> The [Reader device compiler retirement](../retire-reader-device-compiler/proposal.md)
+> supersedes the browser compilation and High setting described by this change.
+
+
 A single changed paragraph can remount the current section and restart local rendering. Background offline saves also download section and asset bytes already present in the last accepted snapshot.
 
 ## What Changes

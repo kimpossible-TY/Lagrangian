@@ -19,7 +19,6 @@ from flow_reader.compiler.project import Project
 from flow_reader.document.sections import split_document
 from flow_reader.server import http
 from flow_reader.server.cli import ThreadingHTTPServer
-from flow_reader.server.compiler_assets import CompilerAssets
 from flow_reader.server.home import handler_for_home, home_assets
 from flow_reader.server.preview_proxy import BRIDGE, PreviewProxy
 from flow_reader.server.routing import handler_for_legacy, handler_for_reader
@@ -77,18 +76,6 @@ class TransportTests(unittest.TestCase):
     def post(self, server, path, value, headers=None, client=None):
         return self.request(server, path, 'POST', json.dumps(value),
                             {'Content-Type': 'application/json', **(headers or {})}, client)
-
-    def compiler_assets(self):
-        directory = self.root / 'compiler'
-        directory.mkdir()
-        payloads = {'compiler.js': b'export default function() {}' * 100,
-                    'compiler_bg.wasm': b'\0asm\1\0\0\0' * 100}
-        for name, data in payloads.items():
-            (directory / name).write_bytes(data)
-        files = {name: hashlib.sha256(data).hexdigest() for name, data in payloads.items()}
-        engine = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
-        (directory / 'manifest.json').write_text(json.dumps({'schemaVersion': 1, 'files': files, 'engine': engine}))
-        return CompilerAssets(directory)
 
     def test_keepalive_across_document_home_and_routing(self):
         for handler, paths in ((http.handler_for(self.state), ['/api/state', '/', '/api/manifest']),
@@ -504,186 +491,28 @@ class TransportTests(unittest.TestCase):
             self.assertNotEqual(old_manifest['service'], new_manifest['service'])
             self.assertEqual(new_manifest['service'], {'pid': 101, 'startedAt': 'start-1'})
 
-    def test_compiler_assets_pins_gzip_etag_and_revalidation(self):
-        assets = self.compiler_assets()
-        self.state.compiler_assets = assets
-        server = self.serve(http.handler_for(self.state))
-        self.assertEqual(assets.config()['moduleURL'], 'compiler-assets/compiler.js')
-        self.assertEqual(assets.config()['wasmURL'], 'compiler_bg.wasm')
-        for name, data in assets.payloads.items():
-            path = '/compiler-assets/' + name
-            for query, cache in (('', 'public, max-age=0, must-revalidate'),
-                                 ('?engine=' + assets.engine, http.IMMUTABLE),
-                                 ('?v=' + assets.digests[name], http.IMMUTABLE),
-                                 ('?v=wrong', 'public, max-age=0, must-revalidate')):
-                response, compressed = self.request(server, path + query, headers={'Accept-Encoding': 'gzip'})
-                self.assertEqual(gzip.decompress(compressed), data)
-                self.assertEqual(response.getheader('Cache-Control'), cache)
-            response, _ = self.request(server, path)
-            tag = response.getheader('ETag')
-            client = self.connect(server)
-            response, data = self.request(server, path, headers={'If-None-Match': tag}, client=client)
-            self.assertEqual((response.status, data), (304, b''))
-            self.assertIsNone(response.getheader('Content-Length'))
-            self.assertEqual(response.getheader('ETag'), tag)
-            self.assertEqual(response.getheader('Cache-Control'), 'public, max-age=0, must-revalidate')
-            response, _ = self.request(server, path, headers={'If-None-Match': tag, 'Accept-Encoding': 'gzip'}, client=client)
-            self.assertEqual(response.status, 200)
-            self.assertNotEqual(response.getheader('ETag'), tag)
-            gzip_tag = response.getheader('ETag')
-            response, data = self.request(server, path, headers={'If-None-Match': gzip_tag, 'Accept-Encoding': 'gzip'}, client=client)
-            self.assertEqual((response.status, data), (304, b''))
-            self.assertIsNone(response.getheader('Content-Length'))
-
-    def test_poll_known_digests_forwarding_and_legacy_fallback(self):
-        calls = []
-        valid_digest = 'a' * 64
-        def modern(worker, *, known_digests=None):
-            calls.append((worker, known_digests))
-            return {'source': 'x' * 1000}
-        for poll in (modern, lambda worker: calls.append(worker)):
-            self.state.compiler_pool = SimpleNamespace(poll=poll, close=lambda: None)
-            server = self.serve(http.handler_for(self.state))
-            response, data = self.post(server, '/api/compiler/poll', {'worker': 'w', 'knownDigests': [valid_digest]},
-                                       {'Accept-Encoding': 'gzip'})
-            self.assertEqual(response.status, 200)
-            self.assertIn('task', json.loads(gzip.decompress(data)))
-            self.assertEqual(response.getheader('Cache-Control'), 'no-store')
-        self.assertEqual(calls, [('w', [valid_digest]), 'w'])
-
-    def test_poll_fallback_for_opaque_and_positional_signatures(self):
-        class OpaquePoll:
-            __signature__ = 'not an inspectable signature'
-            def __call__(self, worker):
-                return worker
-        def positional(worker, known_digests=None, /):
-            return worker
-        for poll in (OpaquePoll(), positional):
-            self.state.compiler_pool = SimpleNamespace(poll=poll, close=lambda: None)
-            server = self.serve(http.handler_for(self.state))
-            response, data = self.post(server, '/api/compiler/poll', {'worker': 'w', 'knownDigests': []})
-            self.assertEqual(response.status, 200)
-            self.assertEqual(json.loads(data), {'task': 'w'})
-
-    def test_poll_known_digests_validation_and_server_errors_are_not_retried(self):
-        pool = SimpleNamespace(poll=Mock(return_value=None), close=lambda: None)
-        self.state.compiler_pool = pool
-        server = self.serve(http.handler_for(self.state))
-        valid_digest = 'a' * 64
-        for value in (None, {}, 'abc', [1], ['abc'], ['a' * 63], ['a' * 65], ['A' * 64], ['g' * 64], ['a' * 128]):
-            response, _ = self.post(server, '/api/compiler/poll', {'worker': 'w', 'knownDigests': value})
-            self.assertEqual(response.status, 400)
-        oversized = json.dumps({'worker': 'w', 'knownDigests': [valid_digest] * 8193}).encode()
-        client = self.connect(server)
-        client.putrequest('POST', '/api/compiler/poll')
-        client.putheader('Content-Type', 'application/json')
-        client.putheader('Content-Length', str(len(oversized)))
-        client.endheaders()  # Oversized poll must fail with 413 before reading the body.
-        response = client.getresponse()
-        self.assertEqual(response.status, 413)
-        self.assertEqual(response.getheader('Connection'), 'close')
-        response.read()
-        pool.poll.assert_not_called()
-        for value in ([], [valid_digest], [valid_digest] * 3500):
-            response, _ = self.post(server, '/api/compiler/poll', {'worker': 'w', 'knownDigests': value})
-            self.assertEqual(response.status, 200)
-        with self.assertRaises(ValueError):
-            http.checked_known_digests([valid_digest] * 8193)
-        def fails(worker, *, known_digests=None):
-            raise TypeError('Backend rejected request')
-        pool.poll = Mock(side_effect=fails)
-        response, _ = self.post(server, '/api/compiler/poll', {'worker': 'w', 'knownDigests': []})
-        self.assertEqual(response.status, 400)
-        pool.poll.assert_called_once()
-
-    def test_result_gzip_success_corruption_and_encoding_validation(self):
-        submit = Mock(return_value={'ok': True})
-        self.state.compiler_pool = SimpleNamespace(submit=submit, close=lambda: None)
-        server = self.serve(http.handler_for(self.state))
-        value = {'worker': 'w', 'job': 'j', 'lease': 'l', 'result': {'html': 'x' * 10000}}
-        wire = gzip.compress(json.dumps(value).encode())
-        for data, encoding, expected in ((wire, 'gzip', 200), (wire[:-1], 'gzip', 400),
-                                          (b'broken', 'gzip', 400), (wire + b'extra', 'gzip', 400),
-                                          (wire + wire, 'gzip', 400), (wire, 'br', 415),
-                                          (wire, 'gzip, gzip', 415), (wire, 'identity', 415)):
-            with self.subTest(encoding=encoding, expected=expected):
-                response, _ = self.request(server, '/api/compiler/result', 'POST', data,
-                                           {'Content-Type': 'application/json', 'Content-Encoding': encoding})
-                self.assertEqual(response.status, expected)
-                self.assertEqual(response.getheader('Cache-Control'), 'no-store')
-        submit.assert_called_once_with('w', 'j', 'l', value['result'])
-        client = self.connect(server)
-        client.putrequest('POST', '/api/compiler/result')
-        for key, val in [('Content-Type', 'application/json'), ('Content-Length', str(len(wire))),
-                         ('Content-Encoding', 'gzip'), ('Content-Encoding', 'gzip')]:
-            client.putheader(key, val)
-        client.endheaders()
-        response = client.getresponse()
-        self.assertEqual(response.status, 415)
-        self.assertEqual(response.getheader('Connection'), 'close')
-        response.read()
-
-    def test_result_exact_wire_limit_rejected_before_body_read(self):
-        self.state.compiler_pool = SimpleNamespace(close=lambda: None)
-        server = self.serve(http.handler_for(self.state))
-        client = self.connect(server)
-        client.putrequest('POST', '/api/compiler/result')
-        client.putheader('Content-Type', 'application/json')
-        client.putheader('Content-Encoding', 'gzip')
-        client.putheader('Content-Length', str(http.MAX_COMPILER_RESULT + 1))
-        client.endheaders()
-        response = client.getresponse()
-        self.assertEqual(response.status, 413)
-        self.assertEqual(response.getheader('Connection'), 'close')
-        response.read()
-
-    def test_disabled_compiler_rejects_before_body_read(self):
-        self.state.compiler_pool = None
-        server = self.serve(http.handler_for(self.state))
-        for path in ('/api/compiler/register', '/api/compiler/poll', '/api/compiler/result'):
-            client = self.connect(server)
-            client.putrequest('POST', path)
-            client.putheader('Content-Type', 'application/json')
-            client.putheader('Content-Encoding', 'gzip')
-            client.putheader('Content-Length', str(http.MAX_COMPILER_RESULT))
-            client.endheaders()  # Intentionally never send the body.
-            response = client.getresponse()
-            self.assertEqual(response.status, 503)
-            self.assertEqual(response.getheader('Connection'), 'close')
-            self.assertEqual(response.getheader('Cache-Control'), 'no-store')
-            response.read()
-            self.assertIsNone(client.sock)
-
-    def test_result_decompression_overflow_closes_without_draining(self):
-        # One gzip member expands beyond the limit while the claimed wire body
-        # never arrives. The response must precede any attempt to drain it.
-        self.state.compiler_pool = SimpleNamespace(close=lambda: None)
-        server = self.serve(http.handler_for(self.state))
-        with patch.object(http, 'MAX_COMPILER_RESULT', 200000):
-            client = self.connect(server)
-            client.putrequest('POST', '/api/compiler/result')
-            client.putheader('Content-Type', 'application/json')
-            client.putheader('Content-Encoding', 'gzip')
-            client.putheader('Content-Length', '131072')
-            client.endheaders()
-            client.send(gzip.compress(b'x' * 200001))
-            response = client.getresponse()
-            self.assertEqual(response.status, 413)
-            self.assertEqual(response.getheader('Connection'), 'close')
-            response.read()
-
-    def test_exact_90_mib_uncompressed_limit(self):
-        self.assertEqual(http.MAX_COMPILER_RESULT, 90 * 1024 * 1024)
-        # JSON whitespace permits exercising the exact boundary without creating
-        # an enormous Python string in the parsed object.
-        payload = b'{}' + b' ' * (http.MAX_COMPILER_RESULT - 2)
-        for extra, expected in ((b'', True), (b' ', False)):
-            wire = gzip.compress(payload + extra, mtime=0)
-            if expected:
-                self.assertEqual(http.read_json_body(io.BytesIO(wire), len(wire), 'gzip', http.MAX_COMPILER_RESULT), {})
-            else:
-                with self.assertRaises(http.RequestTooLarge):
-                    http.read_json_body(io.BytesIO(wire), len(wire), 'gzip', http.MAX_COMPILER_RESULT)
+    def test_retired_compiler_cannot_be_reached_on_direct_or_mounted_reader(self):
+        for handler, prefix in ((http.handler_for(self.state), ''), (self.mounted(), '/d/doc')):
+            with self.subTest(mount=prefix):
+                server = self.serve(handler)
+                for path, expected in (
+                    ('/api/state', False),
+                    ('/api/compiler/config', {'enabled': False}),
+                    ('/api/compiler/status', {'workers': [], 'history': []}),
+                ):
+                    response, body = self.request(server, prefix + path)
+                    self.assertEqual(response.status, 200)
+                    value = json.loads(body)
+                    if path == '/api/state':
+                        value = value['browserCompilerEnabled']
+                    self.assertEqual(value, expected)
+                for path in ('/compiler/client.js', '/compiler/worker.js', '/compiler-assets/compiler.js',
+                             '/compiler-assets/compiler_bg.wasm?engine=old'):
+                    response, _ = self.request(server, prefix + path)
+                    self.assertEqual(response.status, 404)
+                for action in ('register', 'heartbeat', 'poll', 'release', 'result', 'diagnose'):
+                    self.assert_unread_closed(server, prefix + '/api/compiler/' + action, 503,
+                                              {'Content-Type': 'application/json', 'Content-Encoding': 'gzip'})
 
     def test_content_hash_matches_each_delivered_section(self):
         bundle = split_document('<html><body><h1>A</h1><p>one</p><p>two</p></body></html>',
@@ -1061,7 +890,6 @@ class InMemoryTransportTests(unittest.TestCase):
         s.section_compressed = {k: gzip.compress(v) for k, v in s.bundle.documents.items()}
         s.asset_snapshots = OrderedDict()
         s.asset_compressed_snapshots = OrderedDict()
-        s.compiler_pool = None
         s.original_url = 'https://paged.example/'
         s.public = lambda: {'revision': s.revision}
         s.refresh_shared_change = lambda: None
@@ -1183,32 +1011,6 @@ class InMemoryTransportTests(unittest.TestCase):
         self.assertEqual(fields['location'], '/p/alpha/')
         self.assertFalse(handler.close_connection)
 
-    def test_compiler_poll_and_gzip_result_limits(self):
-        calls = []
-        def poll(worker, *, known_digests=None):
-            calls.append((worker, known_digests))
-        submit = Mock(return_value={'ok': True})
-        self.state.compiler_pool = SimpleNamespace(poll=poll, submit=submit)
-        handler = self.handler(http.handler_for(self.state))
-        def post(path, value, encoding=None):
-            body = value if isinstance(value, bytes) else json.dumps(value).encode()
-            return self.request(handler, path, 'POST', body, {'Content-Encoding': encoding} if encoding else {})[0]
-        valid_digest = 'a' * 64
-        self.assertEqual(post('/api/compiler/poll', {'worker': 'w', 'knownDigests': [valid_digest]}), 200)
-        self.assertEqual(calls, [('w', [valid_digest])])
-        for bad in (None, [1], ['abc'], ['x' * 63], ['g' * 64], ['a' * 128]):
-            self.assertEqual(post('/api/compiler/poll', {'worker': 'w', 'knownDigests': bad}), 400)
-        self.assertEqual(post('/api/compiler/poll', {'worker': 'w', 'knownDigests': [valid_digest] * 8193}), 413)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(http.MAX_COMPILER_RESULT, 90 * 1024 * 1024)
-        prefix = b'{"worker":"w","job":"j","lease":"l"}'
-        exact = prefix + b' ' * (http.MAX_COMPILER_RESULT - len(prefix))
-        self.assertEqual(post('/api/compiler/result', gzip.compress(exact, mtime=0), 'gzip'), 200)
-        self.assertEqual(post('/api/compiler/result', gzip.compress(exact + b' ', mtime=0), 'gzip'), 413)
-        self.assertEqual(post('/api/compiler/result', b'bad gzip', 'gzip'), 400)
-        self.assertEqual(post('/api/compiler/result', b'{}', 'br'), 415)
-        submit.assert_called_once()
-
     def test_compression_outside_lock_and_condition_wakeup(self):
         s = self.state
         s.document_id = 'doc'
@@ -1216,7 +1018,6 @@ class InMemoryTransportTests(unittest.TestCase):
         s.shared_edit = SimpleNamespace(stamp=lambda: 'stamp')
         s.shared_change = lambda *_: {'token': 'same'}
         s._paragraph_chat = None
-        s.compiler_pool = None
         s.source_history = None
         s.source_map_timer = None
         s.source_map_cancellation = None

@@ -39,7 +39,7 @@ Options:
 Controls: drag to select; h source highlight; s strike; u undo strike;
 X clear strikes; g selected text to code; j/k scroll; q quit. Tab/Enter and
 mouse operate the actual HTML controls. Shortcuts pass through while typing.
-Compiler, fonts, output, WASM and history settings come from the HTML Reader profile.
+Compiler, fonts, output and history settings come from the HTML Reader profile.
 Closing the terminal view never stops the shared HTML Reader service.
 Use Windows Terminal with SIXEL, iTerm2 or a Kitty graphics terminal outside tmux and
 Neovim :terminal. Browser, local marks, and layout remain the real HTML Reader.

@@ -1,9 +1,6 @@
 """Contract, isolation, cancellation, memory-sharing, and parity tests for `reader-compile-v1`."""
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
-import hashlib
-from types import SimpleNamespace
 import json
 import os
 from pathlib import Path
@@ -34,8 +31,6 @@ from flow_reader.compiler.inputs import source_signature
 from flow_reader.compiler.packages import ensure_prepared_packages
 from flow_reader.compiler.project import Project
 from flow_reader.rendering.service import DynamicRenderer
-from flow_reader.server import compiler_assets as compiler_assets_mod
-from flow_reader.server.compiler_assets import CompilerAssets
 from flow_reader.server.state import ReaderState
 from flow_reader.services.compile_daemon import (
     PROTOCOL_VERSION,
@@ -189,8 +184,6 @@ if args[1:2] == ["serve"]:
 class ResidentCompilerContractTests(unittest.TestCase):
     def setUp(self):
         clear_probe_cache()
-        compiler_assets_mod._cached_raw.cache_clear()
-        compiler_assets_mod._cached_gzip.cache_clear()
 
     def tearDown(self):
         clear_probe_cache()
@@ -441,83 +434,13 @@ class ResidentCompilerContractTests(unittest.TestCase):
             state = ReaderState(project, out, "http://127.0.0.1:9999", False)
             try:
                 renderer = DynamicRenderer(state)
-                for executor in (state.project.execute, SimpleNamespace(fallback=state.project.execute)):
-                    state.project = replace(state.project, execute=executor)
-                    renderer.warm()
-                    self.assertIsNone(
-                        renderer.dynamic_compiler,
-                        "DynamicRenderer must not spawn typst watch with a resident compiler",
-                    )
+                renderer.warm()
+                self.assertIsNone(
+                    renderer.dynamic_compiler,
+                    "DynamicRenderer must not spawn typst watch with a resident compiler",
+                )
             finally:
                 state.close()
-
-    def test_compiler_assets_lazy_deduplication_and_tamper_detection(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            browser = Path(tmp) / "compiler-assets"
-            browser.mkdir()
-            js_bytes = b"export default () => {};\n"
-            wasm_bytes = b"\x00asm\x01\x00\x00\x00" * 512
-            (browser / "compiler.js").write_bytes(js_bytes)
-            (browser / "compiler_bg.wasm").write_bytes(wasm_bytes)
-            files = {
-                "compiler.js": hashlib.sha256(js_bytes).hexdigest(),
-                "compiler_bg.wasm": hashlib.sha256(wasm_bytes).hexdigest(),
-            }
-            manifest = {
-                "schemaVersion": 1,
-                "files": files,
-                "engine": hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest(),
-            }
-            (browser / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-
-            compiler_assets_mod._cached_raw.cache_clear()
-            compiler_assets_mod._cached_gzip.cache_clear()
-            instances = [CompilerAssets(browser) for _ in range(8)]
-            self.assertEqual(
-                compiler_assets_mod._cached_raw.cache_info().currsize, 0,
-                "Idle CompilerAssets instances must not eagerly load 40 MiB WASM buffers at startup",
-            )
-            self.assertEqual(
-                compiler_assets_mod._cached_gzip.cache_info().currsize, 0,
-                "Idle CompilerAssets instances must not run gzip.compress at startup",
-            )
-            from email.message import Message
-            headers = Message()
-            headers["Accept-Encoding"] = "gzip"
-            ready = threading.Barrier(len(instances), timeout=5)
-            read_bytes = Path.read_bytes
-
-            def slow_read(path):
-                time.sleep(0.03)
-                return read_bytes(path)
-
-            def load(item):
-                index, inst = item
-                ready.wait()
-                return inst.response(
-                    "/compiler-assets/compiler_bg.wasm",
-                    f"engine={inst.engine}",
-                    headers if index % 2 else Message(),
-                )
-
-            with (patch.object(Path, "read_bytes", autospec=True, side_effect=slow_read) as read,
-                  patch.object(compiler_assets_mod.gzip, "compress",
-                               wraps=compiler_assets_mod.gzip.compress) as compress,
-                  ThreadPoolExecutor(max_workers=len(instances)) as workers):
-                responses = list(workers.map(load, enumerate(instances)))
-                self.assertEqual(read.call_count, 1)
-                self.assertEqual(compress.call_count, 1)
-            for index, (body, _, compressed, cache, _) in enumerate(responses):
-                self.assertEqual(compressed, bool(index % 2))
-                self.assertEqual(cache, "public, max-age=31536000, immutable")
-                self.assertIs(body, responses[index % 2][0])
-            self.assertEqual(compiler_assets_mod._cached_raw.cache_info().currsize, 1)
-            self.assertEqual(compiler_assets_mod._cached_gzip.cache_info().currsize, 1)
-
-            # Tampering on disk still fails initialization immediately.
-            (browser / "compiler_bg.wasm").write_bytes(b"tampered")
-            with self.assertRaisesRegex(ValueError, "do not match"):
-                CompilerAssets(browser)
 
     def test_same_size_and_mtime_package_update_invalidates_prepared_overlay(self):
         with tempfile.TemporaryDirectory() as tmp:

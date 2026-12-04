@@ -127,17 +127,9 @@ to download newer source changes. Offline saves reuse unchanged sections and ass
 from the previous saved copy when available. Browser storage can be removed by the device, in
 which case reconnect to download the document again.
 
-Supported mathematical decorations and native figure labels adapt to reading width
-and font size on the viewing device. Managed Readers with the resident compiler use
-the server for document compilation by default. When the server enables browser
-compilation, Reader settings show the *Device computation load* (이 기기 계산 부하)
-slider. New viewers start at *Low*, which keeps document compilation on the server
-and local math and figure layout active. *High* offers the browser's local compiler
-as a temporary worker while the page is visible and connected. Swipe, tap or use the
-keyboard to choose a level. Saved choices survive reloads, and previous on/off
-choices become High/Low. Choosing Low, closing or hiding the page releases its work.
-The server validates and adopts results for every viewer. Large documents can use
-substantial memory and battery, so enable High on a device suitable for the document.
+The Reader compiles Typst documents on the server. The viewing device lays out
+supported mathematical decorations and native figure labels to fit the reading width
+and font size.
 
 When using Highlight offline, the Reader first stores an explicit request on the
 device. It has not yet saved the source. After reconnecting, the server checks the

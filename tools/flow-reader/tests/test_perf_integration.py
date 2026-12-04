@@ -1,8 +1,5 @@
 """Cross-layer reader transport contracts, over TCP and in memory."""
-import base64
 import builtins
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 import gzip
 import hashlib
 from http.client import HTTPConnection
@@ -18,17 +15,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from flow_reader.compiler.pool import BrowserCompilePool
 from flow_reader.compiler.project import Project
-from flow_reader.compiler.snapshot import CompileSnapshot, SnapshotFile
 from flow_reader.server import http
 from flow_reader.server.routing import handler_for_reader
 from flow_reader.server.state import ReaderState
 import test_server_transport_perf as transport_tests
-
-
-def snapshot_file(path, content):
-    return SnapshotFile(path, hashlib.sha256(content).hexdigest(), content)
 
 
 def publish(state, revision, text='one'):
@@ -110,65 +101,6 @@ class ContractChecks:
         self.assertTrue(any(a == b for a, b in zip(hashes, new)))
         self.assertTrue(any(a != b for a, b in zip(hashes, new)))
 
-    def post(self, path, value, compressed=False, accept=False):
-        body = json.dumps(value).encode()
-        headers = {'Content-Type': 'application/json'}
-        if compressed:
-            body = gzip.compress(body, mtime=0)
-            headers['Content-Encoding'] = 'gzip'
-        if accept:
-            headers['Accept-Encoding'] = 'gzip'
-        status, fields, body = self.request(path, 'POST', body, headers)
-        if fields.get('content-encoding') == 'gzip':
-            body = gzip.decompress(body)
-        return status, fields, json.loads(body) if status == 200 else body
-
-    def check_compiler(self):
-        source = snapshot_file('/workspace/main.typ', b'original')
-        font = snapshot_file('font-0', b'font')
-        snap = CompileSnapshot('identity', 'engine', 'html', source.path, (), 123,
-                               (source,), (font,), ((source.path, '/project/main.typ'),))
-        status, _, result = self.post('/api/compiler/register', {'engine': 'engine'})
-        self.assertEqual(status, 200)
-        worker = result['worker']
-        self.assertEqual(self.post('/api/compiler/poll', {'worker': worker, 'knownDigests': ['not-hex']})[0], 400)
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            def run(snapshot, known, failure=False):
-                future = executor.submit(self.pool.execute, snapshot, 5)
-                with self.pool.condition:
-                    self.assertTrue(self.pool.condition.wait_for(lambda: bool(self.pool.jobs), 2))
-                status, fields, result = self.post('/api/compiler/poll', {'worker': worker, 'knownDigests': known}, accept=True)
-                self.assertEqual(status, 200)
-                self.assertEqual(fields['content-encoding'], 'gzip')
-                task = result['task']
-                for name, files in (('files', snapshot.files), ('fonts', snapshot.fonts)):
-                    self.assertEqual(len(task['snapshot'][name]), len(files))
-                for entry, file in zip(task['snapshot']['files'] + task['snapshot']['fonts'], snapshot.files + snapshot.fonts):
-                    expected = {'path': file.path, 'sha256': file.digest}
-                    if file.digest in known:
-                        self.assertEqual(entry, {**expected, 'cached': True})
-                    else:
-                        self.assertEqual(entry, {**expected, 'data': base64.b64encode(file.content).decode()})
-                payload = {'identity': snapshot.identity, 'returncode': 1 if failure else 0,
-                           'stderr': 'cache miss' if failure else '',
-                           'artifact': '' if failure else base64.b64encode(b'exact artifact').decode(),
-                           'dependencies': [] if failure else [snapshot.entry]}
-                status, _, result = self.post('/api/compiler/result', {'worker': worker, 'job': task['job'], 'lease': task['lease'], 'result': payload}, compressed=True)
-                self.assertEqual((status, result), (200, {'accepted': not failure}))
-                compiled = future.result(2)
-                if failure:
-                    self.assertIsNone(compiled)
-                else:
-                    self.assertEqual(compiled.artifact, b'exact artifact')
-            run(snap, [])
-            changed = snapshot_file('/workspace/other.typ', b'changed')
-            second = replace(snap, files=(source, changed))
-            known = [source.digest, font.digest]
-            run(second, known)
-            run(second, known, failure=True)
-            run(second, [])
-
-
 class LivePerfIntegrationTests(ContractChecks, unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -178,8 +110,6 @@ class LivePerfIntegrationTests(ContractChecks, unittest.TestCase):
         project = Project(root, Path('main.typ'), root / 'packages')
         self.state = ReaderState(project, root / 'output', 'https://paged.example/', False)
         self.addCleanup(self.state.close)
-        self.pool = BrowserCompilePool(project, lambda: [], 'engine')
-        self.state.compiler_pool = self.pool
         configure_state(self, self.state)
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), http.handler_for(self.state))
         thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
@@ -202,9 +132,6 @@ class LivePerfIntegrationTests(ContractChecks, unittest.TestCase):
 
     def test_manifest_transport(self):
         self.check_manifest()
-
-    def test_compiler_transport(self):
-        self.check_compiler()
 
     def test_events_direct_and_mounted(self):
         inventory = SimpleNamespace(snapshot=lambda **kwargs: {'documents': []})
@@ -286,8 +213,6 @@ class InMemoryPerfIntegrationTests(ContractChecks, unittest.TestCase):
              patch('flow_reader.services.codex_context.FocusStore.record'):
             self.state = ReaderState(project, Path('/output'), 'https://paged.example/', False)
         self.addCleanup(self.state.close)
-        self.pool = BrowserCompilePool(project, lambda: [], 'engine')
-        self.state.compiler_pool = self.pool
         configure_state(self, self.state)
         s = self.state
         # Asset discovery belongs to startup, not the contracts exercised here.
@@ -303,9 +228,6 @@ class InMemoryPerfIntegrationTests(ContractChecks, unittest.TestCase):
 
     def test_manifest_transport(self):
         self.check_manifest()
-
-    def test_compiler_transport(self):
-        self.check_compiler()
 
 
 if __name__ == '__main__':

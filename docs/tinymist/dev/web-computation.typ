@@ -1,4 +1,10 @@
-= Browser computation with server-owned publication
+= Historical browser compilation experiment
+
+Lagrangian retired browser-side Typst document compilation from the HTML Reader.
+The server now executes every document compile. The preserved commands, paths and
+UI descriptions below record the earlier implementation and measurements. The
+standalone performance harness uses `tests/wasm-benchmark/` for its worker and
+runtime, outside the Reader's served assets.
 
 The HTML Reader can offer an open browser as a compiler worker. Python retains
 normalization, loss-warning checks, source correspondence and final verified source
@@ -12,7 +18,7 @@ that task. Native discovery/fallback and the existing before/after source guards
 preserve the last accepted document when inputs change. This does not make external
 filesystem writers part of an atomic transaction.
 
-= Build and enable
+= Historical build and activation
 
 Build with the workspace Rust toolchain, the `wasm32-unknown-unknown` target, and
 the exact `wasm-bindgen-cli` version in Cargo.lock. The build script checks that

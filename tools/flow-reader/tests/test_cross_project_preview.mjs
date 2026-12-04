@@ -625,8 +625,6 @@ test("delivered render callback retries clamped boundary returns after section m
       let loadSequence = 1, disposed = false, serverState;
       const noop = () => {};
       const preferences = { key: "flow-reader:origin-document", read: () => false };
-      const compilerPreferences = preferences, compilerLevel = {};
-      const restoreCompilerLevel = noop, browserCompiler = { setEnabled: noop };
       const appearance = { restore: noop };
       const activity = { state: { mounting: noop, rendered: noop }, refresh: noop };
       const sections = { reset: noop, schedule: noop };

@@ -91,9 +91,6 @@ class SelectionActions:
                 if staged is not None:
                     self.state.stage_verified_compile(staged)
                 self.state.wake_watch(fast=True)
-            if self.state.compiler_pool is not None and timings:
-                self.state.compiler_pool.record(
-                    executor="server", purpose="highlight", status=result, **timings)
             return {"status": result, "revision": revision}
 
     def inputs_current(self):
