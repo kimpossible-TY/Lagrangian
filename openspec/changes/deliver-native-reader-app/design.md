@@ -92,3 +92,8 @@ the small artifact from the same run and rechecks the exact local payload.
 Legacy runs retain full reauthentication. The staged Reader can be reused
 after its manifest and trees match the Reader embedded in the authenticated
 app. Local signing and the existing app activation path apply after verification.
+
+Incremental transport verification covers target tar equality after path and
+mode changes, rejection of corrupt cached bytes, full-download fallback and
+reuse of an authenticated cached app. The focused cases are in
+`tests/flow-app/test_native_delivery_artifact.py`.
