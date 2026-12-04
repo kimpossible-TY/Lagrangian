@@ -242,11 +242,11 @@ different format from this schema-2 context. The context's delivery binding
 explicitly records sourceFiles, manifest,
 payload, helper, runtime and reader digests, signing and the fixed relative root. Fixed artifact-relative paths and the existing inventory owner reject
 escaping symlinks. The context is a locator, not server authority: build re-views
-exact R and re-downloads that artifact, comparing the full inventory before using
-its payload. It verifies the artifact app seal, application release/sidecar,
+exact R and authenticates its inventory before using the verified local payload.
+Runs without a published inventory use the original full download for reauthentication. It verifies the artifact app seal, application release/sidecar,
 current sourceFiles (including the new consumer), helper, runtime and reader.
-The separate reader artifact is checked with the existing same-R manifest/archive
-owner. No latest lookup, mtime, global last-run database or installed-app inference
+The staged Reader is checked against the manifest and bytes of the Reader
+embedded in the authenticated app. No latest lookup, mtime, global last-run database or installed-app inference
 is used. Download success alone does not mean app production success.
 
 The current payload must exist in the artifact app. Old engine build provenance
@@ -312,9 +312,14 @@ old app. A fetched cache stores the raw envelope separately from extracted files
 Only the external `flow-engine` gets the historical 755 normalization, after hash
 authentication; its before/after mode and unchanged binary digest are bound apart
 from raw archive/manifest/inventory digests. Signed payload modes are never
-repaired from a corrupted flat tree or rehashed as if valid. Build re-downloads
-the exact R/H envelope and same-run reader, compares raw and normalized bindings,
-and then uses the existing full inventory/signing/source owners. Current Swift
+repaired from a corrupted flat tree or rehashed as if valid.
+CI publishes a small run inventory independently of the full transport.
+If the previous same-branch run has an inventory, CI also publishes the changed
+file bodies. Fetch reconstructs the raw tar from a matching CI cache and those
+bodies, then checks the raw tar and extracted inventory. An unavailable or
+invalid delta falls back to the current run's full transport. Build rechecks
+local bytes against the run inventory and uses the existing signing and source
+owners. Current Swift
 and resources are rebuilt, internal images are re-signed only in the owned
 candidate if required, manifests bind post-sign bytes, and the outer seal is last.
 New transport/helper and shared archive-owner source hashes are part of delivery

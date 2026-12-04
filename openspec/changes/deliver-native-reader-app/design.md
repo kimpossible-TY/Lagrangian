@@ -77,3 +77,23 @@ existing policy. No runtime guard, producer record or original payload changes.
 Current-H production/certificate policy remains available; injected identity tests
 are distinct from real certificate/Keychain acceptance. Original retained payload,
 manifest, signature and producer records remain byte-preserved.
+
+## Incremental native downloads
+
+CI publishes the full transport and its small inventory independently. When a
+previous same-branch success has a published inventory, CI also publishes the
+changed file bodies, keyed by SHA-256. The transport generator and cache
+reconstruction share the deterministic native tar writer. The Mac consumes
+the new artifacts through the existing fetch and build commands. Fetch verifies
+the reconstructed raw tar against the current run's inventory before unpacking
+or executing the engine. An unavailable or corrupt base or delta selects the
+current run's full transport. Build reauthenticates the cached inventory with
+the small artifact from the same run and rechecks the exact local payload.
+Legacy runs retain full reauthentication. The staged Reader can be reused
+after its manifest and trees match the Reader embedded in the authenticated
+app. Local signing and the existing app activation path apply after verification.
+
+Incremental transport verification covers target tar equality after path and
+mode changes, rejection of corrupt cached bytes, full-download fallback and
+reuse of an authenticated cached app. The focused cases are in
+`tests/flow-app/test_native_delivery_artifact.py`.

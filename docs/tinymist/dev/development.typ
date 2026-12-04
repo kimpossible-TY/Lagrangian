@@ -215,6 +215,13 @@ relative links and hidden signature files. GitHub v4 zip permission loss applies
 only to the two envelope files. Fetch verifies raw tar bytes before bounded
 extraction and separately records its authenticated external-engine chmod.
 
+The same run publishes `flow-native-inventory` and, when a prior successful
+same-branch inventory is available, `flow-native-delta`. With the matching
+prior package cached, the Mac reconstructs and verifies the same raw tar
+locally. A cold cache or failed reconstruction selects the full artifact.
+Packaging checks the independently published inventory from the same run,
+so it can reuse the verified payload and staged Reader.
+
 On a hit, the job reuses only the engine executable, checksum and build
 provenance; it does not run Cargo. Both cache paths prepare and verify the
 current portable runtime, backend and reader, then build current Swift,

@@ -20,3 +20,7 @@ Engine cache hits currently republish an older native app. Native reading also d
 Delivery scripts, the workflow app boundary, native composition, isolated regression tests and canonical delivery/runtime Typst documentation. Engine cache keys and Rust sources are unchanged. Core/page consumers retain their owners; final source rebinding, GUI/VoiceOver and macOS 13 runtime certification are separate gates.
 
 NA14 bridges the installed old updater CLI across fetch/build processes without editing its live copy. Invalid or unavailable current portable payloads fail before installation. Offline consumer validation is separate from production propagation and final PM/GUI acceptance.
+
+Deliver a run-scoped native inventory and an optional file-level update archive.
+The existing Mac updater command sequence can use these artifacts on its next
+successful main update.

@@ -69,9 +69,8 @@ def current_delivery(package, root, engine):
 def consume(package, engine, explicit=None, management_only=False):
     """Yield a verified payload and provenance; retain all inputs on any failure.
 
-    A receipt is only a locator. Re-view its exact R and re-download its artifact
-    before trusting it. This also rejects receipt rewriting/replay between runs
-    with identical engine bytes. No latest-run query or global last-run state.
+    Authenticate the current local inventory against the run's published
+    inventory. Legacy runs authenticate through their original full artifact.
     """
     owner = package.delivery_module()
     receipt = engine.parent / CONTEXT
@@ -100,12 +99,19 @@ def consume(package, engine, explicit=None, management_only=False):
     owner.require(context(package, engine.parent, engine.parent, repo, record) == c, 'Native delivery context/artifact tamper')
     with tempfile.TemporaryDirectory(prefix='native-consumer-') as tmp:
         work = Path(tmp)
-        downloaded = work / 'artifact'; downloaded.mkdir()
-        package.download_engine_artifact(repo, c['runId'], downloaded)
-        artifact = artifact_transport.unpack(downloaded, work / 'payload', repository=repo,
-            run_id=c['runId'], head=c['runHeadSHA'])
-        owner.require(context(package, artifact, engine.parent, repo, record, engine_normalized=False) == c,
-                      'Native delivery context differs from exact run artifact')
+        published = artifact_transport.download_index(repo, record, work / 'index', package._actions_gh)
+        if published is not None:
+            owner.require(package.digest(published) == c['transport']['manifestSHA256'],
+                          'Native delivery context differs from exact run inventory')
+            artifact = engine.parent
+        else:
+            downloaded = work / 'artifact'
+            downloaded.mkdir()
+            package.download_engine_artifact(repo, c['runId'], downloaded)
+            artifact = artifact_transport.unpack(downloaded, work / 'payload', repository=repo,
+                run_id=c['runId'], head=c['runHeadSHA'])
+            owner.require(context(package, artifact, engine.parent, repo, record, engine_normalized=False) == c,
+                          'Native delivery context differs from exact run artifact')
         app = artifact / package.APP_BUNDLE
         owner.require((app / 'Contents/Resources/native-reader/delivery-manifest.json').is_file(),
                       'Producer artifact missing current portable native-reader payload')
@@ -117,12 +123,15 @@ def consume(package, engine, explicit=None, management_only=False):
                                  'bundleChecksum': package.bundle_checksum(app)}, 'Artifact release/sidecar mismatch')
         payload = app / 'Contents/Resources/native-reader'
         m = current_delivery(package, payload, engine)
-        # Reuse the original verified artifact files; check the separate reader
-        # artifact from R with the existing downloader/archive/manifest owner.
-        reader = reader_bundle.fetch_reader_bundle(repo=repo, run_id=c['runId'], head_sha=c['runHeadSHA'],
-                                                  dest=work / 'reader', gh=package._actions_gh)
-        owner.require(reader_bundle.load_manifest(reader / 'reader-bundle.json') ==
-                      reader_bundle.load_manifest(payload / 'reader-bundle.json'), 'Mixed run reader/payload')
+        reader = reader_bundle.default_staging(c['runHeadSHA'])
+        if published is None or not reader.exists():
+            reader = reader_bundle.fetch_reader_bundle(repo=repo, run_id=c['runId'],
+                head_sha=c['runHeadSHA'], dest=work / 'reader', gh=package._actions_gh)
+        reader_manifest = reader_bundle.load_manifest(reader / 'reader-bundle.json')
+        owner.require(reader_manifest == reader_bundle.load_manifest(payload / 'reader-bundle.json'),
+                      'Mixed run reader/payload')
+        if published is not None:
+            reader_bundle.verify_unpacked_tree(reader, reader_manifest)
         if explicit is not None:
             explicit = Path(explicit).expanduser().resolve(strict=True)
             owner.require(current_delivery(package, explicit, engine) == m, 'Explicit delivery differs from run payload')
