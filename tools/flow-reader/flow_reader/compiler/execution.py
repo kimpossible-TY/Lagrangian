@@ -29,10 +29,13 @@ def stop_compile_process(process, grace_seconds=1):
             os.killpg(process.pid, sig)
         except ProcessLookupError:
             pass
-        except PermissionError:
-            # macOS may return EPERM for a group whose leader just exited.
-            if process.poll() is None:
-                raise
+        except PermissionError as error:
+            # Darwin can reject a signal while the leader is exiting but
+            # before it becomes waitable. Require a confirmed exit.
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                raise error from None
 
     signal_group(signal.SIGTERM)
     try:
