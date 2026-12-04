@@ -85,6 +85,34 @@ class MathMLSerializationTests(unittest.TestCase):
                     self.serialize('<math><' + tag + ' class="flow-mark" ' + attribute + '="x"></' + tag + '></math>')
 
 
+class ImageLayoutImportTests(unittest.TestCase):
+    def test_raster_image_still_rejects_svg_overflow(self):
+        from flow_reader.document.native_document import _image_layout
+
+        with self.assertRaisesRegex(NativeImportError, '^unsupported-image-style$'):
+            _image_layout({'style': 'overflow: visible'}, natural_unit='px')
+
+    def test_svg_image_retains_compiler_dimensions_and_overflow(self):
+        data = b'<svg viewBox="0 0 20 10"><rect width="20" height="10"/></svg>'
+        key = hashlib.sha256(data).hexdigest() + '.svg'
+        for source in ('api/assets/' + key, 'data:image/svg+xml;base64,' + base64.b64encode(data).decode()):
+            with self.subTest(source=source):
+                html = (
+                    f'<html><body><img src="{source}" width="20pt" height="10pt" '
+                    'style="overflow: visible; width: 2em; display: block" '
+                    'loading="lazy" decoding="async"></body></html>'
+                )
+                bundle = SectionBundle({'revision': 'svg-layout', 'sections': [{'id': 's'}]},
+                    {'s': html.encode()}, {key: data}, [])
+                result = import_accepted_document(bundle, document_id='fixture', service_id='offline', generation=1)
+                self.assertEqual(result.document['blocks'][0]['imageLayout'], {
+                    'naturalUnit': 'pt', 'placement': 'block', 'fit': 'fill',
+                    'width': {'value': 2, 'unit': 'em'}, 'height': {'value': 10, 'unit': 'pt'},
+                    'loading': 'lazy', 'decoding': 'async',
+                })
+                self.assertIn('image-layout-v1', result.document['requiredCapabilities'])
+
+
 class LabelContractTests(unittest.TestCase):
     def test_label_anchors_and_duplicate_handling(self):
         html = normalize_math_html('<html><body><div id="same" data-flow-label="same"><h2>Heading</h2></div>'
@@ -299,7 +327,7 @@ class ContractTests(unittest.TestCase):
         for attrs in ['width="0"', 'width="NaN"', 'height="inf"', 'width="4097"', 'width="-1"',
                       'width="101%"', 'width="1e999"', 'width', 'style', 'loading="auto"', 'decoding="lazy"',
                       'style="width: calc(1pt + 2pt)"', 'style="width: 2pt; width: 3pt"',
-                      'style="position: absolute"', 'style="display: none"', 'style="overflow: visible"',
+                      'style="position: absolute"', 'style="display: none"', 'style="overflow: hidden"',
                       'style="object-fit: cover"', 'style="background: url(https://example.org/x)"']:
             with self.subTest(attrs=attrs), self.assertRaises(NativeImportError):
                 import_accepted_document(image(attrs), document_id='fixture', service_id='offline', generation=1)
