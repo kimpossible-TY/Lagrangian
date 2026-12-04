@@ -788,7 +788,9 @@ class CompiledSourceMappingTests(unittest.TestCase):
         self.assertEqual(state.report.get("sourceMapStatus"), "pending")
         self.assertEqual(state.public()["sourceMapStatus"], "pending")
         self.assertEqual(state.report["compileInputs"], {
-            "timestamp": document_requests[-1].timestamp, "systemFonts": False})
+            "timestamp": document_requests[-1].timestamp,
+            "systemFonts": document_requests[-1].system_fonts,
+        })
         self.assertIsNotNone(state.source_map_timer)
         return state, entered, release, state.source_map_timer, recovery_requests
 
