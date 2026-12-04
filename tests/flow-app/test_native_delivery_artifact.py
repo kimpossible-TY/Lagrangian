@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -126,13 +127,37 @@ class NativeArtifactTests(unittest.TestCase):
         self.assertEqual((base / 'Lagrangian.app' / 'bin/native').read_bytes(), b'signed-bytes fixture')
 
         engine = base / 'flow-engine'
-        engine.write_bytes(b'bad' + engine.read_bytes()[3:])
+        engine_bytes = engine.read_bytes()
+        engine.write_bytes(b'bad' + engine_bytes[3:])
         corrupt_scratch = self.root / 'corrupt-scratch'
         corrupt_scratch.mkdir()
         with self.assertRaisesRegex(ValueError, 'archiveSHA256 mismatch'):
             artifact.fetch_incremental('fixture/repo', target_record, cache / '18',
                                        cache / '.corrupt', corrupt_scratch, fetch_gh)
         self.assertFalse((cache / '.corrupt').exists())
+
+        engine.write_bytes(engine_bytes)
+
+        # Set DEFLATE's reserved block type while leaving the ZIP directory intact.
+        with zipfile.ZipFile(delta) as bundle:
+            header_offset = bundle.infolist()[0].header_offset
+        with delta.open('r+b') as stream:
+            stream.seek(header_offset + 26)
+            name_size, extra_size = struct.unpack('<HH', stream.read(4))
+            stream.seek(name_size + extra_size, os.SEEK_CUR)
+            stream.write(bytes([7]))
+
+        spec = importlib.util.spec_from_file_location('damaged_delta_package', ROOT / 'scripts/flow-app.py')
+        package = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(package)
+        with patch.object(package, '_actions_gh', side_effect=fetch_gh), \
+             patch.object(package, 'download_engine_artifact',
+                          side_effect=lambda repo, run, dest: shutil.copytree(full, dest, dirs_exist_ok=True)) as fallback, \
+             patch.object(package, 'verify_engine_payload', return_value='fixture-engine'), \
+             patch.object(package, 'clear_quarantine'), patch.object(package, 'resolve_engine'):
+            package.install_engine_payload('fixture/repo', '18', cache / '18', target_record)
+        fallback.assert_called_once()
+        self.assertEqual((cache / '18' / 'Lagrangian.app/bin/native').read_bytes(), b'updated signed bytes')
 
     def test_published_inventory_authenticates_cached_app_without_full_download(self):
         spec = importlib.util.spec_from_file_location('indexed_consumer_package', ROOT / 'scripts/flow-app.py')

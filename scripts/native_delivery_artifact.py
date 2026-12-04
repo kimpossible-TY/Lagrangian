@@ -19,6 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 import tarfile
 import tempfile
 
@@ -465,7 +466,10 @@ def reconstruct_delta(base, source, wrapper, manifest, repo, base_run):
                 raise ValueError('Native delta cache entry unavailable')
             return path.open('rb')
 
-        write_native_tar(wrapper / ARCHIVE, target['inventory'], open_body)
+        try:
+            write_native_tar(wrapper / ARCHIVE, target['inventory'], open_body)
+        except zlib.error as error:
+            raise ValueError('Invalid native delta compression') from error
     shutil.copyfile(manifest, wrapper / MANIFEST)
 
 
