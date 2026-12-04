@@ -5802,7 +5802,7 @@
         ]
       },
       {
-        "revision": "533cf05538db37901fd75a169c5763fd64c22473",
+        "revision": "f7db7de016ed270ae882fdf3ad2298941b644956",
         "baseRevision": "a892222960fff06bd77a01b72b6e881ceb378a06",
         "files": [
           {
@@ -5934,6 +5934,11 @@
             "path": "tools/flow-reader/tests/compiler-pool-browser.mjs",
             "baseSHA256": "b7c544d09aaf3f6528428b3a9a69c46fd2292e0a04f6e1bc3e06e57ce6ed9853",
             "sha256": null
+          },
+          {
+            "path": "tools/flow-reader/tests/reading-settings-browser.mjs",
+            "baseSHA256": "7ce3e3c7d6ff2f9d9db19dadb61e58fa6a2a6ecee2b913fb397dd2f888c0cced",
+            "sha256": "30566218d071531dd3e01880c60bea2d0aeb270f05426b354cd3553574be2536"
           },
           {
             "path": "tools/flow-reader/tests/session-recovery-browser.mjs",
