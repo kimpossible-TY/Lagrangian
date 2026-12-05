@@ -138,11 +138,19 @@ try {
   const helpPanel = page.locator("#typst-help-panel");
   const outline = page.getByRole("navigation", { name: "Document outline" });
   const focused = (control) => control.evaluate((element) => element === document.activeElement);
-  const pageWidth = () =>
-    page
-      .locator(".typst-page-inner")
-      .first()
-      .evaluate((rect) => rect.getBoundingClientRect().width);
+  const pageWidth = async (minimum = 0) => {
+    // A rendering pass may briefly expose a zero-width placeholder.
+    const width = await page.waitForFunction(
+      (threshold) => {
+        const rect = document.querySelector('.typst-page-inner[data-page-number="0"]');
+        const width = rect?.getBoundingClientRect().width;
+        return width > threshold ? width : false;
+      },
+      minimum,
+      { timeout: 15000 },
+    );
+    return width.jsonValue();
+  };
   const zoomModifier = await page.evaluate(() =>
     /mac/i.test(navigator.platform) ? "Meta" : "Control",
   );
@@ -216,8 +224,8 @@ try {
     return events;
   });
   await page.keyboard.press(`${zoomModifier}+=`);
+  await pageWidth(mixedWidth);
   await fill("#fff4de");
-  assert.ok((await pageWidth()) > mixedWidth);
   assert.equal((await snapshot()).top, mixedScroll);
   await assertAppearance("rgb(255, 244, 222)", "rgb(0, 0, 0)");
   await page.keyboard.press(`${zoomModifier}+-`);
