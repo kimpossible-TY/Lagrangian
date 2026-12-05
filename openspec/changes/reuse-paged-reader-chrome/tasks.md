@@ -28,3 +28,13 @@
 - [x] Mount the existing page controls and wire registered document selections to the live paged scroller.
 - [x] Add registered-browser coverage for page selection, keyboard focus, the Flow capability, PDF layout and theme tokens, and the narrow toolbar.
 - [ ] Bind independent review, isolated testing, EGM and external GUI evidence to the final candidate.
+
+## Phase 6 audit closeout
+
+- [x] Verify compiler evidence with an isolated resident package and overlay test on the Seoul builder.
+- [x] Verify bounded publication and request freshness, configured font bytes, and PDF-focus Escape.
+- [x] Update the integrated design and bind the resulting source revision for native delivery.
+- [ ] Obtain independent review, isolated testing and external GUI evidence for the final bound revision.
+
+The [evidence by revision](design.md#evidence-by-revision) records the isolated
+builder and browser results, input equivalence and remaining review gates.

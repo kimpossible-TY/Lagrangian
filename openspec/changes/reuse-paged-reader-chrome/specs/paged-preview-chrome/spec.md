@@ -10,9 +10,17 @@ The registered Paged Reader SHALL use the Web Viewer toolbar presentation and ou
 - **THEN** its top toolbar reports the current and total page count and expands to show the existing page input and previous and next controls, including when Flow is available
 - **AND** valid selections use the existing paged scroller and the indicator follows the visible page after a selection, scroll or viewport redraw
 - **AND** the page field follows the visible page while focused until the user edits it, and an edited value remains available until commit or dismissal
-- **AND** at a scroll limit an explicitly selected visible page remains current until the viewport scrolls, the page ceases to be visible, or a verified outline or Flow jump supersedes the selection
+- **AND** at a scroll limit or in a non-scrollable viewport an explicitly selected page remains current while its nonzero-height box overlaps the unobscured scrollport and the scroll offset holds
+- **AND** a scroll, a verified outline or Flow jump, or a redraw that hides or removes the selected page returns the indicator to the live reading position
+- **AND** invalid Enter preserves the draft and viewport, and a redraw preserves an edited draft while the controls stay open
 - **AND** the navigator supports keyboard opening and dismissal and does not reflow the PDF when expanded
 - **AND** the controls remain readable at narrow widths and use the active Reader chrome tokens in both themes
+
+#### Scenario: Dismiss the page navigator while Flow is docked
+
+- **WHEN** the page navigator and desktop docked Flow are both open and the user presses Escape, including after moving focus to the PDF
+- **THEN** the navigator closes, discards the draft and returns focus to the page indicator
+- **AND** Flow stays open and retains its docked reading behavior
 
 #### Scenario: Read to the end of a registered PDF
 
@@ -73,9 +81,15 @@ The registered Paged Reader SHALL expose the shared Flow Drawer only when its pr
 
 #### Scenario: HTML source bytes change at publication
 
-- **WHEN** compiler inputs change after the HTML compile verifies them, including a replacement with the same file size and modification time
-- **THEN** the HTML publication cannot acquire a paged proof from the replacement bytes
-- **AND** a restored HTML cache without a compile-bound fingerprint remains readable and withholds paged Flow
+- **WHEN** an HTML compile uses bytes that differ from the saved inputs, including a resident cached dependency or a same-size, same-mtime source or configured font replacement
+- **THEN** Paged Flow is withheld unless the resident compiler's exact source, binary dependency and configured font evidence matches the saved bytes
+- **AND** the HTML content gate and normal HTML publication and restore behavior still apply
+
+#### Scenario: Authoritative compiler evidence is unavailable
+
+- **WHEN** the compile path has no authoritative evidence, a legacy HTML snapshot lacks the verified fingerprint, or optional evidence checks encounter missing files, read errors or exhausted budgets
+- **THEN** the normal HTML publication or restoration path proceeds and Paged Flow is withheld
+- **AND** the optional checks use one fingerprint definition, no more than 1,024 inputs and 32 MiB, and a shared budget of 1,024 metadata probes including configured font root resolution and classification
 
 #### Scenario: Follow verified proof steps between sections
 
