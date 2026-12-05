@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 
 // Measure painted glyphs on the fixture's real vector page. Page rectangles and
 // compiler positions alone cannot detect ink crossing the toolbar edge.
-export async function assertJumpVisible(page, label, pageNumber, firstLine, anchor) {
+export async function assertJumpVisible(page, label, pageNumber, firstLine, anchor, clamp) {
+  assert.equal(anchor?.page_no, pageNumber, `${label} must target the expected compiler page`);
   const geometry = await page.waitForFunction(
     ({ pageNumber, firstLine, anchor }) => {
       const scroller = document.querySelector("#typst-container-main");
@@ -27,6 +28,7 @@ export async function assertJumpVisible(page, label, pageNumber, firstLine, anch
       );
       if (!heading || !context || !pageBox) return false;
       const rect = pageBox.getBoundingClientRect();
+      const anchorY = rect.top + (anchor.y / Number(pageBox.dataset.pageHeight)) * rect.height;
       return {
         heading,
         context,
@@ -36,7 +38,8 @@ export async function assertJumpVisible(page, label, pageNumber, firstLine, anch
         scrollTop: scroller.scrollTop,
         maxScroll: scroller.scrollHeight - scroller.clientHeight,
         pageWidth: rect.width,
-        anchorY: anchor && rect.top + (anchor.y / Number(pageBox.dataset.pageHeight)) * rect.height,
+        anchorY,
+        requestedScroll: scroller.scrollTop + anchorY - Math.max(toolbar.bottom, viewport.top) - 24,
       };
     },
     { pageNumber, firstLine, anchor },
@@ -46,10 +49,24 @@ export async function assertJumpVisible(page, label, pageNumber, firstLine, anch
     assert.ok(top >= geometry.toolbarBottom + 6, `${label} must clear the live toolbar`);
     assert.ok(bottom <= geometry.viewportBottom, `${label} must fit within the scrollport`);
   }
-  if (anchor) {
-    assert.equal(anchor.page_no, pageNumber);
+  const { requestedScroll, scrollTop, maxScroll } = geometry;
+  const pixelTolerance = 1;
+  if (clamp === "start") {
+    assert.ok(requestedScroll < -pixelTolerance, `${label} must request travel past the start`);
+    assert.equal(scrollTop, 0);
+  } else if (clamp === "end") {
     assert.ok(
-      Math.abs(geometry.anchorY - geometry.toolbarBottom - 24) <= 1,
+      requestedScroll > maxScroll + pixelTolerance,
+      `${label} must request travel past the end`,
+    );
+    assert.equal(scrollTop, maxScroll);
+  } else {
+    assert.ok(
+      requestedScroll > pixelTolerance && requestedScroll < maxScroll - pixelTolerance,
+      `${label} must have room for the reading inset`,
+    );
+    assert.ok(
+      Math.abs(scrollTop - requestedScroll) <= pixelTolerance,
       `${label} must place the accepted anchor at the CSS-pixel reading inset`,
     );
   }

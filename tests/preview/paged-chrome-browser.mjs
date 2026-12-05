@@ -63,12 +63,16 @@ try {
   });
   const errors = [];
   const frameTypes = [];
+  let bookmarks = [];
   page.on("pageerror", (error) => errors.push(String(error)));
   page.on("websocket", (socket) => {
     socket.on("framereceived", ({ payload }) => {
       const prefix =
         typeof payload === "string" ? payload.slice(0, 28) : payload.toString("utf8", 0, 28);
       frameTypes.push(prefix.split(",")[0]);
+      if (prefix.startsWith("paged-chrome,")) {
+        bookmarks = JSON.parse(payload.toString().slice("paged-chrome,".length)).bookmarks;
+      }
     });
     socket.on("socketerror", (error) => errors.push(error));
   });
@@ -299,9 +303,15 @@ try {
   await page.waitForFunction(() => !document.getElementById("reader-menu").disabled);
   fixtureEdited = false;
 
-  await menu.click();
-  await outline.getByRole("link", { name: "Final bookmark" }).click();
-  await outline.waitFor({ state: "hidden" });
+  const jumpToBookmark = async (name) => {
+    await menu.click();
+    const target = bookmarks.find(({ title }) => title === name);
+    assert.ok(target, `Expected a compiler bookmark for ${name}`);
+    await outline.getByRole("link", { name }).click();
+    await outline.waitFor({ state: "hidden" });
+    return target.position;
+  };
+  const wideTarget = await jumpToBookmark("Final bookmark");
   const waitForVisiblePage = (index) =>
     page.waitForFunction((expected) => {
       const rect = document
@@ -311,7 +321,7 @@ try {
       return rect.top <= toolbar.bottom && rect.bottom > toolbar.bottom;
     }, index);
   await waitForVisiblePage(2);
-  await assertJumpVisible(page, "Wide outline: final bookmark", 3, 0);
+  const wideLast = await assertJumpVisible(page, "Wide outline: final bookmark", 3, 0, wideTarget);
   const destination = await snapshot();
   assert.ok(destination.top > before.top);
   const theme = page.getByRole("combobox", { name: "Document theme" });
@@ -322,6 +332,9 @@ try {
   await page.addStyleTag({
     content: `@media (max-width: 400px) {
       [data-paged-reader-chrome] .reader-toolbar { padding-top: 1.5rem; }
+    }
+    @media (max-width: 360px) {
+      [data-paged-reader-chrome] .reader-toolbar { padding-top: 2.25rem; }
     }`,
   });
   await page.setViewportSize({ width: 390, height: 760 });
@@ -346,20 +359,29 @@ try {
   await close.click();
   assert.deepEqual(await snapshot(), narrow);
   assert.equal(await menu.evaluate((element) => document.activeElement === element), true);
-  await menu.click();
-  await outline.getByRole("link", { name: "First bookmark" }).click();
-  await outline.waitFor({ state: "hidden" });
-  const narrowFirst = await assertJumpVisible(page, "Narrow outline: first bookmark", 1, 0);
-  assert.equal(narrowFirst.scrollTop, 0);
+  const firstTarget = await jumpToBookmark("First bookmark");
+  const narrowFirst = await assertJumpVisible(
+    page, "Narrow outline: first bookmark", 1, 0, firstTarget,
+  );
+  assert.ok(narrowFirst.toolbarHeight > wideLast.toolbarHeight);
   assert.equal(await focused(menu), true);
   if (evidence) await page.screenshot({ path: resolve(evidence, "paged-dark-outline-first.png") });
-  await menu.click();
-  await outline.getByRole("link", { name: "Final bookmark" }).click();
-  await outline.waitFor({ state: "hidden" });
-  const narrowLast = await assertJumpVisible(page, "Narrow outline: final bookmark", 3, 0);
-  assert.equal(narrowLast.scrollTop, narrowLast.maxScroll);
+  const lastTarget = await jumpToBookmark("Final bookmark");
+  await assertJumpVisible(page, "Narrow outline: final bookmark", 3, 0, lastTarget, "end");
   assert.equal(await focused(menu), true);
   if (evidence) await page.screenshot({ path: resolve(evidence, "paged-dark-outline-last.png") });
+
+  await page.setViewportSize({ width: 240, height: 760 });
+  await delay(250);
+  await scroll(400);
+  assert.ok((await snapshot()).top > 0);
+  const startTarget = await jumpToBookmark("First bookmark");
+  const start = await assertJumpVisible(
+    page, "Narrow outline: start clamp", 1, 0, startTarget, "start",
+  );
+  assert.ok(start.toolbarHeight > narrowFirst.toolbarHeight);
+  assert.equal(await focused(menu), true);
+  if (evidence) await page.screenshot({ path: resolve(evidence, "paged-dark-outline-start-clamp.png") });
   assert.ok(await page.locator("#reader-flow-open").isHidden());
   assert.deepEqual(errors, []);
 
@@ -368,7 +390,7 @@ try {
   assert.equal(await page.locator(".reader-toolbar").count(), 0);
   await page.getByRole("combobox", { name: "Document theme" }).waitFor();
   console.log(
-    "PASS: three compiled pages, keyboard activation and modal isolation, mixed-fill zoom without scroll, live outline reconciliation and focus return, light and dark jumps, narrow modality, and standalone controls",
+    "PASS: three compiled pages, keyboard activation and modal isolation, mixed-fill zoom without scroll, live outline reconciliation and focus return, light and dark jumps, narrow modality and both scroll clamps, and standalone controls",
   );
 } finally {
   if (fixtureEdited) await writeFile(fixture, original);

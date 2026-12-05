@@ -14,8 +14,10 @@ The registered Paged Reader SHALL use the Web Viewer toolbar presentation and ou
 #### Scenario: Land below the toolbar after dismissing the outline
 
 - **WHEN** a verified bookmark is activated from the outline
-- **THEN** after the drawer closes the destination has a small reading gap below the measured toolbar when the scroll range permits
-- **AND** near either document boundary the existing scroll range limits travel while preserving the destination page coordinates and focus return
+- **THEN** after the drawer closes the verified compiler anchor lands at a small CSS-pixel inset below the live toolbar when the requested offset falls within the scroll range
+- **AND** a requested offset outside that range settles at the corresponding scroll limit
+- **AND** the destination heading and first context line are readable when they fit below the toolbar at the settled position
+- **AND** the original page coordinates and outline focus return are preserved
 
 #### Scenario: Operate the outline with the keyboard
 
