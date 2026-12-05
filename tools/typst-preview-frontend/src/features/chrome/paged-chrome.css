@@ -33,8 +33,13 @@
   box-sizing: border-box;
 }
 [data-paged-reader-chrome] .reader-toolbar {
+  flex: none;
   grid-template-columns: auto minmax(0, 1fr) auto;
   padding-top: max(0.35rem, env(safe-area-inset-top));
+}
+[data-paged-reader-chrome] #typst-container.mode-doc {
+  flex: 1;
+  min-height: 0;
 }
 #paged-reader-pages {
   justify-self: center;

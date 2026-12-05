@@ -35,6 +35,7 @@ export async function assertJumpVisible(page, label, pageNumber, firstLine, anch
         toolbarBottom: toolbar.bottom,
         toolbarHeight: toolbar.height,
         viewportBottom: viewport.bottom,
+        screenBottom: window.visualViewport?.height ?? innerHeight,
         scrollTop: scroller.scrollTop,
         maxScroll: scroller.scrollHeight - scroller.clientHeight,
         pageWidth: rect.width,
@@ -45,6 +46,7 @@ export async function assertJumpVisible(page, label, pageNumber, firstLine, anch
     { pageNumber, firstLine, anchor },
   ).then((result) => result.jsonValue());
   console.log(label, JSON.stringify(geometry));
+  assert.ok(geometry.viewportBottom <= geometry.screenBottom + 1, "scrollport must fit on screen");
   for (const { top, bottom } of [geometry.heading, geometry.context]) {
     assert.ok(top >= geometry.toolbarBottom + 6, `${label} must clear the live toolbar`);
     assert.ok(bottom <= geometry.viewportBottom, `${label} must fit within the scrollport`);

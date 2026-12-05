@@ -137,7 +137,20 @@ export function mountPagedChrome() {
   let paintFrame = 0;
   let pageCount = 0;
   let currentPage = 0;
+  let pageEdited = false;
   let pageSelection: { page: number; scrollTop: number } | undefined;
+  const syncPageInput = () => {
+    const value = String(currentPage);
+    if (!pageEdited && pageInput.value !== value) pageInput.value = value;
+  };
+  const resetPageInput = () => {
+    pageEdited = false;
+    syncPageInput();
+  };
+  const closePages = () => {
+    pages.open = false;
+    resetPageInput();
+  };
 
   const visibleTop = () =>
     Math.max(0, toolbar.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top);
@@ -170,7 +183,7 @@ export function mountPagedChrome() {
   };
   const navigate = (destination: PagedPosition) => {
     if (!validPosition(destination)) return false;
-    pages.open = false;
+    closePages();
     pageSelection = undefined;
     const { page_no, x, y } = destination;
     const { width, height } = dimensions(page_no);
@@ -204,11 +217,8 @@ export function mountPagedChrome() {
         pageSelection = undefined;
       }
     }
-    const page = pageSelection?.page ?? index + 1;
-    if (currentPage !== page) {
-      currentPage = page;
-      if (document.activeElement !== pageInput) pageInput.value = String(currentPage);
-    }
+    currentPage = pageSelection?.page ?? index + 1;
+    syncPageInput();
     const indicator = `${currentPage} / ${pageCount}`;
     if (pageSummary.textContent !== indicator) pageSummary.textContent = indicator;
     if (!frame || !ready) return;
@@ -252,7 +262,7 @@ export function mountPagedChrome() {
   };
   const drawer = new OutlineDrawer(dialog, menu, {
     beforeOpen: () => {
-      pages.open = false;
+      closePages();
       rows.reveal(currentBookmark());
     },
   });
@@ -262,7 +272,7 @@ export function mountPagedChrome() {
     app,
     scroller,
     () => {
-      pages.open = false;
+      closePages();
       if (drawer.target) drawer.close();
     },
     () => drawer.target,
@@ -291,16 +301,32 @@ export function mountPagedChrome() {
   pages.hidden = true;
   const dismissPages = () => {
     if (!pages.open) return;
-    pages.open = false;
+    closePages();
     pageSummary.focus({ preventScroll: true });
+  };
+  const selectPage = (page: number) => {
+    if (!Number.isSafeInteger(page) || page < 1 || page > pageCount) return false;
+    const moved = restoreReferenceOrigin(
+      { page: page - 1, x: 0, y: 0, viewportY: visibleTop() },
+      scroller,
+      app,
+    );
+    if (moved) {
+      viewportChanged(page);
+      resetPageInput();
+    }
+    return moved;
   };
   pages.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || !pages.open || event.defaultPrevented) return;
     event.preventDefault();
     dismissPages();
   });
+  pageInput.addEventListener("input", () => {
+    pageEdited = true;
+  });
   pages.addEventListener("toggle", () => {
-    if (pages.open && document.activeElement !== pageInput) pageInput.value = String(currentPage);
+    if (!pages.open) resetPageInput();
   });
   help.addEventListener("click", () => document.getElementById("typst-top-help-button")?.click());
   list.addEventListener("click", (event) => {
@@ -319,6 +345,7 @@ export function mountPagedChrome() {
       event.ctrlKey ||
       event.metaKey ||
       event.altKey ||
+      flow.modal ||
       menu.disabled ||
       (event.target as Element)?.closest("input, select, textarea, [contenteditable]")
     )
@@ -347,7 +374,7 @@ export function mountPagedChrome() {
       toolbar.querySelector(".reader-toolbar-trailing")!.prepend(select);
     },
     suspend() {
-      pages.open = false;
+      closePages();
       pages.hidden = true;
       pageCount = 0;
       currentPage = 0;
@@ -370,24 +397,15 @@ export function mountPagedChrome() {
       focus() {
         if (pages.hidden) return;
         pages.open = true;
-        pageInput.value = String(currentPage);
         pageInput.focus({ preventScroll: true });
         pageInput.select();
       },
-      dismiss: dismissPages,
-      select(page: number) {
-        if (!Number.isSafeInteger(page) || page < 1 || page > pageCount) return false;
-        const moved = restoreReferenceOrigin(
-          { page: page - 1, x: 0, y: 0, viewportY: visibleTop() },
-          scroller,
-          app,
-        );
-        if (moved) {
-          viewportChanged(page);
-          pageInput.value = String(currentPage);
-        }
-        return moved;
+      commit() {
+        if (pageEdited && (!/^[0-9]+$/.test(pageInput.value) || !selectPage(Number(pageInput.value))))
+          return;
+        dismissPages();
       },
+      select: selectPage,
     },
     afterViewport() {
       pageCount = app.querySelectorAll(".typst-page-inner").length;

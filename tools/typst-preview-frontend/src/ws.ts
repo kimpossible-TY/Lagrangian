@@ -431,9 +431,7 @@ export async function wsMain({
       if (chrome && e.target instanceof HTMLInputElement && e.target.id === "typst-page-selector") {
         if (e.key === "Enter") {
           e.preventDefault();
-          if (/^[0-9]+$/.test(e.target.value) && chrome.pages.select(Number(e.target.value))) {
-            chrome.pages.dismiss();
-          }
+          chrome.pages.commit();
         }
         return;
       }

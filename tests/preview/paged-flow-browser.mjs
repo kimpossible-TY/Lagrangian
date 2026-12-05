@@ -178,6 +178,50 @@ try {
     throw new Error(JSON.stringify({ replies, errors }), { cause: error });
   });
   await verifyNavigator("light", "rgb(0, 0, 0)", "rgb(255, 244, 222)");
+  const pageInput = page.getByRole("textbox", { name: "Current page" });
+  const pageSummary = page.locator("#paged-reader-pages summary");
+  const waitForPage = (number) => page.waitForFunction(
+    (text) => document.querySelector("#paged-reader-pages summary")?.textContent === text,
+    `${number} / 3`,
+  );
+  await scrollTo(1, 0.2);
+  await waitForPage(1);
+  await page.keyboard.press("g");
+  await scrollTo(2, 0.2);
+  await waitForPage(2);
+  assert.equal(await pageInput.inputValue(), "2");
+  const readingPageTwo = await readingPosition();
+  await pageInput.press("Enter");
+  assert.equal(await readingPosition(), readingPageTwo);
+
+  await page.keyboard.press("g");
+  await pageInput.fill("3");
+  await scrollTo(1, 0.2);
+  await waitForPage(1);
+  await pageInput.press("Shift+Tab");
+  await page.keyboard.press("g");
+  assert.equal(await pageInput.inputValue(), "3");
+  await pageInput.press("Escape");
+  await pageSummary.press("Space");
+  assert.equal(await pageInput.inputValue(), "1");
+  await pageInput.fill("3");
+  await pageInput.press("Enter");
+  await waitForPage(3);
+
+  const documentEnd = await page.locator("#typst-container-main").evaluate((scroller) => {
+    scroller.scrollTop = scroller.scrollHeight;
+    window.scrollTo(0, 100000);
+    return {
+      top: scroller.scrollTop,
+      maxScroll: scroller.scrollHeight - scroller.clientHeight,
+      pageBottom: [...scroller.querySelectorAll(".typst-page-inner")].at(-1).getBoundingClientRect().bottom,
+      screenBottom: window.visualViewport?.height ?? innerHeight,
+      outerScroll: window.scrollY,
+    };
+  });
+  assert.equal(documentEnd.top, documentEnd.maxScroll);
+  assert.equal(documentEnd.outerScroll, 0);
+  assert.ok(documentEnd.pageBottom <= documentEnd.screenBottom + 1);
   assert.equal(replies.find((reply) => reply.results?.length > 1)?.results[0]?.status, "mapped");
   await open.click();
   assert.equal(await drawer.getAttribute("data-mode"), "docked");
@@ -266,8 +310,19 @@ try {
   await page.setViewportSize({ width: 760, height: 800 });
   if (!(await drawer.isVisible())) await open.click();
   await page.waitForFunction(() => document.querySelector("#reader-flow").dataset.mode === "modal");
+  const outline = page.locator("#reader-navigation");
+  const outlineTrigger = page.locator("#reader-menu");
+  await page.keyboard.press("o");
+  assert.equal(await outline.evaluate((dialog) => dialog.open), false);
+  assert.ok(await drawer.evaluate((node) => node.contains(document.activeElement)));
   await page.keyboard.press("Escape");
   await drawer.waitFor({ state: "hidden" });
+  assert.ok(await open.evaluate((button) => button === document.activeElement));
+  await page.keyboard.press("o");
+  await page.waitForFunction(() => document.querySelector("#reader-navigation").open);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector("#reader-navigation").open);
+  assert.ok(await outlineTrigger.evaluate((button) => button === document.activeElement));
   disconnected = true;
   await connection.close();
   await open.waitFor({ state: "hidden" });
