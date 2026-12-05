@@ -146,6 +146,17 @@ impl tinymist_preview::CompileView for PreviewCompileView {
         Some(format!("{:032x}", tinymist_std::hash::hash128(&inputs)))
     }
 
+    fn paged_flow_proof(&self) -> Option<String> {
+        super::flow::accepted_input_proof(&self.art)
+    }
+
+    fn resolve_paged_flow(
+        &self,
+        targets: &[tinymist_preview::FlowTarget],
+    ) -> Vec<tinymist_preview::FlowResolution> {
+        super::flow::resolve(&self.art, targets)
+    }
+
     fn preview_source_files(&self) -> Vec<tinymist_preview::PreviewSourceFile> {
         let world = self.art.world();
         let Some(root) = world.entry_state().workspace_root() else {

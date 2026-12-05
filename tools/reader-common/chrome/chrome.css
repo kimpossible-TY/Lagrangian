@@ -117,13 +117,6 @@
   transform: translateX(calc(-100% - 48px));
   touch-action: pan-y;
 }
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .reader-drawer-panel {
-    background: color-mix(in srgb, var(--surface) 82%, transparent);
-    -webkit-backdrop-filter: blur(20px) saturate(115%);
-    backdrop-filter: blur(20px) saturate(115%);
-  }
-}
 .reader-drawer-heading {
   display: flex;
   align-items: center;
@@ -146,24 +139,6 @@
   }
   .reader-toolbar-icon:active {
     transform: none;
-  }
-}
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  .reader-drawer-panel {
-    background: var(--surface);
-    border-color: var(--ink);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-}
-@media (forced-colors: active) {
-  .reader-drawer-panel {
-    background: Canvas;
-    color: CanvasText;
-    border-color: CanvasText;
-    box-shadow: none;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
   }
 }
 #reader-outline a {

@@ -70,6 +70,13 @@ def handler_for_reader(documents, inventory, account, *, capability, ingress="ad
         if previews is not None and parent in previews.ports:
             paged[document_prefix(key)] = preview_prefix(parent)
 
+    flow_peers = {}
+    for key, parent in (preview_parents or {}).items():
+        if parent in flow_peers:
+            flow_peers[parent] = None  # An ambiguous management registration cannot serve Flow.
+        else:
+            flow_peers[parent] = documents.get(key)
+
     class Handler(home):
         def dispatch(self, method):
             if reject_get_body(self):
@@ -92,7 +99,7 @@ def handler_for_reader(documents, inventory, account, *, capability, ingress="ad
                         return self.respond({"error": "Trailing slash required"}, 404)
                     return redirect(self, prefix + ("?" + url.query if url.query else ""))
                 local = path[len(prefix) - 1:] + ("?" + url.query if url.query else "")
-                return previews.serve(self, identifier, local)
+                return previews.serve(self, identifier, local, flow_peer=flow_peers.get(identifier))
             if method == "HEAD":
                 return self.send_error(405)
             if path.startswith("/d/"):

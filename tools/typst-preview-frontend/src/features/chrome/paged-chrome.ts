@@ -4,6 +4,8 @@ import { OutlineDrawer } from "../../../../reader-common/chrome/outline-drawer.j
 import { createOutlineList } from "../../../../reader-common/chrome/outline-list.js";
 import { captureReferenceOrigin, restoreReferenceOrigin } from "../navigation/reference-navigation";
 
+import { PagedFlow, flowIdentity, type FlowIdentity, type PagedPosition } from "./paged-flow";
+
 interface Bookmark {
   title: string;
   level: number;
@@ -13,6 +15,7 @@ interface Bookmark {
 export interface PagedChromeFrame {
   bookmarks: Bookmark[];
   pageFills: (string | null)[];
+  flow?: FlowIdentity;
 }
 
 export function readPagedChromeFrame(raw: string): PagedChromeFrame | undefined {
@@ -42,7 +45,7 @@ export function readPagedChromeFrame(raw: string): PagedChromeFrame | undefined 
         y >= 0
       );
     });
-    return { bookmarks, pageFills };
+    return { bookmarks, pageFills, flow: flowIdentity(value.flow) };
   } catch {
     return;
   }
@@ -68,7 +71,8 @@ export function pagedChromeColors(fill: string) {
 export function mountPagedChrome() {
   // This marker is inserted by the registered preview proxy. Standalone, slide
   // and editor previews retain their existing controls and capabilities.
-  if (!document.querySelector("script[data-reader-preview-port]")) return;
+  const bridge = document.querySelector<HTMLScriptElement>("script[data-reader-preview-port]");
+  if (!bridge) return;
   const root = document.documentElement;
   const scroller = document.getElementById("typst-container-main")!;
   const app = document.getElementById("typst-app")!;
@@ -101,6 +105,37 @@ export function mountPagedChrome() {
   const readViewport = () => captureReferenceOrigin(scroller, app, readingY());
   const sheet = (page: number) =>
     app.querySelector<SVGRectElement>(`.typst-page-inner[data-page-number="${page - 1}"]`);
+  const dimensions = (page: number) => {
+    const element = sheet(page);
+    return {
+      width: Number(element?.getAttribute("data-page-width")),
+      height: Number(element?.getAttribute("data-page-height")),
+    };
+  };
+  const validPosition = ({ page_no, x, y }: PagedPosition) => {
+    const { width, height } = dimensions(page_no);
+    return (
+      ready &&
+      Number.isSafeInteger(page_no) &&
+      page_no > 0 &&
+      width > 0 &&
+      height > 0 &&
+      x >= 0 &&
+      y >= 0 &&
+      x <= width &&
+      y <= height
+    );
+  };
+  const navigate = (destination: PagedPosition) => {
+    if (!validPosition(destination)) return false;
+    const { page_no, x, y } = destination;
+    const { width, height } = dimensions(page_no);
+    return restoreReferenceOrigin(
+      { page: page_no - 1, x: x / width, y: y / height, viewportY: readingY() },
+      scroller,
+      app,
+    );
+  };
   const colorForViewport = () => {
     if (!frame || !ready) return;
     const index = readViewport()?.page ?? 0;
@@ -124,24 +159,50 @@ export function mountPagedChrome() {
       root.style.removeProperty("--paged-accepted-opacity");
     }
   };
+  const currentBookmark = () => {
+    const reading = readViewport();
+    let current = null;
+    frame?.bookmarks.forEach(({ position }, index) => {
+      const page = position.page_no - 1;
+      const { height } = dimensions(position.page_no);
+      if (
+        reading &&
+        (page < reading.page ||
+          (page === reading.page && height > 0 && position.y <= reading.y * height))
+      ) {
+        current = String(index);
+      }
+    });
+    return current;
+  };
   const drawer = new OutlineDrawer(dialog, menu, {
-    beforeOpen() {
-      const reading = readViewport();
-      let current = null;
-      frame?.bookmarks.forEach(({ position }, index) => {
-        const page = position.page_no - 1;
-        const height = Number(sheet(position.page_no)?.getAttribute("data-page-height"));
-        if (
-          reading &&
-          (page < reading.page ||
-            (page === reading.page && height > 0 && position.y <= reading.y * height))
-        ) {
-          current = String(index);
-        }
-      });
-      rows.reveal(current);
-    },
+    beforeOpen: () => rows.reveal(currentBookmark()),
   });
+  const flow = new PagedFlow(
+    new URL("__reader_paged_flow__", bridge.src),
+    toolbar.querySelector(".reader-toolbar-trailing")!,
+    app,
+    scroller,
+    () => {
+      if (drawer.target) drawer.close();
+    },
+    () => drawer.target,
+    {
+      capture: readViewport,
+      restore: (origin) => {
+        if (origin) restoreReferenceOrigin(origin, scroller, app);
+      },
+    },
+    () => {
+      const origin = readViewport();
+      if (!ready || !origin) return;
+      const page_no = origin.page + 1;
+      const { width, height } = dimensions(page_no);
+      return { page_no, x: origin.x * width, y: origin.y * height };
+    },
+    validPosition,
+    navigate,
+  );
   help.addEventListener("click", () => document.getElementById("typst-top-help-button")?.click());
   list.addEventListener("click", (event) => {
     const link = (event.target as Element).closest("a");
@@ -149,19 +210,7 @@ export function mountPagedChrome() {
     event.preventDefault();
     const bookmark = ready && frame?.bookmarks[Number(link.hash.slice(1))];
     if (!bookmark) return;
-    const { page_no, x, y } = bookmark.position;
-    const page = sheet(page_no);
-    const width = Number(page?.getAttribute("data-page-width"));
-    const height = Number(page?.getAttribute("data-page-height"));
-    if (!(width > 0 && height > 0 && x <= width && y <= height)) return;
-    if (
-      restoreReferenceOrigin(
-        { page: page_no - 1, x: x / width, y: y / height, viewportY: readingY() },
-        scroller,
-        app,
-      )
-    )
-      drawer.close();
+    if (navigate(bookmark.position)) drawer.close();
   });
   window.addEventListener("keydown", (event) => {
     if (
@@ -202,27 +251,63 @@ export function mountPagedChrome() {
       ready = false;
       if (drawer.target) drawer.close();
       menu.disabled = true;
+      flow.suspend();
     },
     pauseNavigation() {
       ready = false;
+      flow.suspend();
     },
-    accept(next: PagedChromeFrame | undefined) {
+    get modal() {
+      return drawer.target || flow.modal;
+    },
+    afterViewport: colorForViewport,
+    flowResponse: (raw: string) => flow.receive(raw),
+    suspendFlow: () => flow.suspend(),
+    accept(next: PagedChromeFrame | undefined, send: (message: string) => void) {
       if (next?.pageFills.length !== app.querySelectorAll(".typst-page-inner").length) {
         next = undefined;
       }
-      if (next !== frame) {
-        frame = next;
+      const nextBookmarks = next?.bookmarks ?? [];
+      const prior = frame?.bookmarks ?? [];
+      if (
+        prior.length !== nextBookmarks.length ||
+        prior.some(
+          (bookmark, i) =>
+            bookmark.title !== nextBookmarks[i].title || bookmark.level !== nextBookmarks[i].level,
+        )
+      ) {
+        const focused = list.contains(document.activeElement)
+          ? (document.activeElement as HTMLAnchorElement).dataset
+          : undefined;
         rows.index({
-          outline:
-            frame?.bookmarks.map(({ title, level }, index) => ({
-              id: String(index),
-              title,
-              level,
-            })) ?? [],
+          outline: nextBookmarks.map(({ title, level }, index) => ({
+            id: String(index),
+            title,
+            level,
+          })),
         });
+        if (drawer.target && focused && nextBookmarks.length) {
+          const replacement = [...list.querySelectorAll("a")].find(
+            ({ dataset }) =>
+              dataset.level === focused.level &&
+              dataset.outlineTitle === focused.outlineTitle &&
+              dataset.outlineOccurrence === focused.outlineOccurrence,
+          );
+          (
+            replacement ?? dialog.querySelector<HTMLButtonElement>("#reader-navigation-close")
+          )?.focus({ preventScroll: true });
+        }
       }
+      frame = next;
       ready = Boolean(next);
-      menu.disabled = !next?.bookmarks.length;
+      if (drawer.target && !nextBookmarks.length) {
+        drawer.close();
+        help.focus({ preventScroll: true });
+      } else if (drawer.target) {
+        rows.reveal(currentBookmark(), false);
+      }
+      menu.disabled = !nextBookmarks.length;
+      flow.accept(next?.flow, send);
       sampledPage = -1;
       if (next) colorForViewport();
       else applyFill();

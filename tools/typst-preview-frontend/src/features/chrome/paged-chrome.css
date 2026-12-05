@@ -3,7 +3,7 @@
   --paged-chrome-ink: var(--paged-accepted-ink, var(--ink));
   --paged-chrome-tint: var(--paged-accepted-tint, var(--wash));
 }
-[data-paged-reader-chrome] :is(.reader-toolbar, #reader-navigation, .reader-navigation-visual) {
+[data-paged-reader-chrome] :is(.reader-toolbar, #reader-navigation, .reader-navigation-visual, #reader-flow) {
   --surface: var(--paged-chrome-fill);
   --ink: var(--paged-chrome-ink);
   --color-text: var(--paged-chrome-ink);
@@ -20,8 +20,15 @@
   --glass-edge: var(--color-border);
   --color-tint: color-mix(in srgb, var(--color-surface) 94%, var(--paged-chrome-tint));
   --wash: var(--color-tint);
+  --paper: var(--surface);
+  --accent: var(--ink);
+  --muted: var(--ink);
+  --warning: var(--ink);
+  --line: var(--color-border);
+  --highlight: var(--color-tint);
+  --highlight-edge: var(--color-border);
 }
-[data-paged-reader-chrome] :is(.reader-toolbar, #reader-navigation, .reader-navigation-visual) *,
+[data-paged-reader-chrome] :is(.reader-toolbar, #reader-navigation, .reader-navigation-visual, #reader-flow) *,
 [data-paged-reader-chrome] .reader-drawer-panel {
   box-sizing: border-box;
 }

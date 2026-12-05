@@ -136,6 +136,7 @@ export class TypstDocumentContext<O = any> {
   private disposed = false;
   /// Called after the document DOM has settled for the queued updates.
   onDidRender?: () => void;
+  documentShortcutsBlocked?: () => boolean;
   /// Observe the exact frame that successfully merged, before it is rendered.
   onDidMergeDocument?: (frame: [string, string]) => void;
   /// Capture the current reading anchor immediately before replacing the document model.
@@ -340,6 +341,7 @@ export class TypstDocumentContext<O = any> {
     // Ctrl+= or Ctrl+- rescaling
     const isMac = navigator.platform.toUpperCase().indexOf("MAC") !== -1;
     const keydownEventHandler = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || this.documentShortcutsBlocked?.()) return;
       if ((!isMac && event.ctrlKey) || (isMac && event.metaKey)) {
         if (event.key === "=") {
           event.preventDefault();

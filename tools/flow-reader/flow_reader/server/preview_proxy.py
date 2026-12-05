@@ -151,7 +151,7 @@ class PreviewProxy:
         if handler.command != "HEAD":
             handler.wfile.write(body)
 
-    def serve(self, handler, identifier, path):
+    def serve(self, handler, identifier, path, *, flow_peer=None):
         handler.preview_response_started = False
         port = self.ports.get(identifier)
         if port is None:
@@ -186,6 +186,15 @@ class PreviewProxy:
                 return self.reply(handler, 200, file_gzip(asset) if compressed else asset.read_bytes(),
                                   [("Content-Type", "text/javascript; charset=utf-8"), ("Vary", "Accept-Encoding")]
                                   + ([("Content-Encoding", "gzip")] if compressed else []))
+            if url.path == "/__reader_paged_flow__":
+                if (flow_peer is None or upgrade
+                        or re.fullmatch(r"proof=v1:[a-f0-9]{32}", url.query) is None):
+                    return self.reply(handler, 404)
+                payload = flow_peer.paged_flow_payload(url.query.removeprefix("proof="))
+                if payload is None:
+                    return self.reply(handler, 404)
+                return self.reply(handler, 200, payload,
+                                  [("Content-Type", "application/json; charset=utf-8")], compress=True)
             if upgrade:
                 return self.websocket(handler, port, path)
             return self.http(handler, port, path, prefix, bool(origins))

@@ -192,6 +192,7 @@ fn outline_item(interner: &mut SpanInternerImpl, src: &HeadingNode, res: &mut Ve
 pub(crate) struct PagedChrome {
     bookmarks: Vec<PagedBookmark>,
     page_fills: Vec<Option<String>>,
+    pub(crate) flow: Option<crate::paged_flow::FlowIdentity>,
 }
 
 #[derive(Serialize)]
@@ -222,6 +223,7 @@ pub(crate) fn paged_chrome(document: &TypstDocument) -> Option<PagedChrome> {
     Some(PagedChrome {
         bookmarks,
         page_fills,
+        flow: None,
     })
 }
 

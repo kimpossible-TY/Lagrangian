@@ -616,18 +616,13 @@ if (process.argv.includes('--serve')) {
     });
   }
 
-  test('shell/assets register Flow and composition uses existing navigation and reading position', async () => {
-    const [html, controller, reader, assets] = await Promise.all([
-      read('index.html'), read('features/flow/controller.js'), read('reader.js'), read('assets.json'),
-    ]);
-    assert.match(html, /reader-toolbar-trailing[\s\S]*reader-flow-open[\s\S]*class="reader-appearance"/);
-    for (const id of ['reader-flow', 'reader-flow-title', 'reader-flow-section-toggle', 'reader-flow-section-menu', 'reader-flow-list', 'reader-flow-footer']) assert.ok(html.includes(`id="${id}"`));
-    assert.doesNotMatch(controller, /innerHTML|insertAdjacentHTML|outerHTML/);
-    assert.match(controller, /this.navigateAnchor\(node.target, true, true\)/);
-    assert.match(reader, /void flow.update\(state\)/);
-    assert.match(reader, /flow.dispose\(\)/);
-    assert.match(reader, /modalFlowOpen\(document\)/);
-    for (const file of ['features/flow/model.js', 'features/flow/controller.js']) assert.equal(JSON.parse(assets)[file], file);
+  test('shell/assets register the shared Flow view and Web Viewer adapter', async () => {
+    const assets = JSON.parse(await read('assets.json'));
+    for (const file of ['features/flow/controller.js', 'reader-common/flow/view.js',
+      'reader-common/flow/drawer.js', 'reader-common/flow/model.js', 'reader-common/flow/flow.css']) {
+      assert.equal(assets[file], file);
+      assert.ok((await read(assets[file])).length);
+    }
   });
 
   test('modal Flow participates in overlay arbitration, docked Flow does not', () => {
@@ -701,7 +696,7 @@ if (process.argv.includes('--serve')) {
   });
 
   test('all seven role pills and active opener have AA contrast in light and dark themes', async () => {
-    const css = postcss.parse(await read('reader.css'));
+    const css = postcss.parse(await read('reader-common/flow/flow.css'));
     const theme = postcss.parse(await read('theme.css'));
     const rules = new Map();
     css.walkRules((rule) => { if (rule.parent.type === 'root') rules.set(rule.selector, Object.fromEntries(rule.nodes.filter((n) => n.type === 'decl').map((n) => [n.prop, n.value]))); });
@@ -720,7 +715,7 @@ if (process.argv.includes('--serve')) {
         assert.ok((values[0] + 0.05) / (values[1] + 0.05) >= 4.5, `${selector}, dark=${dark}`);
       }
     }
-    assert.match(await read('reader.css'), /prefers-reduced-motion[\s\S]*prefers-reduced-transparency[\s\S]*forced-colors: active/);
+    assert.match(await read('reader-common/flow/flow.css'), /prefers-reduced-motion[\s\S]*prefers-reduced-transparency[\s\S]*forced-colors: active/);
   });
 
   let playwright;

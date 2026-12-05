@@ -157,6 +157,7 @@ class ReaderRuntime:
                 state = create_state(effective_plan, provider, self.directory, compile_daemon=daemon)
             else:
                 state = state_factory(plan, provider, self.directory)
+            state.paged_flow_enabled = True
             self.stack.callback(state.close)
             self.documents[key] = state
             self.compile_cancellations[key] = CompileCancellation()

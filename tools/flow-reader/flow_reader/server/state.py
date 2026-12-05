@@ -25,6 +25,7 @@ from flow_reader.services.edit_location import SharedEditLocation
 from flow_reader.services.source_history import source_snapshots
 from flow_reader.services.source_mapping import edit_location
 from flow_reader.services.accepted_snapshot import AcceptedSnapshot
+from flow_reader.services.paged_flow import accepted_input_proof, paged_payload
 from flow_reader.services.chapter_flow import ChapterFlowStore, resolve_flow_map
 from flow_reader.services.cross_project_refs import CatalogAvailability, PreviewImportCache
 from flow_reader.services.html_kernel import resolve_kernel
@@ -85,6 +86,8 @@ class ReaderState:
         self._paragraph_chat = None
         self.chat_provider, self.chat_data = chat_provider, chat_data
         self.accepted_inputs = None
+        self.paged_input_proof = None
+        self.paged_flow_enabled = False
         self.report = {}
         self.document = None
         self.compressed = None
@@ -367,6 +370,7 @@ class ReaderState:
                 self.source_map_attempted.intersection_update({(self.revision, self.source_stamp)})
                 self.accepted_dependencies = set(active_deps)
                 self.accepted_inputs = inputs
+                self.paged_input_proof = None
                 self.graphics = report.get("graphics", {})
                 self.canvases = report.get("canvases", [])
                 self.decorations = report.get("decorations", {})
@@ -565,6 +569,7 @@ class ReaderState:
                 self.source_history.observe()
             for attempt in range(3):
                 before = source_signature(self.project, self.dependencies)
+                before_inputs = input_fingerprint(self.project, self.dependencies) if self.paged_flow_enabled else None
                 if cancellation is not None:
                     cancellation.check()
                 if attempt == 0 and self._can_reuse_staged_compile(staged, before):
@@ -582,7 +587,8 @@ class ReaderState:
                     )
                     after = source_signature(self.project, self.dependencies)
                     self.watch_stamp = before
-                    if before != after:
+                    if before != after or (before_inputs is not None and
+                                            before_inputs != input_fingerprint(self.project, self.dependencies)):
                         raise ValueError("Sources changed during compilation; waiting for a stable save")
                     self.load_result(after)
                     self.watch_stamp = after
@@ -610,7 +616,8 @@ class ReaderState:
                     )
                 after = source_signature(self.project, self.dependencies)
                 self.watch_stamp = before
-                if before != after:
+                if before != after or (before_inputs is not None and
+                                            before_inputs != input_fingerprint(self.project, self.dependencies)):
                     raise ValueError("Sources changed during compilation; waiting for a stable save")
                 self.load_result(after)
                 self.watch_stamp = after
@@ -744,6 +751,32 @@ class ReaderState:
             if current and cacheable:
                 self._flow_cache = (key, data, compressed, etag)
             return data, compressed, etag
+
+    def paged_flow_payload(self, proof):
+        """Serve the exact accepted project independently of HTML anchor fallbacks."""
+        with self.lock, self._flow_lock:
+            if not proof or not self.report.get("contentGatePassed"):
+                return None
+            snapshot = AcceptedSnapshot.capture(self, self.revision)
+            if snapshot is None or not snapshot.current(self):
+                return None
+            self.flow.refresh()
+            if self.flow.token is None:
+                return None
+            if self.paged_input_proof is None:
+                accepted = accepted_input_proof(self.project, snapshot.dependencies)
+                if not snapshot.current(self):
+                    return None
+                # An unsupported input set is stable for this revision.
+                self.paged_input_proof = accepted or False
+            if proof != self.paged_input_proof:
+                return None
+            root = self.project.root.resolve()
+            dependencies = {*snapshot.dependencies, root / self.project.entry}
+            token = self.flow.token
+            data = paged_payload(root, dependencies, proof, token, self.flow.data)
+            self.flow.refresh()
+            return data if self.flow.token == token and snapshot.current(self) else None
 
     def viewer_capabilities(self, packages=None):
         return {"name": "Lagrangian Web Viewer",

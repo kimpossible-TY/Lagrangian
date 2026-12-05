@@ -31,7 +31,11 @@ import {
 } from "./features/editor-sync/editor-navigation";
 import { PreviewConnection } from "./features/session/preview-connection";
 import { ReadingRecovery } from "./features/session/reading-recovery";
-import { readPagedChromeFrame, type PagedChrome, type PagedChromeFrame } from "./features/chrome/paged-chrome";
+import {
+  readPagedChromeFrame,
+  type PagedChrome,
+  type PagedChromeFrame,
+} from "./features/chrome/paged-chrome";
 export { PreviewMode } from "typst-dom/typst-doc.mjs";
 
 // for debug propose
@@ -191,9 +195,7 @@ export async function wsMain({
         return;
       const request = pendingEditorScroll;
       pendingEditorScroll = undefined;
-      sendInteractive(
-        `editor ${JSON.stringify({ ...request, revision: focusRevision })}`,
-      );
+      sendInteractive(`editor ${JSON.stringify({ ...request, revision: focusRevision })}`);
     };
     const previousOnDidRender = svgDoc.impl.onDidRender;
     if (previewMode === PreviewMode.Doc && !isContentPreview) {
@@ -212,6 +214,7 @@ export async function wsMain({
     const recovery = new ReadingRecovery(resizeTarget, hookedElem);
     svgDoc.impl.onBeforeDocumentReset = () => recovery.beforeReset();
     if (chrome) {
+      svgDoc.impl.documentShortcutsBlocked = () => chrome.modal;
       svgDoc.impl.onDidMergeDocument = (frame) => {
         if (chromeFrames.has(frame)) {
           mergedChrome = chromeFrames.get(frame);
@@ -246,8 +249,9 @@ export async function wsMain({
       }
       if (chromeNeedsPublication && !svgDoc.impl.patchQueue.length) {
         chromeNeedsPublication = false;
-        chrome?.accept(mergedChrome);
+        chrome?.accept(mergedChrome, sendInteractive);
       }
+      chrome?.afterViewport();
       // Capture eligibility follows both rendering and initial navigation.
       onDidRender?.(svgDoc.impl);
     };
@@ -418,9 +422,11 @@ export async function wsMain({
     helpButton?.addEventListener("click", toggleHelp);
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || chrome?.modal) return;
       if (
         e.target instanceof HTMLElement &&
-        e.target.matches("input, select, textarea, [contenteditable]")
+        (e.target.matches("input, select, textarea, [contenteditable]") ||
+          (e.key === " " && e.target.closest("button, a[href]")))
       )
         return;
       let handled = true;
@@ -443,7 +449,7 @@ export async function wsMain({
             blurInput();
             removeHelp();
             updateNext();
-          }
+          } else if (e.key === " ") handled = false;
           break;
         case "j":
           resizeTarget.scrollBy({ top: +scrollDelta, behavior: "instant" });
@@ -509,7 +515,7 @@ export async function wsMain({
         pendingChrome = undefined;
         selectionActions?.setEnabled(false);
         windowElem.onPreviewFocus = undefined;
-        sendInteractive("current");
+        sendInteractive(chrome ? "current paged-flow-v1" : "current");
       },
       message: (data, socket) => batchMessageChannel.next({ data, socket }),
       disconnected: () => {
@@ -592,8 +598,14 @@ export async function wsMain({
         if (chrome) pendingChrome = readPagedChromeFrame(dec.decode(message[1]));
         return;
       }
+      if (message[0] === "paged-flow") {
+        chrome?.flowResponse(dec.decode(message[1]));
+        return;
+      }
       if (message[0] === "compile-status") {
-        updateActivity(() => activity.state.compile(dec.decode(message[1] as Uint8Array)));
+        const status = dec.decode(message[1]);
+        if (status !== "success") chrome?.suspendFlow();
+        updateActivity(() => activity.state.compile(status));
         return;
       }
       if (message[0] === "focus-enabled") {
