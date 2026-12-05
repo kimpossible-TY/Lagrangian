@@ -25,6 +25,7 @@ try {
   let disconnected = false;
   let holdReply = false;
   let releaseReply;
+  let heldFrame;
   page.setDefaultTimeout(15000);
   page.on("pageerror", (error) => errors.push(String(error)));
   await page.routeWebSocket("**/*", (socket) => {
@@ -42,6 +43,7 @@ try {
         if (replies.length > 20) replies.shift();
         if (holdReply && reply.results?.length === 1) {
           holdReply = false;
+          heldFrame = reply.frame;
           releaseReply = () => socket.send(message);
           return;
         }
@@ -55,6 +57,8 @@ try {
   const section = page.locator("#reader-flow-section-toggle");
   const proof = (title) => drawer.getByRole("button", { name: new RegExp(title) });
   const point = (number) => page.locator(`.typst-page-inner[data-page-number="${number - 1}"]`);
+  const readingPosition = () =>
+    page.locator("#typst-container-main").evaluate((scroller) => scroller.scrollTop);
   const scrollTo = async (number, fraction) =>
     point(number).evaluate((sheet, part) => {
       const scroller = document.getElementById("typst-container-main");
@@ -110,32 +114,31 @@ try {
     replies.some((reply) => reply.results?.some((result) => result.position?.page_no === 2)),
   );
 
-  await scrollTo(1, 0.35);
-  await waitActive("First proof step");
-  assert.equal(await section.textContent(), "First section");
-  await choose("Second section");
-  await showProof();
+  await scrollTo(2, 0.35);
+  await waitActive("Second proof step");
+  assert.equal(await section.textContent(), "Second section");
   holdReply = true;
   await proof("Second proof step").click();
   await expectReply();
   await page.emulateMedia({ colorScheme: "dark" });
   await fill("#17212f");
-  releaseReply();
   await open.waitFor();
-  assert.ok(
-    (await point(1).boundingBox()).y > -500,
-    "delayed old-frame reply must not jump to page 2",
-  );
+  assert.ok(replies.some((reply) => reply.frame !== heldFrame && reply.results?.length > 1));
+  // The renderer can restore a saved position during the theme change.
+  // Measure from the first page after the replacement frame has settled.
   if (!(await drawer.isVisible())) await open.click();
-  await choose("Second section");
-  await showProof();
-  await proof("Second proof step").click();
-  await waitActive("Second proof step");
-  await capture("dark");
-  await choose("First section");
-  await showProof();
+  await scrollTo(1, 0.35);
+  await waitActive("First proof step");
+  const beforeRelease = await readingPosition();
+  releaseReply();
+  await page.waitForTimeout(200);
+  assert.equal(await readingPosition(), beforeRelease, "old frame must not jump to page 2");
+  assert.equal(await section.textContent(), "First section");
   await proof("First proof step").click();
   await waitActive("First proof step");
+  await capture("dark");
+  await scrollTo(2, 0.35);
+  await waitActive("Second proof step");
 
   await page.setViewportSize({ width: 760, height: 800 });
   if (!(await drawer.isVisible())) await open.click();

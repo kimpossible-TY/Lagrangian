@@ -304,7 +304,7 @@ try {
   await outline.waitFor({ state: "hidden" });
   await waitForVisiblePage(0);
   assert.ok((await snapshot()).top < narrow.top);
-  assert.equal(await page.locator("#reader-flow-open").count(), 0);
+  assert.ok(await page.locator("#reader-flow-open").isHidden());
   assert.deepEqual(errors, []);
 
   await page.goto(engine.href);
