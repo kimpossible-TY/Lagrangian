@@ -88,6 +88,10 @@ class ChapterFlowStore:
             os.close(directory)
 
     def stamp(self):
+        version = self._file_version()
+        return version[:4] if version is not None else None
+
+    def _file_version(self):
         try:
             with self._open() as descriptor:
                 return _stamp(os.fstat(descriptor))
@@ -95,7 +99,7 @@ class ChapterFlowStore:
             return None
 
     def refresh(self):
-        stamp = self.stamp()
+        stamp = self._file_version()
         if stamp == self._stamp:
             return
         self._stamp = stamp
@@ -123,7 +127,7 @@ class ChapterFlowStore:
             pass
 
     def current(self, token):
-        return token is not None and token == self.token and self.stamp() == self._stamp
+        return token is not None and token == self.token and self._file_version() == self._stamp
 
 
 def _title(value):

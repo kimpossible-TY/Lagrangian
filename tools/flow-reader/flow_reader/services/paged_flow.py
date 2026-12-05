@@ -151,7 +151,8 @@ def paged_payload(inputs, token, flow):
     try:
         # The project-local store supplies root ownership. An explicit extractor
         # entry must also agree with the accepted managed entry.
-        if "entry" in flow and flow["entry"] != inputs.entry:
+        if (len(flow["files"]) > MAX_INPUTS
+                or ("entry" in flow and flow["entry"] != inputs.entry)):
             return None
         for record in flow["files"]:
             path = (inputs.root / record["file"]).resolve()

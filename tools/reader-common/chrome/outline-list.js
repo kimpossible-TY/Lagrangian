@@ -17,6 +17,7 @@ export function createOutlineList(outline, setLanguage = () => {}) {
     for (const { identity } of nextManifest.outline) {
       if (identity !== undefined) counts.set(identity, (counts.get(identity) ?? 0) + 1);
     }
+    const occurrences = new Map();
     const ordered = nextManifest.outline.map((node) => {
       const identity = counts.get(node.identity) === 1 ? node.identity : undefined;
       const link = existing.get(identity) ?? document.createElement("a");
@@ -25,6 +26,14 @@ export function createOutlineList(outline, setLanguage = () => {}) {
       if (link.textContent !== node.title) link.textContent = node.title;
       link.dataset.level = node.level;
       if (identity !== undefined) link.dataset.outlineIdentity = identity;
+      if (!reconcile) {
+        // HTML reading intents use this fallback when regenerated section IDs change.
+        const key = JSON.stringify([node.level, node.title]);
+        const occurrence = occurrences.get(key) ?? 0;
+        occurrences.set(key, occurrence + 1);
+        link.dataset.outlineTitle = node.title;
+        link.dataset.outlineOccurrence = occurrence;
+      }
       link.style.setProperty("--outline-depth", node.level - rootLevel);
       setLanguage(link, nextManifest.language ?? "");
       return link;
