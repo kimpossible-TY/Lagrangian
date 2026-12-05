@@ -6798,6 +6798,17 @@
             "sha256": "94b12cb1f1958423f1f3a1221ce93a02580b5cd3f329eb6d0fd3255b821ee252"
           }
         ]
+      },
+      {
+        "revision": "83e8616a9e4b27b8dfd8b47e52e0d79b9dc779cc",
+        "baseRevision": "f43f51f8ac55d2c6ee53d679dc9e2497771be6aa",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "0b5c1d0053c44c123e6d90bbb65ea182273bba7407902a3e145ec19322dd9608",
+            "sha256": "cb35163c52008741eb46324f87448985e437519378e92e9dd3ab41afd60bc37a"
+          }
+        ]
       }
     ]
   }
