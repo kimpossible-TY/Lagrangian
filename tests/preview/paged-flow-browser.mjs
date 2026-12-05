@@ -327,6 +327,17 @@ try {
   await narrow.waitForFunction(() =>
     document.querySelector("#paged-reader-pages summary")?.textContent === "1 / 3",
   );
+  await narrow.setViewportSize({ width: 320, height: 2000 });
+  await narrow.waitForFunction(() => {
+    const scroller = document.querySelector("#typst-container-main");
+    return scroller.scrollHeight === scroller.clientHeight;
+  });
+  await narrowInput.fill("3");
+  await narrowInput.press("Enter");
+  assert.equal(await narrowPages.locator("summary").textContent(), "3 / 3");
+  await narrow.getByRole("button", { name: "Open outline" }).click();
+  await narrow.getByRole("link", { name: "First section" }).click();
+  assert.equal(await narrowPages.locator("summary").textContent(), "1 / 3");
   await narrow.close();
   console.log("PASS: registered document navigator shares the existing page controls, tracks jumps and scroll, and stays readable in both themes down to 320px");
   console.log(
