@@ -74,16 +74,20 @@ pub(super) fn accepted_input_proof(artifact: &LspCompiledArtifact) -> Option<Str
             append(&mut body, world.file(id).ok()?.as_slice())?;
         }
     }
+    Some(input_proof(&body))
+}
+
+fn input_proof(bytes: &[u8]) -> String {
     struct ProofBytes<'a>(&'a [u8]);
     impl Hash for ProofBytes<'_> {
         fn hash<H: Hasher>(&self, state: &mut H) {
             state.write(self.0);
         }
     }
-    Some(format!(
+    format!(
         "v1:{:032x}",
-        tinymist_std::hash::hash128(&ProofBytes(&body))
-    ))
+        tinymist_std::hash::hash128(&ProofBytes(bytes))
+    )
 }
 
 fn append(body: &mut Vec<u8>, value: &[u8]) -> Option<()> {
@@ -122,6 +126,7 @@ pub(super) fn resolve(
         })
         .collect();
     let mut budget = 2_000_000usize;
+    let mut source_proofs = BTreeMap::new();
     let introspector = doc.introspector();
     let labelled = introspector.query_labelled();
     let labels: BTreeMap<_, _> = labelled
@@ -160,7 +165,17 @@ pub(super) fn resolve(
                         y: point.point.y.to_pt() as f32,
                     }));
                 }
-                // An unlabeled location must hit the exact first authored byte.
+                let expected = target.source_proof.as_deref()?;
+                if source.text().len() > MAX_BYTES
+                    || source_proofs
+                        .entry(*id)
+                        .or_insert_with(|| input_proof(source.text().as_bytes()))
+                        .as_str()
+                        != expected
+                {
+                    return None;
+                }
+                // A proven unlabeled location must hit the exact first authored byte.
                 // Do not search neighboring tokens or reuse a parent/heading.
                 let text = source.text().get(start..end)?;
                 let offset = end - text.trim_start().len();

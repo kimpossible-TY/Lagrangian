@@ -10,7 +10,7 @@ A selectable paragraph at the beginning of the compiled document.
 #set page(fill: if dark { rgb("#17212f") } else { rgb("#242146") })
 
 = Second bookmark <second>
-== Nested bookmark
+== Nested bookmark <nested>
 A second page with a nested outline entry from the same compiled document.
 
 #set page(fill: if dark { rgb("#17212f") } else { rgb("#fff4de") })

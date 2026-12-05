@@ -2,6 +2,7 @@ export interface OutlineRow {
   id: string;
   title: string;
   level: number;
+  identity?: string;
 }
 export function createOutlineList(
   outline: HTMLElement,

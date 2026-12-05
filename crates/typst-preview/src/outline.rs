@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 use reflexo_typst::debug_loc::DocumentPosition;
 use serde::{Deserialize, Serialize};
 use tinymist_std::typst::TypstDocument;
-use typst::foundations::{Content, NativeElement, Packed, StyleChain};
+use typst::foundations::{Content, Label, NativeElement, Packed, StyleChain};
 use typst::introspection::{Introspector, PagedPosition};
 use typst::model::HeadingElem;
 use typst::syntax::Span;
@@ -16,6 +16,7 @@ use crate::debug_loc::SpanInternerImpl;
 pub(crate) struct HeadingNode {
     body: Content,
     span: Span,
+    label: Option<Label>,
     position: Option<DocumentPosition>,
     level: NonZeroUsize,
     bookmarked: bool,
@@ -119,6 +120,7 @@ impl HeadingNode {
                 .unwrap_or_else(|| element.outlined.get(StyleChain::default())),
             body: element.body.clone(),
             span: element.span(),
+            label: element.label(),
             children: Vec::new(),
         }
     }
@@ -200,6 +202,8 @@ struct PagedBookmark {
     title: String,
     level: usize,
     position: DocumentPosition,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
 }
 
 pub(crate) fn paged_chrome(document: &TypstDocument) -> Option<PagedChrome> {
@@ -207,8 +211,10 @@ pub(crate) fn paged_chrome(document: &TypstDocument) -> Option<PagedChrome> {
         return None;
     };
     let mut bookmarks = Vec::new();
+    let introspector = document.introspector();
     append_paged_bookmarks(
-        get_outline(document.introspector()).unwrap_or_default(),
+        introspector,
+        get_outline(introspector).unwrap_or_default(),
         1,
         &mut bookmarks,
     );
@@ -228,6 +234,7 @@ pub(crate) fn paged_chrome(document: &TypstDocument) -> Option<PagedChrome> {
 }
 
 fn append_paged_bookmarks(
+    introspector: &dyn Introspector,
     headings: Vec<HeadingNode>,
     level: usize,
     bookmarks: &mut Vec<PagedBookmark>,
@@ -238,8 +245,12 @@ fn append_paged_bookmarks(
                 title: heading.body.plain_text().trim().to_owned(),
                 level,
                 position,
+                identity: heading
+                    .label
+                    .filter(|label| introspector.label_count(*label) == 1)
+                    .map(|label| label.resolve().as_str().to_owned()),
             });
         }
-        append_paged_bookmarks(heading.children, level + 1, bookmarks);
+        append_paged_bookmarks(introspector, heading.children, level + 1, bookmarks);
     }
 }

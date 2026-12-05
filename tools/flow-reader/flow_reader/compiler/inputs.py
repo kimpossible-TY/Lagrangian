@@ -4,19 +4,49 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 
 
-def input_fingerprint(project, dependencies, *, overrides=None):
+def read_bounded_input(path, remaining):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_size > remaining:
+            raise ValueError("Unsupported or oversized compiler input")
+        raw = stream.read(before.st_size + 1)
+        after = os.fstat(stream.fileno())
+        if len(raw) != before.st_size or executable_identity(before) != executable_identity(after):
+            raise ValueError("Compiler input changed during read")
+        return raw
+
+
+def bounded_inputs(project, dependencies, limits):
+    files = {project.root / project.entry} | {Path(path) for path in dependencies}
+    max_files, remaining = limits
+    if len(files) > max_files:
+        raise ValueError("Too many accepted compiler inputs")
+    for path in sorted(files):
+        canonical = path.resolve(strict=True)
+        raw = read_bounded_input(canonical, remaining)
+        remaining -= len(raw)
+        yield path, canonical, raw
+
+
+def input_fingerprint(project, dependencies, *, overrides=None, limits=None):
     """Content changes count as edits; compiler binaries and mtimes do not."""
+    result = hashlib.sha256()
+    if limits is not None:
+        for path, _, raw in bounded_inputs(project, dependencies, limits):
+            result.update(str(path).encode())
+            result.update(raw)
+        return result.hexdigest()
     resolved_overrides = (
         {Path(path).resolve(): content for path, content in overrides.items()}
         if overrides
         else None
     )
     files = {project.root / project.entry} | {Path(path) for path in dependencies}
-    result = hashlib.sha256()
     for path in sorted(files):
         if resolved_overrides is not None:
             resolved = path.resolve()

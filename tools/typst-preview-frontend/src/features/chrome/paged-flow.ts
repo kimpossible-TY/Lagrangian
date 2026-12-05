@@ -28,7 +28,8 @@ export interface PagedPosition {
 interface Target {
   file: string;
   lines: [number, number];
-  label: string | null;
+  label?: string;
+  sourceProof?: string;
 }
 
 interface Node {
@@ -264,23 +265,23 @@ export class PagedFlow {
     this.jump?.abort();
     const jump = (this.jump = new AbortController());
     const signal = AbortSignal.any([jump.signal, connection.abort.signal]);
-    const verified = await this.fetch(connection, signal);
-    if (signal.aborted) return false;
-    if (verified?.flowToken !== token) {
+    const current = () =>
+      !signal.aborted && this.connection === connection && this.token === token;
+    const verifyToken = async () => {
+      const payload = await this.fetch(connection, signal).catch(() => undefined);
+      if (!current()) return false;
+      if (payload?.flowToken === token) return true;
       this.targets.clear();
       this.token = undefined;
       this.drawer.clear();
       return false;
-    }
+    };
+    if (!(await verifyToken()) || !current()) return false;
     const [position] = (await this.resolve(connection, [target.query], signal)) ?? [];
-    return (
-      !signal.aborted &&
-      !!position &&
-      compare(position, target.position) === 0 &&
-      this.connection === connection &&
-      this.token === token &&
-      this.navigate(position)
-    );
+    if (!current() || !position || compare(position, target.position) !== 0) {
+      return false;
+    }
+    return (await verifyToken()) && current() && this.validPosition(position) && this.navigate(position);
   }
 
   private observe(index: FlowPositionIndex) {

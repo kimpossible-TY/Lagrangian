@@ -56,7 +56,7 @@ def _valid_map(data):
 
 
 def _stamp(info):
-    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size, info.st_ctime_ns
 
 
 class ChapterFlowStore:
@@ -121,6 +121,9 @@ class ChapterFlowStore:
                 self.token = hashlib.sha256(raw).hexdigest()[:16]
         except (OSError, ValueError, RuntimeError, RecursionError):
             pass
+
+    def current(self, token):
+        return token is not None and token == self.token and self.stamp() == self._stamp
 
 
 def _title(value):

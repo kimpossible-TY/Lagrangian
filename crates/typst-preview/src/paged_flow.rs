@@ -81,6 +81,9 @@ pub struct FlowTarget {
     pub lines: [usize; 2],
     /// Authored Typst label, when present.
     pub label: Option<String>,
+    /// Exact accepted source bytes for an unlabeled extractor range.
+    #[serde(rename = "sourceProof")]
+    pub source_proof: Option<String>,
 }
 
 impl FlowTarget {
@@ -98,6 +101,11 @@ impl FlowTarget {
                 .label
                 .as_ref()
                 .is_none_or(|label| !label.is_empty() && label.len() <= 256)
+            && self.source_proof.as_ref().is_none_or(|proof| {
+                proof.strip_prefix("v1:").is_some_and(|hex| {
+                    hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+            })
     }
 }
 

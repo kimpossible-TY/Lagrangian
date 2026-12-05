@@ -245,17 +245,43 @@ try {
   assert.equal(await current(), "location");
   await nested.focus();
   const focusedRow = await nested.elementHandle();
+  const oldDestination = await nested.getAttribute("href");
   fixtureEdited = true;
+  const withInsertion = original.replace(
+    "= Second bookmark",
+    "= Added bookmark\n== Nested bookmark <inserted>\n\n= Second bookmark",
+  );
   await writeFile(
     fixture,
-    original.replace("= Second bookmark", "= Added bookmark\n\n= Second bookmark"),
+    withInsertion,
   );
   await outline.getByRole("link", { name: "Added bookmark" }).waitFor();
+  const duplicates = outline.getByRole("link", { name: "Nested bookmark" });
+  assert.equal(await duplicates.count(), 2);
   assert.equal(await focusedRow.evaluate((row) => row === document.activeElement), true);
-  assert.equal(await nested.getAttribute("href"), "#3");
+  assert.equal(await focused(duplicates.last()), true);
+  assert.notEqual(await duplicates.last().getAttribute("href"), oldDestination);
+  assert.notEqual(await duplicates.first().getAttribute("href"), await duplicates.last().getAttribute("href"));
   assert.equal(await current(), "location");
   assert.deepEqual(await snapshot(), before);
   await focusedRow.dispose();
+
+  await duplicates.first().focus();
+  await writeFile(fixture, withInsertion.replace("<inserted>", ""));
+  await close.evaluate((control) => control.id).then((id) =>
+    page.waitForFunction((expected) => document.activeElement.id === expected, id),
+  );
+  // Focus an unidentified heading and add another with the same title.
+  await duplicates.first().focus();
+  await writeFile(fixture, withInsertion.replace(
+    "== Nested bookmark <inserted>",
+    "== Nested bookmark\n== Nested bookmark",
+  ));
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll("#reader-outline a")].filter((a) => a.textContent === "Nested bookmark").length === 3,
+  );
+  assert.equal(await focused(close), true);
+  assert.deepEqual(await snapshot(), before);
 
   await writeFile(fixture, "#set heading(outlined: false)\n" + original);
   await outline.waitFor({ state: "hidden" });

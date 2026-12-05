@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import ExitStack
+import hashlib
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -39,8 +40,10 @@ def flow_map(source):
                          "summary": "", "lines": [start, start + 4],
                          "nodes": [node(f"{title} proof group", f"{prefix}-section",
                                         children=targets, kind="beat")]})
-    return {"schema_version": 1, "files": [{"file": "main.typ", "title": "Paged Flow",
-                                           "sections": sections}]}
+    return {"schema_version": 1, "entry": "main.typ", "files": [
+        {"file": "main.typ", "title": "Paged Flow", "sections": sections,
+         "source_hash": hashlib.sha256(source.encode()).hexdigest()},
+    ]}
 
 
 def preview_port(stack, engine, project, log):

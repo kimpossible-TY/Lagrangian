@@ -25,7 +25,7 @@ from flow_reader.services.edit_location import SharedEditLocation
 from flow_reader.services.source_history import source_snapshots
 from flow_reader.services.source_mapping import edit_location
 from flow_reader.services.accepted_snapshot import AcceptedSnapshot
-from flow_reader.services.paged_flow import accepted_input_proof, paged_payload
+from flow_reader.services.paged_flow import HTML_INPUT_LIMITS, accepted_paged_inputs, paged_payload
 from flow_reader.services.chapter_flow import ChapterFlowStore, resolve_flow_map
 from flow_reader.services.cross_project_refs import CatalogAvailability, PreviewImportCache
 from flow_reader.services.html_kernel import resolve_kernel
@@ -86,7 +86,7 @@ class ReaderState:
         self._paragraph_chat = None
         self.chat_provider, self.chat_data = chat_provider, chat_data
         self.accepted_inputs = None
-        self.paged_input_proof = None
+        self.paged_inputs = None
         self.paged_flow_enabled = False
         self.report = {}
         self.document = None
@@ -305,6 +305,9 @@ class ReaderState:
                 (report["revision"] + json.dumps(source_stamp)).encode()).hexdigest()
             document = (self.output / "document.html").read_bytes()
             inputs = input_fingerprint(self.project, active_deps)
+            paged_inputs = None
+            if self.paged_flow_enabled and report["contentGatePassed"]:
+                paged_inputs = accepted_paged_inputs(self.project, active_deps, inputs)
             snapshot = {
                 "schemaVersion": 3,
                 "artifactDigest": self._snapshot_artifact_digest(active_deps),
@@ -370,7 +373,7 @@ class ReaderState:
                 self.source_map_attempted.intersection_update({(self.revision, self.source_stamp)})
                 self.accepted_dependencies = set(active_deps)
                 self.accepted_inputs = inputs
-                self.paged_input_proof = None
+                self.paged_inputs = paged_inputs
                 self.graphics = report.get("graphics", {})
                 self.canvases = report.get("canvases", [])
                 self.decorations = report.get("decorations", {})
@@ -754,29 +757,36 @@ class ReaderState:
 
     def paged_flow_payload(self, proof):
         """Serve the exact accepted project independently of HTML anchor fallbacks."""
-        with self.lock, self._flow_lock:
-            if not proof or not self.report.get("contentGatePassed"):
+        with self.lock:
+            inputs = self.paged_inputs
+            if self.closed or inputs is None or proof != inputs.proof or not self.report.get("contentGatePassed"):
                 return None
             snapshot = AcceptedSnapshot.capture(self, self.revision)
-            if snapshot is None or not snapshot.current(self):
+            if snapshot is None:
                 return None
+        with self._flow_lock:
             self.flow.refresh()
-            if self.flow.token is None:
+            token, flow = self.flow.token, self.flow.data
+        if token is None:
+            return None
+        data = paged_payload(inputs, token, flow)
+        if data is None:
+            return None
+        # Validate the complete HTML inputs, including presentation packages,
+        # after projection. Requests never read source bytes under either lock.
+        try:
+            if (snapshot.source_stamp != source_signature(self.project, snapshot.dependencies)
+                    or snapshot.inputs != input_fingerprint(
+                        self.project, snapshot.dependencies, limits=HTML_INPUT_LIMITS)):
                 return None
-            if self.paged_input_proof is None:
-                accepted = accepted_input_proof(self.project, snapshot.dependencies)
-                if not snapshot.current(self):
-                    return None
-                # An unsupported input set is stable for this revision.
-                self.paged_input_proof = accepted or False
-            if proof != self.paged_input_proof:
-                return None
-            root = self.project.root.resolve()
-            dependencies = {*snapshot.dependencies, root / self.project.entry}
-            token = self.flow.token
-            data = paged_payload(root, dependencies, proof, token, self.flow.data)
-            self.flow.refresh()
-            return data if self.flow.token == token and snapshot.current(self) else None
+        except (OSError, ValueError, RuntimeError):
+            return None
+        with self.lock, self._flow_lock:
+            if (not self.closed and not self.compiling and self.paged_inputs is inputs
+                    and self.revision == snapshot.revision and self.report.get("contentGatePassed")
+                    and self.flow.current(token)):
+                return data
+        return None
 
     def viewer_capabilities(self, packages=None):
         return {"name": "Lagrangian Web Viewer",
