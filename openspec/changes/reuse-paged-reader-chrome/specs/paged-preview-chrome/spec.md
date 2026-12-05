@@ -34,6 +34,19 @@ The registered Paged Reader SHALL use the Web Viewer toolbar presentation and ou
 - **AND** activating a bookmark navigates to its verified page and coordinates from that frame
 - **AND** absent, out-of-bounds, or superseded positions cannot navigate
 
+#### Scenario: Rendering a replacement frame fails
+
+- **WHEN** a queued frame supersedes the displayed frame and a merge or render fails before publication
+- **THEN** page navigation, bookmarks and Flow from the failed or superseded frames are unavailable
+- **AND** a viewport redraw alone cannot restore these controls
+- **AND** the registered browser requests one full frame for recovery and restores controls from a successfully rendered full frame
+
+#### Scenario: Reconnect after an engine rollback
+
+- **WHEN** a registered browser reconnects to a peer that accepts the original document protocol
+- **THEN** it requests the existing PDF document stream with `current`
+- **AND** it uses the optional Flow command only after the current connection explicitly advertises support
+
 #### Scenario: Land below the toolbar after dismissing the outline
 
 - **WHEN** a verified bookmark is activated from the outline
@@ -83,13 +96,20 @@ The registered Paged Reader SHALL expose the shared Flow Drawer only when its pr
 
 - **WHEN** an HTML compile uses bytes that differ from the saved inputs, including a resident cached dependency or a same-size, same-mtime source or configured font replacement
 - **THEN** Paged Flow is withheld unless the resident compiler's exact source, binary dependency and configured font evidence matches the saved bytes
+- **AND** parsed and binary reads use the original compiler bytes, including UTF-8 BOMs, in the proof
 - **AND** the HTML content gate and normal HTML publication and restore behavior still apply
 
 #### Scenario: Authoritative compiler evidence is unavailable
 
 - **WHEN** the compile path has no authoritative evidence, a legacy HTML snapshot lacks the verified fingerprint, or optional evidence checks encounter missing files, read errors or exhausted budgets
 - **THEN** the normal HTML publication or restoration path proceeds and Paged Flow is withheld
-- **AND** the optional checks use one fingerprint definition, no more than 1,024 inputs and 32 MiB, and a shared budget of 1,024 metadata probes including configured font root resolution and classification
+- **AND** the optional checks use one fingerprint definition, no more than 1,024 inputs and 32 MiB, and a shared budget of 1,024 metadata probes including individual path components, symlink reads, directory and font classification, and the final identity recheck
+
+#### Scenario: A dependency path is replaced after frame preparation
+
+- **WHEN** the filesystem resolves a dependency to another file after its paged proof and frame are prepared
+- **THEN** the engine uses the canonical file-to-FileId mapping captured with that frame and never resolves the new path to its old coordinates
+- **AND** each unlabeled query checks the captured raw file proof before using parsed source positions
 
 #### Scenario: Follow verified proof steps between sections
 
@@ -132,4 +152,6 @@ The registered Paged Reader SHALL expose the shared Flow Drawer only when its pr
 - **WHEN** a Paged Flow request supplies a foreign proof or has no available accepted publication or Flow data
 - **THEN** the backend rejects it before rechecking compiler source contents
 - **AND** matching requests use the shared accepted-snapshot validator outside the publication and Flow locks, limiting metadata reads, directory and configured font enumeration, and compiler input reads
+- **AND** Flow records must identify canonical paths in the accepted graph and cannot use a live filesystem alias to find a target
+- **AND** a final bounded metadata pass detects source and font replacements during the scan, including after an earlier input has been read
 - **AND** budget exhaustion withholds paged Flow and successful requests return only while the captured publication and Flow data remain current

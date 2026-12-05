@@ -1,7 +1,7 @@
 # Phase file inventories
 
-Phases 1 through 5 are historical. Their paths record what each phase changed.
-The Phase 6 inventory governs the current correction. A marks creation,
+Phases 1 through 6 are historical. Their paths record what each phase changed.
+Phase 7 records the frame-proof corrections and delivery closeout. A marks creation,
 M marks modification and D marks deletion. A path can recur across phases.
 
 ## 1. Registered chrome
@@ -150,10 +150,6 @@ M marks modification and D marks deletion. A path can recur across phases.
 
 ## 6. Compiler-evidence audit
 
-The current phase uses the following files. Native binding changes land in
-the final commit, after the product, regression tests and OpenSpec are fixed.
-Generated documentation and release inputs keep their existing source revisions.
-
 - M `crates/tinymist-cli/src/cmd/reader_compile.rs`
 - M `openspec/changes/reuse-paged-reader-chrome/design.md`
 - M `openspec/changes/reuse-paged-reader-chrome/proposal.md`
@@ -173,3 +169,39 @@ Generated documentation and release inputs keep their existing source revisions.
 - M `tools/flow-reader/tests/test_paged_flow.py`
 - M `tools/flow-reader/tests/test_resident_compiler.py`
 - M `tools/typst-preview-frontend/src/features/chrome/paged-chrome.ts`
+
+## 7. Frame proof review corrections
+
+The worker commits through `b92565706b39a22780bbe70af3613aa3b8aa0829`
+contain the implementation and its regressions. The closeout commits update
+this OpenSpec change and the native delivery manifest and its owning golden
+test.
+
+- M `crates/tinymist-cli/src/cmd/reader_compile.rs`
+- M `crates/tinymist/src/tool/preview/compile.rs`
+- M `crates/tinymist/src/tool/preview/flow.rs`
+- M `crates/typst-preview/src/actor/webview.rs`
+- M `crates/typst-preview/src/lib.rs`
+- M `crates/typst-preview/src/paged_flow.rs`
+- M `openspec/changes/reuse-paged-reader-chrome/design.md`
+- M `openspec/changes/reuse-paged-reader-chrome/proposal.md`
+- M `openspec/changes/reuse-paged-reader-chrome/scope.md`
+- M `openspec/changes/reuse-paged-reader-chrome/specs/paged-preview-chrome/spec.md`
+- M `openspec/changes/reuse-paged-reader-chrome/tasks.md`
+- M `tests/flow-app/test_native_source_binding.py`
+- M `tests/preview/paged-chrome-browser.mjs`
+- M `tools/flow-reader/flow_reader/compiler/build.py`
+- M `tools/flow-reader/flow_reader/compiler/inputs.py`
+- M `tools/flow-reader/flow_reader/compiler/packages.py`
+- M `tools/flow-reader/flow_reader/server/state.py`
+- M `tools/flow-reader/flow_reader/services/paged_flow.py`
+- M `tools/flow-reader/native/runtime/backend-delivery.json`
+- M `tools/flow-reader/tests/test_flow_drawer.mjs`
+- M `tools/flow-reader/tests/test_paged_flow.py`
+- M `tools/flow-reader/web/features/flow/controller.js`
+- M `tools/reader-common/flow/drawer.d.ts`
+- M `tools/reader-common/flow/drawer.js`
+- M `tools/typst-preview-frontend/src/features/chrome/paged-chrome.ts`
+- M `tools/typst-preview-frontend/src/features/chrome/paged-flow.test.ts`
+- M `tools/typst-preview-frontend/src/features/chrome/paged-flow.ts`
+- M `tools/typst-preview-frontend/src/ws.ts`

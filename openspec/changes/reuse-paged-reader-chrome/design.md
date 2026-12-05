@@ -13,7 +13,9 @@ and the FLOW-02 model, proof expansion and responsive drawer. The Web Viewer
 adapter supplies accepted HTML sections, semantic anchors, revision guards
 and HTTP transport. The registered document adapter supplies SVG page geometry,
 the existing scroller, active page fill, and the frame-bound WebSocket and
-HTTP clients. Registered document mode gets the toolbar, outline and
+HTTP clients. The shared Flow request lifetime covers abort, timeout through
+JSON decoding, unread error-body cancellation and cleanup. Adapters retain
+URL, cache, redirect and HTTP status policy. Registered document mode gets the toolbar, outline and
 page navigator, plus Flow when verified. Standalone, slide and editor-embedded
 previews keep their existing shells and controls.
 
@@ -31,6 +33,7 @@ producer, consumer and delivery changes before its exit checks.
 | 4. Jump clearance | Apply the toolbar measurement at the existing navigation geometry boundary and check rendered glyphs in the browser. | Verify heading and context clearance in both themes and at zoom, start and end clamps, with focus and reading position checks. Historical outcomes are recorded below. |
 | 5. Document navigator | Mount the existing controls and connect page selection and redraw to the document scroller. Keep the toolbar and scrollport sized together. | Exercise the invalid and pristine Enter paths, draft retention and Escape, arrows, redraw, viewport and no-scroll cases, with Flow docked and absent. Keep modal, slide and standalone coverage. |
 | 6. Compiler-evidence audit | Land the resident evidence producer, capability-negotiated client, bounded publication and freshness checks, and page navigator Escape priority together. | Run the isolated Rust resident test, Python publication/freshness regressions, frontend tests, registered browser fixtures, strict OpenSpec and native binding. Bind all product, test and spec blobs before the final independent review, isolated testing and external GUI gate. |
+| 7. Frame proof review corrections | Prepare the resolver with the frame's raw-byte proof, recheck bounded HTML input identities, and recover the registered stream after failed rendering or engine rollback. | Exercise canonical mapping, BOM and binary inputs, multi-input replacement, nested paths and links, failed canvas merge and old-peer reconnect. Bind the tested source and OpenSpec in the final native source commit. |
 
 ## Paged stream and request lifetime
 
@@ -44,8 +47,11 @@ paint uses the Reader palette. `flow` is `null` or `{frame, proof}`. Positions
 are `{page_no, x, y}`, with one-based pages and Typst points measured from the
 page origin. The browser converts them through the live rendered page box.
 
-Registered document mode initially sends `current paged-flow-v1`. Other
-clients retain `current`. The Flow request is a text frame
+Every connection initially sends `current`. The upgraded server answers
+with `paged-flow-capability,v1` in addition to the existing keepalive reply.
+The registered browser sends `current paged-flow-v1` only after the capability
+arrives on that socket. Older peers can render the PDF through the base command
+and the page navigator can use that rendered document. The Flow request is a text frame
 `paged-flow {"request":42,"frame":"7","proof":"v1:…","targets":[…]}`.
 `request` is an unsigned 32-bit correlation ID, `frame` is a decimal string
 of at most 20 digits, and `proof` is the 35-character project proof. The engine
@@ -62,11 +68,14 @@ The engine replies with binary `paged-flow,<JSON>` containing the same
 Malformed requests are ignored. The engine checks the connection frame,
 latest accepted compile view and compile status both before and after resolving.
 
-The browser queues each chrome packet with the next vector frame. A successful
-render with the queue drained may publish its chrome, with one fill entry per
-rendered page. Frame replacement pauses navigation immediately, render failure
-invalidates queued chrome, and compile failure or supersession suspends Flow.
-Reconnect clears pending packets and requires a full frame. The drawer ignores
+The browser pairs each chrome packet with the next vector frame. Only a
+successful render of the latest merged frame may publish its chrome, with one
+fill entry per rendered page. Frame replacement pauses navigation immediately.
+Render failure discards queued and merged chrome, disables page and bookmark
+navigation and suspends Flow. The browser requests one full frame during that
+failure episode, using the current socket's negotiated command. A viewport
+redraw cannot recover navigation. Reconnect clears pending packets and
+capability and requires a full frame. Compile failure suspends Flow. The drawer ignores
 replies from older frame, proof, request or connection state and rechecks the
 HTTP Flow token before moving the viewport.
 
@@ -87,8 +96,9 @@ and 32 MiB budget. Paths are limited to 4,096 UTF-8 bytes each and 1 MiB total
 on this optional wire response.
 
 The Python compiler maps evidence from prepared package paths to the same
-canonical paths as the reported dependency graph. It requires evidence for
-the entire graph and entry and folds sorted, typed file and font digest
+canonical paths as the reported dependency graph. The compiler withholds
+evidence for workspace aliases whose bindings are absent from the persisted
+canonical graph. It requires evidence for the entire graph and entry and folds sorted, typed file and font digest
 records into the versioned HTML input fingerprint. Bounded publication and
 endpoint freshness scans derive that fingerprint using the same owner.
 The content gate binds the accepted HTML artifact. `pagedInputFingerprint`
@@ -102,12 +112,19 @@ with Flow withheld when they lack authoritative evidence.
 The freshness scan includes every reported HTML file and configured font file
 and verifies the accepted compiler and directory signature. It uses a shared
 budget of 1,024 metadata probes for configured font root resolution and
-classification, directory iteration and entry probes, path resolution,
-executable discovery, and opening and statting files. A matching HTTP request
-shares that budget with target path projection. Regular file reads are capped
-at 1,024 inputs and 32 MiB in aggregate. A same-size, same-mtime font edit still
-changes the byte fingerprint. Missing, disagreeing, inaccessible or over-budget
-evidence withholds Paged Flow while the ordinary HTML publication path proceeds.
+classification, directory iteration and entry probes, executable discovery,
+and opening and statting files. Path lookup uses directory descriptors with
+single-component, no-follow operations. The scan charges every lookup and
+symlink read, with at most 40 symlinks per resolution. Links inside enumerated
+font directories are unsupported. Regular file reads are capped at 1,024
+inputs and 32 MiB in aggregate. After verification and before publication or
+response, the same budget covers a metadata recheck of all read files, scanned
+directories and traversed links. The recheck compares file device, inode,
+change time, modification time and size, and verifies that opened directory
+bindings still point to the same directories. A same-size, same-mtime edit can
+therefore invalidate Flow by its bytes or file identity. Missing, disagreeing,
+inaccessible or over-budget evidence withholds Paged Flow while the ordinary
+HTML publication path proceeds.
 
 The common project proof compares the managed workspace and entry and the
 authored input graph of both compilers. Start the byte stream with the
@@ -116,11 +133,12 @@ workspace and entry paths, followed by canonical absolute file paths in
 ascending UTF-8 order, each followed by its input bytes. Prefix every path
 and byte value with its little-endian unsigned 64-bit byte length. The full
 stream is limited to 8 MiB and 512 files. Hash with zero-key SipHash-1-3-128 and
-render as `v1:` followed by 32 lowercase hex digits, high half first. The
-paged compiler supplies accepted source text for `.typ` inputs, including its
-editor overlays, and world file bytes for other inputs. The HTML side uses
-verified raw bytes. Byte differences, including incompatible source
-normalization, prevent a match.
+render as `v1:` followed by 32 lowercase hex digits, high half first. Both
+compilers use cached raw VFS bytes, including overlays, BOMs, line endings and
+binary reads of `.typ` or other inputs. Preparing the frame retains its compile
+snapshot and the canonical path-to-FileId mapping and bytes. Resolving a target
+uses this mapping without consulting the current filesystem. Parsed sources
+supply only line and span locations.
 
 The four HTML wrapper exclusions from this common stream are the version
 directories `packages/local/flow-reader/0.1.0`,
@@ -134,8 +152,9 @@ The proof route is
 `GET /p/<preview-id>/__reader_paged_flow__?proof=v1:<32 lowercase hex>`.
 The managed registry must associate that preview ID with exactly one mounted
 HTML peer. Missing peers, ambiguous registration, unavailable or foreign
-proofs, and invalid queries return 404. Matching requests project the
-project-local extractor file and check HTML freshness outside the publication
+proofs, and invalid queries return 404. Matching requests look up canonical
+relative extractor paths directly in the accepted graph, then check HTML
+freshness outside the publication
 and Flow locks. Before returning, the host checks publication identity and
 the current Flow file token in lock order. The response includes `available`,
 `proof`, `flowToken` and projected `files`, with at most 512 file records,
@@ -159,7 +178,7 @@ file hash. An explicit wrong extractor entry rejects the projection. For an
 unlabeled query, the extractor's entry and per-file `source_hash` (SHA-256 of
 raw saved bytes) must match the accepted bytes. The host supplies
 `sourceProof`, a tagged SipHash-1-3-128 of just that file. The compiler verifies
-it against its accepted source and scans for a carrier at the exact first
+it against the retained raw bytes and scans parsed locations for a carrier at the exact first
 non-whitespace authored byte of the inclusive range. Section targets use
 only their first line. Eligible transformed frame items include start tags,
 glyphs with their source offsets, shapes and images. Groups compose their
@@ -266,9 +285,9 @@ results before PR integration.
   `dad3f59e8119e5a0bd53099b19666147e826a0a831f420f2b8c7cc1674e98eab`
   identify that run. Both registered Chromium fixtures exited zero. Their
   geometry records show scrollport bottoms of 800, 900 and 760 CSS pixels in
-  the corresponding viewports. The native binding at `0db255e8` remains in
-  [backend-delivery.json](../../../tools/flow-reader/native/runtime/backend-delivery.json).
-- The Phase 6 Seoul builder and Chromium checks ran in
+  the corresponding viewports. The native binding for that packet is recorded
+  in the manifest history.
+- The historical Phase 6 Seoul builder and Chromium checks ran in
   `run-20261205-pgr-proof-0db255e8` before the source commits. The 2,102 tracked
   engine inputs matched the checkpoint by Git blob and mode. The Linux x86-64
   digest was `569eb4a42755f203bbf6aede646be4f1b98b2f62562891590bc5e6974194fe2d`
@@ -294,3 +313,12 @@ results before PR integration.
   above. A fresh EGM audit and independent review, isolated testing and
   external GUI acceptance for the final bound revision remain open in
   [tasks.md](tasks.md).
+- The two accepted checkpoint reviews independently checked
+  `885ca13b7d620b517f8b80d0cf7c681f6251c424`. Their findings cover path
+  attribution, raw byte proof, scan races and metadata bounds, failed render
+  recovery, old peers and Flow request cleanup. Implementation and regression
+  sources for those corrections are fixed at
+  `b92565706b39a22780bbe70af3613aa3b8aa0829`. The earlier builder and Chromium
+  results remain evidence for the inputs identified above. Independent review,
+  isolated acceptance testing, EGM and external GUI acceptance for the final
+  native delivery revision remain open.

@@ -38,3 +38,11 @@
 
 The [evidence by revision](design.md#evidence-by-revision) records the isolated
 builder and browser results, input equivalence and remaining review gates.
+
+## 7. Frame proof review corrections
+
+- [x] Prepare the canonical source resolver with the raw-byte proof for each vector frame. Add regressions for a retargeted dependency, BOM and binary reads.
+- [x] Recheck all input identities within the metadata budget. Exercise an atomic replacement during publication and response, nested paths and links.
+- [x] Invalidate pending and visible navigation on a failed or superseded frame. Negotiate optional Flow after starting the standard document stream, and share the Flow HTTP abort and cleanup.
+- [x] Rebind product, test and OpenSpec sources through the native delivery owner.
+- [ ] Obtain fresh independent review, isolated acceptance testing, EGM and external GUI evidence on the final bound revision.
