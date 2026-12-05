@@ -7,7 +7,11 @@ const down = (width = 200) => logoGesture(null, { type: "down", pointerId: 1, is
 const update = (state, type, x, y) => logoGesture(state, { type, pointerId: 1, x, y });
 
 test("logo touch-action follows the toolbar control rule", () => {
-  const css = readFileSync(new URL("../web/reader.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = [
+    "../web/reader-common/chrome/chrome.css",
+    "../web/reader.css",
+  ].map((path) => readFileSync(new URL(path, import.meta.url), "utf8")).join("\n")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
   const rules = Array.from(css.matchAll(/([^{}]+)\{([^{}]*)\}/g), ([, selector, declarations]) => ({
     selector: selector.trim(),
     touchAction: Array.from(declarations.matchAll(/(?:^|;)\s*touch-action\s*:\s*([^;]+)\s*(?=;|$)/g), (match) => match[1].trim()).at(-1),

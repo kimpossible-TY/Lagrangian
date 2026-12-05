@@ -207,6 +207,17 @@ impl RenderActor {
                     break;
                 }
             }
+            // This describes only the following vector frame, from the very
+            // same compiled document. Older clients ignore the extra packet.
+            if let Some(chrome) = crate::outline::paged_chrome(&document)
+                && let Ok(payload) = serde_json::to_string(&chrome)
+                && self
+                    .svg_sender
+                    .send(format!("paged-chrome,{payload}").into_bytes())
+                    .is_err()
+            {
+                break;
+            }
             let Ok(_) = self.svg_sender.send(data) else {
                 log::info!("RenderActor: svg_sender is dropped");
                 break;
@@ -627,6 +638,13 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        let chrome: serde_json::Value =
+            serde_json::from_slice(frame.strip_prefix(b"paged-chrome,").unwrap()).unwrap();
+        assert_eq!(
+            chrome["pageFills"],
+            serde_json::json!(["#ffffff", "#ffffff"])
+        );
+        let frame = frames.recv().await.unwrap();
         assert!(frame.starts_with(protocol::NEW_PREFIX));
         assert!(frame.len() > protocol::NEW_PREFIX.len());
         drop(signal);
@@ -665,6 +683,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        assert!(frame.starts_with(b"paged-chrome,"));
+        let frame = frames.recv().await.unwrap();
         assert!(frame.starts_with(protocol::NEW_PREFIX));
         assert!(frame.len() > protocol::NEW_PREFIX.len());
         assert!(frames.try_recv().is_err());

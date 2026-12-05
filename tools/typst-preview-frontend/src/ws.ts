@@ -31,6 +31,7 @@ import {
 } from "./features/editor-sync/editor-navigation";
 import { PreviewConnection } from "./features/session/preview-connection";
 import { ReadingRecovery } from "./features/session/reading-recovery";
+import { readPagedChromeFrame, type PagedChrome, type PagedChromeFrame } from "./features/chrome/paged-chrome";
 export { PreviewMode } from "typst-dom/typst-doc.mjs";
 
 // for debug propose
@@ -48,6 +49,7 @@ export interface WsArgs {
   onToggleTheme?: () => void;
   readingState?: ReadingState;
   onDidRender?: (context: ReadingContext) => void;
+  chrome?: PagedChrome;
 }
 
 export async function wsMain({
@@ -58,6 +60,7 @@ export async function wsMain({
   onToggleTheme,
   readingState,
   onDidRender,
+  chrome,
 }: WsArgs) {
   if (!url) {
     const status = document.getElementById("typst-preview-status");
@@ -97,6 +100,10 @@ export async function wsMain({
   let pendingFocusDocument: string | undefined;
   let queuedFocusRevision: string | undefined;
   let queuedFocusDocument: string | undefined;
+  const chromeFrames = new WeakMap<object, PagedChromeFrame | undefined>();
+  let pendingChrome: PagedChromeFrame | undefined;
+  let mergedChrome: PagedChromeFrame | undefined;
+  let chromeNeedsPublication = false;
   let focusStatus: HTMLDivElement | undefined;
   let focusEnabled = false;
   let selectionActions: SelectionActions | undefined;
@@ -204,6 +211,15 @@ export async function wsMain({
     let restoreReadingState = readingState;
     const recovery = new ReadingRecovery(resizeTarget, hookedElem);
     svgDoc.impl.onBeforeDocumentReset = () => recovery.beforeReset();
+    if (chrome) {
+      svgDoc.impl.onDidMergeDocument = (frame) => {
+        if (chromeFrames.has(frame)) {
+          mergedChrome = chromeFrames.get(frame);
+          chromeFrames.delete(frame);
+          chromeNeedsPublication = true;
+        }
+      };
+    }
     svgDoc.impl.disposeList.push(() => recovery.dispose());
     svgDoc.impl.onDidRender = () => {
       // Viewport callbacks before the first document (or during reconnect) do
@@ -227,6 +243,10 @@ export async function wsMain({
         restoreReadingState = undefined;
         resizeTarget.scrollTo({ top: state.top, left: state.left, behavior: "instant" });
         svgDoc.addViewportChange();
+      }
+      if (chromeNeedsPublication && !svgDoc.impl.patchQueue.length) {
+        chromeNeedsPublication = false;
+        chrome?.accept(mergedChrome);
       }
       // Capture eligibility follows both rendering and initial navigation.
       onDidRender?.(svgDoc.impl);
@@ -486,6 +506,7 @@ export async function wsMain({
         pendingFocusDocument = undefined;
         queuedFocusRevision = queuedFocusDocument = undefined;
         focusEnabled = false;
+        pendingChrome = undefined;
         selectionActions?.setEnabled(false);
         windowElem.onPreviewFocus = undefined;
         sendInteractive("current");
@@ -497,6 +518,10 @@ export async function wsMain({
         windowElem.typstWebsocket = undefined as any;
         focusRevision = pendingFocusRevision = undefined;
         focusEnabled = false;
+        awaitingFullFrame = true;
+        pendingChrome = undefined;
+        chromeNeedsPublication = false;
+        chrome?.suspend();
         selectionActions?.connectionLost();
         if (focusStatus)
           showFocusStatus(
@@ -508,6 +533,7 @@ export async function wsMain({
 
     const dispose = () => {
       disposed = true;
+      chrome?.suspend();
       activity.dispose();
       connection?.dispose();
       editorNavigation.dispose();
@@ -562,6 +588,10 @@ export async function wsMain({
         return;
       }
       if (message[0] === "pong") return;
+      if (message[0] === "paged-chrome") {
+        if (chrome) pendingChrome = readPagedChromeFrame(dec.decode(message[1]));
+        return;
+      }
       if (message[0] === "compile-status") {
         updateActivity(() => activity.state.compile(dec.decode(message[1] as Uint8Array)));
         return;
@@ -770,7 +800,13 @@ export async function wsMain({
         if (awaitingFullFrame && message[0] === "diff-v1") {
           clearChangedLocation?.();
           pendingFocusDocument = undefined;
+          pendingChrome = undefined;
           return;
+        }
+        if (chrome) {
+          chrome.pauseNavigation();
+          chromeFrames.set(message, pendingChrome);
+          pendingChrome = undefined;
         }
         awaitingFullFrame = false;
         updateActivity(() => activity.state.frame());

@@ -7,6 +7,7 @@ use typst::foundations::{Content, NativeElement, Packed, StyleChain};
 use typst::introspection::{Introspector, PagedPosition};
 use typst::model::HeadingElem;
 use typst::syntax::Span;
+use typst::visualize::Paint;
 
 use crate::debug_loc::SpanInternerImpl;
 
@@ -15,7 +16,7 @@ use crate::debug_loc::SpanInternerImpl;
 pub(crate) struct HeadingNode {
     body: Content,
     span: Span,
-    position: DocumentPosition,
+    position: Option<DocumentPosition>,
     level: NonZeroUsize,
     bookmarked: bool,
     children: Vec<HeadingNode>,
@@ -98,18 +99,15 @@ pub(crate) fn get_outline(introspector: &dyn Introspector) -> Option<Vec<Heading
 
 impl HeadingNode {
     fn leaf(introspector: &dyn Introspector, element: &Packed<HeadingElem>) -> Self {
-        let position = {
-            let loc = element.location().unwrap();
-            let pos = introspector
-                .position(loc)
-                .map(|pos| pos.as_paged_or_default())
-                .unwrap_or(PagedPosition::ORIGIN);
-            DocumentPosition {
+        let position = element
+            .location()
+            .and_then(|loc| introspector.position(loc))
+            .and_then(|pos| pos.as_paged())
+            .map(|pos| DocumentPosition {
                 page_no: pos.page.into(),
                 x: pos.point.x.to_pt() as f32,
                 y: pos.point.y.to_pt() as f32,
-            }
-        };
+            });
 
         HeadingNode {
             level: element.resolve_level(StyleChain::default()),
@@ -177,7 +175,69 @@ fn outline_item(interner: &mut SpanInternerImpl, src: &HeadingNode, res: &mut Ve
     res.push(OutlineItem {
         title,
         span: Some(span.to_hex()),
-        position: Some(src.position),
+        position: Some(src.position.unwrap_or_else(|| {
+            let origin = PagedPosition::ORIGIN;
+            DocumentPosition {
+                page_no: origin.page.into(),
+                x: origin.point.x.to_pt() as f32,
+                y: origin.point.y.to_pt() as f32,
+            }
+        })),
         children,
     });
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PagedChrome {
+    bookmarks: Vec<PagedBookmark>,
+    page_fills: Vec<Option<String>>,
+}
+
+#[derive(Serialize)]
+struct PagedBookmark {
+    title: String,
+    level: usize,
+    position: DocumentPosition,
+}
+
+pub(crate) fn paged_chrome(document: &TypstDocument) -> Option<PagedChrome> {
+    let TypstDocument::Paged(paged) = document else {
+        return None;
+    };
+    let mut bookmarks = Vec::new();
+    append_paged_bookmarks(
+        get_outline(document.introspector()).unwrap_or_default(),
+        1,
+        &mut bookmarks,
+    );
+    let page_fills = paged
+        .pages()
+        .iter()
+        .map(|page| match page.fill_or_white() {
+            Some(Paint::Solid(color)) => Some(color.to_hex().to_string()),
+            _ => None,
+        })
+        .collect();
+    Some(PagedChrome {
+        bookmarks,
+        page_fills,
+    })
+}
+
+fn append_paged_bookmarks(
+    headings: Vec<HeadingNode>,
+    level: usize,
+    bookmarks: &mut Vec<PagedBookmark>,
+) {
+    for heading in headings {
+        if let Some(position) = heading.position {
+            bookmarks.push(PagedBookmark {
+                title: heading.body.plain_text().trim().to_owned(),
+                level,
+                position,
+            });
+        }
+        append_paged_bookmarks(heading.children, level + 1, bookmarks);
+    }
 }

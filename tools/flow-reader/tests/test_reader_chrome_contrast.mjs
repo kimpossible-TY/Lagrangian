@@ -3,7 +3,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import postcss from "postcss";
 
-const css = postcss.parse(readFileSync(new URL("../web/reader.css", import.meta.url), "utf8"));
+const css = postcss.parse([
+  "../web/reader-common/chrome/chrome.css",
+  "../web/reader.css",
+].map((path) => readFileSync(new URL(path, import.meta.url), "utf8")).join("\n"));
 const theme = postcss.parse(readFileSync(new URL("../web/theme.css", import.meta.url), "utf8"));
 
 function declarations(rule) {

@@ -136,6 +136,8 @@ export class TypstDocumentContext<O = any> {
   private disposed = false;
   /// Called after the document DOM has settled for the queued updates.
   onDidRender?: () => void;
+  /// Observe the exact frame that successfully merged, before it is rendered.
+  onDidMergeDocument?: (frame: [string, string]) => void;
   /// Capture the current reading anchor immediately before replacing the document model.
   onBeforeDocumentReset?: () => void;
   /// Called when queued rendering runs or is held by native text selection.
@@ -440,6 +442,7 @@ export class TypstDocumentContext<O = any> {
         });
         this.documentGeneration++;
         this.moduleInitialized = true;
+        this.onDidMergeDocument?.(svgUpdateEvent);
         return true;
       }
       case "viewport-change": {

@@ -1,0 +1,233 @@
+import "../../../../reader-common/chrome/chrome.css";
+import "./paged-chrome.css";
+import { OutlineDrawer } from "../../../../reader-common/chrome/outline-drawer.js";
+import { createOutlineList } from "../../../../reader-common/chrome/outline-list.js";
+import { captureReferenceOrigin, restoreReferenceOrigin } from "../navigation/reference-navigation";
+
+interface Bookmark {
+  title: string;
+  level: number;
+  position: { page_no: number; x: number; y: number };
+}
+
+export interface PagedChromeFrame {
+  bookmarks: Bookmark[];
+  pageFills: (string | null)[];
+}
+
+export function readPagedChromeFrame(raw: string): PagedChromeFrame | undefined {
+  try {
+    const value = JSON.parse(raw);
+    if (!Array.isArray(value?.bookmarks) || !Array.isArray(value?.pageFills)) return;
+    const pageFills = value.pageFills.map((fill: unknown) =>
+      typeof fill === "string" && /^#[0-9a-f]{6}$/i.test(fill) ? fill : null,
+    );
+    const bookmarks = value.bookmarks.filter((item: Bookmark | null) => {
+      if (
+        !item ||
+        typeof item.title !== "string" ||
+        !Number.isSafeInteger(item.level) ||
+        item.level <= 0 ||
+        !item.position
+      )
+        return false;
+      const { page_no, x, y } = item.position;
+      return (
+        Number.isSafeInteger(page_no) &&
+        page_no > 0 &&
+        page_no <= pageFills.length &&
+        Number.isFinite(x) &&
+        x >= 0 &&
+        Number.isFinite(y) &&
+        y >= 0
+      );
+    });
+    return { bookmarks, pageFills };
+  } catch {
+    return;
+  }
+}
+
+export function pagedChromeColors(fill: string) {
+  const coefficients = [0.2126, 0.7152, 0.0722];
+  const luminance = coefficients.reduce((sum, coefficient, index) => {
+    const channel = parseInt(fill.slice(1 + index * 2, 3 + index * 2), 16) / 255;
+    const linear = channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    return sum + coefficient * linear;
+  }, 0);
+  // Black or white gives at least 4.58:1 for every opaque sRGB fill.
+  const light = luminance >= Math.sqrt(0.0525) - 0.05;
+  return {
+    fill,
+    ink: light ? "#000000" : "#ffffff",
+    tint: light ? "#ffffff" : "#000000",
+    opacity: Math.max((luminance + 0.05) / 0.05, 1.05 / (luminance + 0.05)) < 5 ? "100%" : "98%",
+  };
+}
+
+export function mountPagedChrome() {
+  // This marker is inserted by the registered preview proxy. Standalone, slide
+  // and editor previews retain their existing controls and capabilities.
+  if (!document.querySelector("script[data-reader-preview-port]")) return;
+  const root = document.documentElement;
+  const scroller = document.getElementById("typst-container-main")!;
+  const app = document.getElementById("typst-app")!;
+  const korean = navigator.language.startsWith("ko");
+  const template = document.querySelector<HTMLTemplateElement>("#paged-reader-chrome")!;
+  const view = template.content.cloneNode(true) as DocumentFragment;
+  const toolbar = view.querySelector<HTMLElement>(".reader-toolbar")!;
+  const menu = view.querySelector<HTMLButtonElement>("#reader-menu")!;
+  const dialog = view.querySelector<HTMLDialogElement>("#reader-navigation")!;
+  const list = view.querySelector<HTMLElement>("#reader-outline")!;
+  const help = view.querySelector<HTMLButtonElement>("#paged-reader-help")!;
+  if (korean) {
+    menu.setAttribute("aria-label", "목차 열기");
+    list.setAttribute("aria-label", "문서 목차");
+    dialog.querySelector("h2")!.textContent = "목차";
+    dialog.querySelector("#reader-navigation-close")!.setAttribute("aria-label", "목차 닫기");
+  }
+  root.toggleAttribute("data-paged-reader-chrome", true);
+  scroller.parentElement!.before(toolbar);
+  document.body.append(view);
+  const rows = createOutlineList(list);
+  let frame: PagedChromeFrame | undefined;
+  let ready = false;
+  let sampledPage = -1;
+  let previousFill: string | undefined;
+  let paintFrame = 0;
+
+  const readingY = () =>
+    toolbar.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top;
+  const readViewport = () => captureReferenceOrigin(scroller, app, readingY());
+  const sheet = (page: number) =>
+    app.querySelector<SVGRectElement>(`.typst-page-inner[data-page-number="${page - 1}"]`);
+  const colorForViewport = () => {
+    if (!frame || !ready) return;
+    const index = readViewport()?.page ?? 0;
+    if (index === sampledPage) return;
+    sampledPage = index;
+    applyFill(frame.pageFills[index] ?? undefined);
+  };
+  const applyFill = (fill?: string) => {
+    if (fill === previousFill) return;
+    previousFill = fill;
+    if (fill) {
+      const colors = pagedChromeColors(fill);
+      root.style.setProperty("--paged-accepted-fill", colors.fill);
+      root.style.setProperty("--paged-accepted-ink", colors.ink);
+      root.style.setProperty("--paged-accepted-tint", colors.tint);
+      root.style.setProperty("--paged-accepted-opacity", colors.opacity);
+    } else {
+      root.style.removeProperty("--paged-accepted-fill");
+      root.style.removeProperty("--paged-accepted-ink");
+      root.style.removeProperty("--paged-accepted-tint");
+      root.style.removeProperty("--paged-accepted-opacity");
+    }
+  };
+  const drawer = new OutlineDrawer(dialog, menu, {
+    beforeOpen() {
+      const reading = readViewport();
+      let current = null;
+      frame?.bookmarks.forEach(({ position }, index) => {
+        const page = position.page_no - 1;
+        const height = Number(sheet(position.page_no)?.getAttribute("data-page-height"));
+        if (
+          reading &&
+          (page < reading.page ||
+            (page === reading.page && height > 0 && position.y <= reading.y * height))
+        ) {
+          current = String(index);
+        }
+      });
+      rows.reveal(current);
+    },
+  });
+  help.addEventListener("click", () => document.getElementById("typst-top-help-button")?.click());
+  list.addEventListener("click", (event) => {
+    const link = (event.target as Element).closest("a");
+    if (!link) return;
+    event.preventDefault();
+    const bookmark = ready && frame?.bookmarks[Number(link.hash.slice(1))];
+    if (!bookmark) return;
+    const { page_no, x, y } = bookmark.position;
+    const page = sheet(page_no);
+    const width = Number(page?.getAttribute("data-page-width"));
+    const height = Number(page?.getAttribute("data-page-height"));
+    if (!(width > 0 && height > 0 && x <= width && y <= height)) return;
+    if (
+      restoreReferenceOrigin(
+        { page: page_no - 1, x: x / width, y: y / height, viewportY: readingY() },
+        scroller,
+        app,
+      )
+    )
+      drawer.close();
+  });
+  window.addEventListener("keydown", (event) => {
+    if (
+      event.key !== "o" ||
+      event.repeat ||
+      event.defaultPrevented ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      menu.disabled ||
+      (event.target as Element)?.closest("input, select, textarea, [contenteditable]")
+    )
+      return;
+    event.preventDefault();
+    if (drawer.target) drawer.close();
+    else {
+      menu.focus({ preventScroll: true });
+      drawer.open();
+    }
+  });
+  scroller.addEventListener(
+    "scroll",
+    () => {
+      if (paintFrame) return;
+      paintFrame = requestAnimationFrame(() => {
+        paintFrame = 0;
+        colorForViewport();
+      });
+    },
+    { passive: true },
+  );
+
+  return {
+    setThemeControl(select: HTMLSelectElement) {
+      toolbar.querySelector(".reader-toolbar-trailing")!.prepend(select);
+    },
+    suspend() {
+      ready = false;
+      if (drawer.target) drawer.close();
+      menu.disabled = true;
+    },
+    pauseNavigation() {
+      ready = false;
+    },
+    accept(next: PagedChromeFrame | undefined) {
+      if (next?.pageFills.length !== app.querySelectorAll(".typst-page-inner").length) {
+        next = undefined;
+      }
+      if (next !== frame) {
+        frame = next;
+        rows.index({
+          outline:
+            frame?.bookmarks.map(({ title, level }, index) => ({
+              id: String(index),
+              title,
+              level,
+            })) ?? [],
+        });
+      }
+      ready = Boolean(next);
+      menu.disabled = !next?.bookmarks.length;
+      sampledPage = -1;
+      if (next) colorForViewport();
+      else applyFill();
+    },
+  };
+}
+
+export type PagedChrome = NonNullable<ReturnType<typeof mountPagedChrome>>;

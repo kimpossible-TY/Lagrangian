@@ -1,0 +1,44 @@
+[data-paged-reader-chrome] {
+  --paged-chrome-fill: var(--paged-accepted-fill, var(--surface));
+  --paged-chrome-ink: var(--paged-accepted-ink, var(--ink));
+  --paged-chrome-tint: var(--paged-accepted-tint, var(--wash));
+}
+[data-paged-reader-chrome] :is(.reader-toolbar, #reader-navigation, .reader-navigation-visual) {
+  --surface: var(--paged-chrome-fill);
+  --ink: var(--paged-chrome-ink);
+  --color-text: var(--paged-chrome-ink);
+  --color-surface: var(--paged-chrome-fill);
+  --color-action: var(--paged-chrome-ink);
+  --color-subtle: var(--paged-chrome-ink);
+  --color-border: color-mix(in srgb, var(--color-text) 60%, var(--color-surface));
+  --glass-solid: var(--color-surface);
+  --glass-fill: color-mix(
+    in srgb,
+    var(--color-surface) var(--paged-accepted-opacity, 98%),
+    transparent
+  );
+  --glass-edge: var(--color-border);
+  --color-tint: color-mix(in srgb, var(--color-surface) 94%, var(--paged-chrome-tint));
+  --wash: var(--color-tint);
+}
+[data-paged-reader-chrome] :is(.reader-toolbar, #reader-navigation, .reader-navigation-visual) *,
+[data-paged-reader-chrome] .reader-drawer-panel {
+  box-sizing: border-box;
+}
+[data-paged-reader-chrome] .reader-toolbar {
+  padding-top: max(0.35rem, env(safe-area-inset-top));
+}
+[data-paged-reader-chrome] .reader-toolbar .typst-theme-selector {
+  position: static;
+  color: var(--color-text);
+  background: var(--color-tint);
+  border-color: var(--color-border);
+  box-shadow: none;
+  touch-action: manipulation;
+}
+[data-paged-reader-chrome] #typst-help-panel {
+  z-index: 4;
+}
+[data-paged-reader-chrome] #typst-preview-status {
+  --reader-activity-top-offset: 58px;
+}

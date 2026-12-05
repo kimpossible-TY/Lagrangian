@@ -7,6 +7,7 @@ Read [the architecture source map](../../docs/tinymist/dev/reader-architecture.t
 ## Ownership
 
 - `src/features/` owns paged selection, review marks, navigation, appearance, editor synchronization and connection/session adapters.
+- `src/features/chrome/` adapts the shared browser toolbar and outline on registered previews. The compiler bookmark positions and solid page fill packet belong to the following vector frame. Adopt them only after that frame renders, and use the existing page geometry for navigation. Keep standalone, slide and editor shells on their original capabilities.
 - `../typst-dom/` owns document deltas, WASM composition, page geometry and touch-selection operations.
 - Reuse `../reader-common/` for matching policy; keep WebSocket transport and engine-generated theme variants with their concrete owners.
 
