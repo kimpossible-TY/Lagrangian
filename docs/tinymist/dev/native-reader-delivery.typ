@@ -1254,3 +1254,8 @@ The Reader device compiler retirement after the macOS compiler exit correction c
 `d3b0999e05ee414c434e8a9064bd13def8b3c603` →
 `0152ab9adfe4bca6da8b6133e4029edf93db807f`.
 The HTML Reader delegates Typst document compilation to the host. Delivery preserves the extracted SVG layout and compiler exit corrections.
+
+The Reader Flow drawer and accepted chapter flow targets correction registers 26 paths from
+`b2fd33e54b687de22cd72c769c9a7e843a18bc5d` →
+`7682c681f2bc9bccb49c573aa243d5c67abf7b74`.
+serve revision-bound chapter flow and synchronize the responsive drawer with accepted reading targets

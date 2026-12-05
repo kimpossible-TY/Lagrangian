@@ -264,12 +264,17 @@ const point = (touch) => ({ x: touch.clientX, y: touch.clientY });
 const distance = (touches) =>
   Math.hypot(touches[1].clientX - touches[0].clientX, touches[1].clientY - touches[0].clientY);
 
+export function modalFlowOpen(doc = document) {
+  return Boolean(doc.querySelector('#reader-flow[data-mode="modal"]:not([hidden])'));
+}
+
 // `:popover-open` is an unknown pseudo-class to engines without the Popover API,
 // and one unknown pseudo-class rejects the whole selector list. Probe for the API
 // before naming it, and never hand this selector to an engine that cannot parse it.
 export function overlayOpen(doc = document) {
   return Boolean(
     doc.querySelector("dialog[open], [data-fallback]:not([hidden])") ||
+      modalFlowOpen(doc) ||
       (typeof doc.body?.showPopover === "function" && doc.querySelector("[popover]:popover-open")),
   );
 }

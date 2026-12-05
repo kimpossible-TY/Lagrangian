@@ -24,7 +24,7 @@ def snapshot_inventory(state):
         revision = quote(state.revision, safe="")
         manifest = json.loads(state.manifest_json)
         return {
-            "state": {**state.public(), "compiling": False, "offline": True},
+            "state": {**state.public(), "compiling": False, "offline": True, "flowToken": None},
             "manifest": manifest,
             "resources": [f"api/sections/{quote(name, safe='')}?revision={revision}"
                           for name in state.bundle.documents]

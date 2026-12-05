@@ -33,14 +33,20 @@ def input_fingerprint(project, dependencies, *, overrides=None):
     return result.hexdigest()
 
 
-def source_paths(project, dependencies):
-    """Inspect only bounded, accepted Typst dependencies inside the workspace."""
+def declared_source_paths(project, dependencies):
+    """Resolve workspace Typst inputs, retaining missing declared identities."""
     root, packages = project.root.resolve(), project.packages.resolve()
     names = {Path(name) for name in dependencies} | {root / project.entry}
     for path in sorted({name.resolve() for name in names}):
         if (path.suffix == ".typ" and path.is_relative_to(root)
-                and not path.is_relative_to(packages) and path.is_file()
-                and path.stat().st_size <= MAX_SOURCE_BYTES):
+                and not path.is_relative_to(packages)):
+            yield path
+
+
+def source_paths(project, dependencies):
+    """Inspect only bounded, accepted Typst dependencies inside the workspace."""
+    for path in declared_source_paths(project, dependencies):
+        if path.is_file() and path.stat().st_size <= MAX_SOURCE_BYTES:
             yield path
 
 

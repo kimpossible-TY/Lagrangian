@@ -1,4 +1,5 @@
 import { mapConcurrent } from "./transport.js";
+import { modalFlowOpen } from "../navigation/reading-navigation.js";
 
 export function latencyScale(rttMs) {
   return Math.max(0, Math.min(1, ((rttMs ?? 100) - 100) / 200));
@@ -369,6 +370,7 @@ export class ContinuousSections {
   protected(node) {
     if (
       document.querySelector("dialog[open]") ||
+      modalFlowOpen(document) ||
       node.contains(document.activeElement) ||
       node.querySelector('.flow-note[data-open="true"]')
     )

@@ -9,6 +9,7 @@ import { HighlightIntents } from "../source-highlight/intents.js";
 import { ParagraphChatController } from "../paragraph-chat/controller.js";
 import { ReaderTransport } from "../session/transport.js";
 import { SelectionPress } from "../../reader-common/selection/press.js";
+import { modalFlowOpen } from "../navigation/reading-navigation.js";
 export { textIndex } from "./dom-selection.js";
 
 const MAX_PREFETCH_FORMULAS = 128;
@@ -622,6 +623,7 @@ export class ReaderSelectionActions {
       !selection?.rangeCount ||
       selection.isCollapsed ||
       document.querySelector("dialog[open]") ||
+      modalFlowOpen(document) ||
       !this.article.contains(selection.anchorNode) ||
       !this.article.contains(selection.focusNode)
     ) {

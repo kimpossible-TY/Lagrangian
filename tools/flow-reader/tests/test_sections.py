@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from flow_reader.document.content import normalize_math_html
 from flow_reader.document.native_document import import_accepted_document
-from flow_reader.document.sections import BodyIndex, assign_block_ids, separate_assets, split_document
+from flow_reader.document.sections import BodyIndex, assign_block_ids, attach_source_map, separate_assets, split_document
 
 
 def body(source):
@@ -20,6 +20,40 @@ def body(source):
 
 
 class SectionTests(unittest.TestCase):
+    def test_flow_labels_ignore_empty_and_valueless_attributes(self):
+        source = ('<html><body><h2 id="title">Topic</h2>'
+                  '<p><span id="" data-flow-label="empty-id">Empty ID</span>'
+                  '<span id data-flow-label="valueless-id">Valueless ID</span>'
+                  '<span id="empty-label" data-flow-label="">Empty label</span>'
+                  '<span id="valueless-label" data-flow-label>Valueless label</span></p>'
+                  '<p id="valid" data-flow-label="label">Valid</p></body></html>')
+        index = BodyIndex(source)
+        index.feed(source)
+        self.assertEqual(set(index.flow_labels), {'label'})
+        bundle = split_document(source, 'flow', max_blocks=1)
+        self.assertEqual(bundle.flow_labels, {
+            'label': {'target': 'valid', 'section': bundle.manifest['anchors']['valid']}})
+
+    def test_flow_labels_survive_source_map_attachment_without_anchor_aliases(self):
+        source = ('<html><head><meta id="head" data-flow-label="head-label"></head><body>'
+                  '<h2 id="title" data-flow-label="topic">Topic</h2>'
+                  '<p id="first" data-flow-label="label">First</p>'
+                  '<p id="duplicate" data-flow-label="label">Second</p>'
+                  '<svg><g id="drawing" data-flow-label="svg-label"></g></svg>'
+                  '<span data-flow-label="no-id">Unkeyed</span></body></html>')
+        bundle = split_document(source, 'flow', max_blocks=1)
+        expected = {'topic': {'target': 'title', 'section': bundle.manifest['anchors']['title']},
+                    'label': {'target': 'first', 'section': bundle.manifest['anchors']['first']}}
+        self.assertEqual(bundle.flow_labels, expected)
+        self.assertTrue(set(expected).isdisjoint(bundle.manifest['anchors']))
+        anchors = dict(bundle.manifest['anchors'])
+        for source_map in (None, {bundle.passages[0]['key']: {
+                'text': bundle.passages[0]['text'], 'ranges': [{'start': 0, 'end': 5}]}}):
+            attached = attach_source_map(bundle, source_map, [])
+            self.assertEqual(attached.flow_labels, expected)
+            self.assertIsNot(attached.flow_labels, bundle.flow_labels)
+            self.assertEqual(attached.manifest['anchors'], anchors)
+
     def test_label_wrappers_and_first_anchor(self):
         for wrapper in ('<div data-flow-label="def-convolution"><h2>Convolution</h2></div>',
                         '<div id="def-convolution" data-flow-label="def-convolution"><h2>1. Convolution</h2></div>'):
