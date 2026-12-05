@@ -6973,7 +6973,7 @@
         ]
       },
       {
-        "revision": "0668e0d08815d22a4a2e4f83a17d7bededbf68de",
+        "revision": "16b658d38b6082faea2ac0fbc8709d12cb164da6",
         "baseRevision": "ee314100b9df75667cfa28220d232b6403ae6098",
         "files": [
           {
@@ -6999,7 +6999,7 @@
           {
             "path": "tests/preview/paged-flow-browser.mjs",
             "baseSHA256": "6f97291c35111cd95028ac8da8405293ae5a3b0614ad53d8f57240eee022947c",
-            "sha256": "4f44c8d71c70ce90c8a5954c8a9e2778f6a264d1219f981444ba2c65f9155ac9"
+            "sha256": "43ea6de4b799d2130076bf819c7b90f0fb0990f5661fb7f20ae4ca310e980c57"
           },
           {
             "path": "tools/typst-preview-frontend/index.html",
@@ -7014,7 +7014,7 @@
           {
             "path": "tools/typst-preview-frontend/src/features/chrome/paged-chrome.ts",
             "baseSHA256": "66828b6e620a4fd50f6fa80cc66c825f77d113ff0db892f892744c8a6947f06e",
-            "sha256": "82841231574cba861b14840314f7c1fbbadc3041e05787cdf6f30304ceb77879"
+            "sha256": "211dc053db5058ab29206a165d7dfafca93a1617ca94efa105bbd1f10df9c1cf"
           },
           {
             "path": "tools/typst-preview-frontend/src/ws.ts",

@@ -144,7 +144,7 @@ PAGED_CHROME_ZOOM_REVIEW = 'bd7068992fc436edc370c917d8e0fb57031c6351'
 PAGED_CHROME_RECOVERY_EVIDENCE = '83e8616a9e4b27b8dfd8b47e52e0d79b9dc779cc'
 PAGED_REVIEW_CLOSEOUT = '57b3ffbe84e9f9e9ef5bb863fafcac940e6745fa'
 PAGED_JUMP_CLEARANCE = '9dc129fe395bbc07cec9d23ce2b74878b4ae8d76'
-PAGED_DOCUMENT_NAVIGATOR = '0668e0d08815d22a4a2e4f83a17d7bededbf68de'
+PAGED_DOCUMENT_NAVIGATOR = '16b658d38b6082faea2ac0fbc8709d12cb164da6'
 spec = importlib.util.spec_from_file_location('native_source_binding', ROOT/'scripts/stage-native-reader-delivery.py')
 owner = importlib.util.module_from_spec(spec); spec.loader.exec_module(owner)
 
