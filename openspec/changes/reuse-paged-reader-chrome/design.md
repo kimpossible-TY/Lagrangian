@@ -273,7 +273,10 @@ results before PR integration.
   engine inputs matched the checkpoint by Git blob and mode. The Linux x86-64
   digest was `569eb4a42755f203bbf6aede646be4f1b98b2f62562891590bc5e6974194fe2d`
   on both checkouts. The 754 additional tracked Reader runtime and fixture
-  files compared also matched. The engine SHA-256 was
+  files matched at that checkpoint. The subsequent descriptor-close fix
+  affects the Python input reader and adds a regression for rejecting directory
+  inputs. All 11 paged Flow Python tests passed after that fix. The compiler
+  and embedded frontend inputs still match the builder. The engine SHA-256 was
   `657b30689688ef1b751d5ea426a9324af1251a34b2488ab981e60b79bdbc5038`
   and the embedded HTML SHA-256 was
   `c2bb1e6425f41cba4817e7c6fc1b774b859db9a8cf4d4c6c3b6a5ba4faad28d1`.

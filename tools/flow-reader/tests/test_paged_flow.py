@@ -353,6 +353,31 @@ class PagedFlowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Too many accepted compiler inputs"):
                 paged_input_records(project, [entry], stamp, MetadataBudget(1024), limits=(0, 100))
 
+    def test_bounded_input_closes_descriptor_when_a_directory_is_rejected(self):
+        with TemporaryDirectory() as tmp:
+            descriptor = None
+            budget = MetadataBudget(4)
+
+            def probe(operation, *args):
+                nonlocal descriptor
+                result = budget.probe(operation, *args)
+                if operation is os.open:
+                    descriptor = result
+                return result
+
+            try:
+                with self.assertRaisesRegex(ValueError, "Unsupported or oversized compiler input"):
+                    read_bounded_input(Path(tmp), 1024, probe)
+            finally:
+                self.assertIsNotNone(descriptor)
+                try:
+                    os.fstat(descriptor)
+                except OSError:
+                    pass
+                else:
+                    os.close(descriptor)
+                    self.fail("The rejected input descriptor was left open")
+
     def test_font_bytes_invalidate_paged_flow_with_unchanged_metadata(self):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {"TYPST_FONT_PATHS": ""}):
             root = Path(tmp).resolve()

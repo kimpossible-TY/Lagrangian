@@ -26,15 +26,19 @@ class MetadataBudget:
 
 def read_bounded_input(path, remaining, probe):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    with os.fdopen(probe(os.open, path, flags), "rb") as stream:
-        before = probe(os.fstat, stream.fileno())
+    descriptor = probe(os.open, path, flags)
+    try:
+        before = probe(os.fstat, descriptor)
         if not stat.S_ISREG(before.st_mode) or before.st_size > remaining:
             raise ValueError("Unsupported or oversized compiler input")
-        raw = stream.read(before.st_size)
-        after = probe(os.fstat, stream.fileno())
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            raw = stream.read(before.st_size)
+        after = probe(os.fstat, descriptor)
         if len(raw) != before.st_size or executable_identity(before) != executable_identity(after):
             raise ValueError("Compiler input changed during read")
         return raw
+    finally:
+        os.close(descriptor)
 
 
 def _input_paths(project, dependencies, max_files=None):
