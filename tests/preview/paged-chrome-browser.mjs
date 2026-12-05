@@ -320,7 +320,9 @@ try {
   assert.deepEqual(await snapshot(), destination);
 
   await page.addStyleTag({
-    content: "@media (max-width: 400px) { .reader-toolbar { padding-top: 1.5rem; } }",
+    content: `@media (max-width: 400px) {
+      [data-paged-reader-chrome] .reader-toolbar { padding-top: 1.5rem; }
+    }`,
   });
   await page.setViewportSize({ width: 390, height: 760 });
   // Let the existing viewport resize handler settle before recording a reading position.
@@ -347,15 +349,15 @@ try {
   await menu.click();
   await outline.getByRole("link", { name: "First bookmark" }).click();
   await outline.waitFor({ state: "hidden" });
-  const first = await assertJumpVisible(page, "Narrow outline: first bookmark", 1, 0);
-  assert.equal(first.scrollTop, 0);
+  const narrowFirst = await assertJumpVisible(page, "Narrow outline: first bookmark", 1, 0);
+  assert.equal(narrowFirst.scrollTop, 0);
   assert.equal(await focused(menu), true);
   if (evidence) await page.screenshot({ path: resolve(evidence, "paged-dark-outline-first.png") });
   await menu.click();
   await outline.getByRole("link", { name: "Final bookmark" }).click();
   await outline.waitFor({ state: "hidden" });
-  const last = await assertJumpVisible(page, "Narrow outline: final bookmark", 3, 0);
-  assert.equal(last.scrollTop, last.maxScroll);
+  const narrowLast = await assertJumpVisible(page, "Narrow outline: final bookmark", 3, 0);
+  assert.equal(narrowLast.scrollTop, narrowLast.maxScroll);
   assert.equal(await focused(menu), true);
   if (evidence) await page.screenshot({ path: resolve(evidence, "paged-dark-outline-last.png") });
   assert.ok(await page.locator("#reader-flow-open").isHidden());

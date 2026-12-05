@@ -74,6 +74,14 @@ try {
           ?.textContent.includes(value),
       title,
     );
+  const latestJump = () => replies.findLast((reply) => reply.results?.length === 1)?.results[0];
+  const assertProofVisible = (label, pageNumber) => {
+    const result = latestJump();
+    assert.equal(result?.status, "mapped");
+    assert.ok(result.position);
+    // Each proof heading is the third SVG text line on its fixture page.
+    return assertJumpVisible(page, label, pageNumber, 2, result.position);
+  };
   const fill = (hex) =>
     page.waitForFunction(
       (value) => document.documentElement.style.getPropertyValue("--paged-accepted-fill") === value,
@@ -108,7 +116,7 @@ try {
   assert.ok(await proof("Wrong line proof step").isDisabled());
   await proof("Second proof step").click();
   await waitActive("Second proof step");
-  const light = await assertJumpVisible(page, "Light Flow: second proof", 2, 2);
+  const light = await assertProofVisible("Light Flow: second proof", 2);
   await capture("light");
   assert.ok(
     replies.some((reply) => reply.results?.some((result) => result.status === "ambiguous")),
@@ -143,7 +151,7 @@ try {
     beforeRelease,
   );
   await waitActive("First proof step");
-  const dark = await assertJumpVisible(page, "Dark Flow: first proof", 1, 2);
+  const dark = await assertProofVisible("Dark Flow: first proof", 1);
   await capture("dark");
   await scrollTo(2, 0.35);
   await waitActive("Second proof step");
@@ -151,7 +159,9 @@ try {
   // Vary the real toolbar box (as with larger chrome or a safe-area inset)
   // while independently zooming the document. This style is fixture-only.
   await page.addStyleTag({
-    content: "@media (max-width: 1200px) { .reader-toolbar { padding-top: 1.5rem; } }",
+    content: `@media (max-width: 1200px) {
+      [data-paged-reader-chrome] .reader-toolbar { padding-top: 1.5rem; }
+    }`,
   });
   await page.setViewportSize({ width: 1180, height: 800 });
   await page.waitForFunction(() =>
@@ -173,7 +183,7 @@ try {
     (before) => document.getElementById("typst-container-main").scrollTop < before - 10,
     beforeZoomJump,
   );
-  const zoomed = await assertJumpVisible(page, "Zoomed dark Flow: first proof", 1, 2);
+  const zoomed = await assertProofVisible("Zoomed dark Flow: first proof", 1);
   assert.ok(zoomed.toolbarHeight > dark.toolbarHeight + 10);
   assert.ok(zoomed.pageWidth > light.pageWidth);
   await capture("dark-zoomed");
