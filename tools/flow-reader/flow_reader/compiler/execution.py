@@ -132,6 +132,7 @@ class CompileRequest:
     system_fonts: bool = True
     timestamp: int | None = None
     purpose: str = "compile"
+    capture_input_evidence: bool = False
     cancellation: CompileCancellation | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self):
@@ -170,6 +171,7 @@ class CompileResult:
     dependencies: tuple[str, ...]
     elapsed_seconds: float
     executor: Literal["browser", "server", "resident"] | None = None
+    input_evidence: dict | None = None
 
 
 class CompileExecutor(Protocol):

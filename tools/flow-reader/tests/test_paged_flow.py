@@ -10,16 +10,56 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from flow_reader.compiler.audit import audit_compiled_html
 from flow_reader.compiler.execution import CompileResult
-from flow_reader.compiler.inputs import input_fingerprint, source_signature
+from flow_reader.compiler.inputs import (
+    HTML_INPUT_LIMITS, MetadataBudget, disk_evidence_fingerprint,
+    paged_input_records, read_bounded_input, source_signature,
+)
 from flow_reader.compiler.project import Project
 from flow_reader.server.state import ReaderState
 from flow_reader.services.chapter_flow import ChapterFlowStore
-from flow_reader.services.paged_flow import HTML_INPUT_LIMITS, accepted_paged_inputs, paged_payload
+from flow_reader.services.paged_flow import accepted_paged_inputs, paged_payload
 
 
 def accepted(project, dependencies):
-    return accepted_paged_inputs(project, dependencies, input_fingerprint(project, dependencies))
+    stamp = source_signature(project, dependencies)
+    try:
+        records = paged_input_records(project, dependencies, stamp, MetadataBudget(HTML_INPUT_LIMITS[0]))
+    except FileNotFoundError:
+        return None
+    return accepted_paged_inputs(project, dependencies, stamp, disk_evidence_fingerprint(records))
+
+
+def digest_record(raw):
+    return [len(raw), hashlib.sha256(raw).hexdigest()]
+
+
+class AuditedFixture:
+    """Fixture for the daemon's already-captured evidence and audited HTML."""
+    def __init__(self, entry, font=None):
+        self.entry, self.font = entry, font
+        self.capture = True
+        self.evidence = None
+
+    def compile_and_audit(self, request, output):
+        raw = self.entry.read_bytes()
+        evidence = self.evidence
+        if self.capture and evidence is None and request.capture_input_evidence:
+            evidence = {"files": {str(self.entry): digest_record(raw)}, "fonts": {}}
+            if self.font is not None:
+                evidence["fonts"][str(self.font)] = digest_record(self.font.read_bytes())
+        html, audit = audit_compiled_html("<html><body><p>" + raw.decode() + "</p></body></html>", "")
+        output.write_text(html, encoding="utf-8")
+        result = CompileResult(0, "", None, (str(self.entry),), 0.01, "resident", evidence)
+        return result, hashlib.sha256(html.encode()).hexdigest(), audit, 0.01
+
+
+def replace_same_metadata(path, raw):
+    info = path.stat()
+    assert len(raw) == info.st_size
+    path.write_bytes(raw)
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
 
 
 def accepted_input_proof(project, dependencies):
@@ -44,7 +84,7 @@ class PagedFlowTests(unittest.TestCase):
             entry = root / "main.typ"
             entry.write_text("= Section\n")
             packages = base / "packages"
-            project = SimpleNamespace(root=root, entry=entry.name, packages=packages)
+            project = SimpleNamespace(root=root, entry=entry.name, packages=packages, compiler=None, fonts=())
             reader = base / "reader"
             adapter = reader / "packages/local/flow-reader/0.1.0/lib.typ"
             wrapper_dep = packages / "preview/tiptoe/0.4.0/lib.typ"
@@ -65,7 +105,7 @@ class PagedFlowTests(unittest.TestCase):
             a, b = root / "a.typ", root / "b.typ"
             a.write_bytes(b"= Section\r\n")
             b.write_bytes(a.read_bytes())
-            project = SimpleNamespace(root=root, entry=a.name, packages=root / "packages")
+            project = SimpleNamespace(root=root, entry=a.name, packages=root / "packages", compiler=None, fonts=())
             proof = accepted_input_proof(project, [b, a])
             self.assertRegex(proof, r"^v1:[0-9a-f]{32}$")
             self.assertEqual(proof, accepted_input_proof(project, [a, b, a]))
@@ -88,13 +128,13 @@ class PagedFlowTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             entry, project = self.set_up_project(Path(tmp))
             original = entry.read_bytes()
-            original_fingerprint = input_fingerprint(project, [])
             inputs = accepted(project, [])
+            original_fingerprint = inputs.fingerprint
             flow = chapter()
             record = flow["files"][0]
 
             def targets():
-                section = json.loads(paged_payload(inputs, "token", flow))["files"][0]["sections"][0]
+                section = json.loads(paged_payload(inputs, "token", flow, MetadataBudget(HTML_INPUT_LIMITS[0])))["files"][0]["sections"][0]
                 return [section["target"], *(node["target"] for node in section["nodes"])]
 
             label_query = {"file": "main.typ", "lines": [5, 6], "label": "proof-label"}
@@ -105,7 +145,7 @@ class PagedFlowTests(unittest.TestCase):
             record["source_hash"] = hashlib.sha256(original).hexdigest()
             self.assertEqual(targets(), [None, label_query, None])
             flow["entry"] = "another.typ"
-            self.assertIsNone(paged_payload(inputs, "token", flow))
+            self.assertIsNone(paged_payload(inputs, "token", flow, MetadataBudget(HTML_INPUT_LIMITS[0])))
             flow["entry"] = "main.typ"
             self.assertEqual(targets()[0]["sourceProof"], inputs.sources["main.typ"][1])
             self.assertIsNotNone(targets()[2]["sourceProof"])
@@ -117,10 +157,10 @@ class PagedFlowTests(unittest.TestCase):
             self.assertNotEqual(inputs.proof, updated.proof)
             inputs = updated
             self.assertEqual(targets(), [None, label_query, None])
-            self.assertIsNone(accepted_paged_inputs(project, [], original_fingerprint))
+            self.assertIsNone(accepted_paged_inputs(project, [], source_signature(project), original_fingerprint))
             section = record["sections"][0]
             section["nodes"] *= 128
-            self.assertIsNone(paged_payload(inputs, "token", flow))
+            self.assertIsNone(paged_payload(inputs, "token", flow, MetadataBudget(HTML_INPUT_LIMITS[0])))
 
     def test_request_checks_publication_and_availability_before_hashing(self):
         with TemporaryDirectory() as tmp:
@@ -134,33 +174,31 @@ class PagedFlowTests(unittest.TestCase):
                 closed=False, compiling=False, revision="accepted", bundle=object(),
                 project=project, report={"contentGatePassed": True}, paged_inputs=inputs,
                 accepted_dependencies=set(), source_stamp=source_signature(project),
-                accepted_inputs=input_fingerprint(project, []),
+                accepted_inputs=None,
             )
 
             def request(proof=inputs.proof):
                 return ReaderState.paged_flow_payload(state, proof)
 
             owner = "flow_reader.services.accepted_snapshot"
-            with (patch(f"{owner}.source_signature") as signature,
-                  patch(f"{owner}.input_fingerprint") as fingerprint):
+            with patch(f"{owner}.paged_input_records") as read_records:
                 self.assertIsNone(request("v1:" + "0" * 32))
                 self.assertIsNone(request())  # No chapter Flow metadata.
                 state.compiling = True
                 self.assertIsNone(request())
                 state.compiling = False
-                signature.assert_not_called()
-                fingerprint.assert_not_called()
+                read_records.assert_not_called()
 
             data = json.dumps(chapter())
             flow.path.write_text(data)
 
-            def fingerprint(project, dependencies, *, limits):
+            def read_records(project, dependencies, stamp, budget):
                 self.assertFalse(state.lock.locked())
                 self.assertFalse(state._flow_lock.locked())
-                self.assertEqual(limits, HTML_INPUT_LIMITS)
-                return input_fingerprint(project, dependencies, limits=limits)
+                self.assertLess(budget.remaining, HTML_INPUT_LIMITS[0])
+                return paged_input_records(project, dependencies, stamp, budget)
 
-            with patch(f"{owner}.input_fingerprint", side_effect=fingerprint):
+            with patch(f"{owner}.paged_input_records", side_effect=read_records):
                 self.assertIsNotNone(request())
             for replacement in ("delete", "replace", "publish"):
                 with self.subTest(replacement=replacement):
@@ -175,14 +213,14 @@ class PagedFlowTests(unittest.TestCase):
                             new_flow = flow.path.with_suffix(".tmp")
                             new_flow.write_text(data + " ")
                             new_flow.replace(flow.path)
-                        return fingerprint(*args, **kwargs)
+                        return read_records(*args, **kwargs)
 
-                    with patch(f"{owner}.input_fingerprint", side_effect=supersede):
+                    with patch(f"{owner}.paged_input_records", side_effect=supersede):
                         self.assertIsNone(request())
                     state.paged_inputs = inputs
 
             flow.path.write_text(data)
-            with patch(f"{owner}.input_fingerprint", side_effect=ValueError):
+            with patch(f"{owner}.paged_input_records", side_effect=ValueError):
                 self.assertIsNone(request())
             # The accepted contents remain stale even when the dependency set stays fixed.
             entry.write_bytes(b"= Replaced\n")
@@ -195,29 +233,19 @@ class PagedFlowTests(unittest.TestCase):
             packages = root / "packages"
             packages.mkdir()
             output = root / "output"
-            # Exercise ReaderState.compile and its normal acceptance path, using
-            # the injected HTML executor to make the source read deterministic.
-            def execute(request):
-                artifact = b"<html><body><p>" + entry.read_bytes().strip() + b"</p></body></html>"
-                return CompileResult(0, "", artifact, (str(entry),), 0.01)
-
-            project = Project(root, Path(entry.name), packages, compiler="missing", execute=execute)
+            executor = AuditedFixture(entry)
+            project = Project(root, Path(entry.name), packages, compiler="missing", execute=executor)
             with patch.dict(os.environ, {"TYPST_FONT_PATHS": ""}):
                 state = ReaderState(project, output, "", False, source_map_retry_delay=60)
                 state.paged_flow_enabled = True
                 self.addCleanup(state.close)
                 state.flow.path.parent.mkdir()
                 state.flow.path.write_text(json.dumps(chapter()))
-                original = accepted(project, [entry])
 
                 load_result = state.load_result
 
                 def replace_before_publication(stamp, **kwargs):
-                    info = entry.stat()
-                    replacement = root / "replacement.typ"
-                    replacement.write_bytes(b"= Replaced\n")
-                    os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
-                    replacement.replace(entry)
+                    replace_same_metadata(entry, b"= Replaced\n")
                     self.assertEqual(source_signature(project, [entry]), stamp)
                     return load_result(stamp, **kwargs)
 
@@ -227,7 +255,6 @@ class PagedFlowTests(unittest.TestCase):
                 self.assertIn(b"Original", state.document)
                 self.assertIsNone(state.paged_inputs)
                 changed = accepted(project, [entry])
-                self.assertNotEqual(original.proof, changed.proof)
                 self.assertIsNone(state.paged_flow_payload(changed.proof))
 
                 def restore():
@@ -236,20 +263,29 @@ class PagedFlowTests(unittest.TestCase):
                     restored.paged_flow_enabled = True
                     return restored, restored.try_restore_snapshot()
 
-                self.assertFalse(restore()[1])
+                before_recompile, ok = restore()
+                self.assertTrue(ok)
+                self.assertIn(b"Original", before_recompile.document)
+                self.assertIsNone(before_recompile.paged_inputs)
                 state.compile()
-                self.assertEqual(state.paged_inputs, changed)
+                current = state.paged_inputs
+                self.assertIsNotNone(current)
+                self.assertEqual(current.proof, changed.proof)
                 self.assertIsNotNone(state.paged_flow_payload(changed.proof))
                 restored, ok = restore()
                 self.assertTrue(ok)
-                self.assertEqual(restored.paged_inputs, changed)
+                self.assertEqual(restored.paged_inputs, current)
                 meta_path = output / "snapshot-meta.json"
                 meta = json.loads(meta_path.read_text())
-                del meta["pagedInputFingerprint"]
-                meta_path.write_text(json.dumps(meta))
-                legacy, ok = restore()
-                self.assertTrue(ok)
-                self.assertIsNone(legacy.paged_inputs)
+                for legacy_fingerprint in (None, "a" * 64):
+                    if legacy_fingerprint is None:
+                        del meta["pagedInputFingerprint"]
+                    else:
+                        meta["pagedInputFingerprint"] = legacy_fingerprint
+                    meta_path.write_text(json.dumps(meta))
+                    legacy, ok = restore()
+                    self.assertTrue(ok)
+                    self.assertIsNone(legacy.paged_inputs)
 
     def test_matching_request_bounds_metadata_and_font_enumeration_before_bytes(self):
         for scan in ("parent", "fonts"):
@@ -278,18 +314,106 @@ class PagedFlowTests(unittest.TestCase):
                     closed=False, compiling=False, revision="accepted", bundle=object(),
                     project=project, report={"contentGatePassed": True}, paged_inputs=inputs,
                     accepted_dependencies={str(entry)}, source_stamp=source_signature(project, [entry]),
-                    accepted_inputs=input_fingerprint(project, [entry]),
+                    accepted_inputs=None,
                 )
-                owner = "flow_reader.services.accepted_snapshot"
                 with (patch("flow_reader.server.state.HTML_INPUT_LIMITS", (8, 1024)),
-                      patch(f"{owner}.input_fingerprint") as fingerprint):
+                      patch("flow_reader.compiler.inputs.read_bounded_input") as read):
                     self.assertIsNone(ReaderState.paged_flow_payload(state, inputs.proof))
-                    fingerprint.assert_not_called()
+                    read.assert_not_called()
+
+    def test_font_roots_charge_resolve_and_directory_probe(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            first, second = root / "first.otf", root / "second.otf"
+            first.touch()
+            second.touch()
+            entry, project = self.set_up_project(root)
+            project.compiler = None
+            project.fonts = (first, second)
+            probes = []
+            probe = MetadataBudget.probe
+
+            def record(budget, operation, *args, **kwargs):
+                probes.append((operation.__name__, operation.__self__, budget.remaining))
+                return probe(budget, operation, *args, **kwargs)
+
+            # Two resolves and one root classification exhaust the shared budget.
+            with patch.object(MetadataBudget, "probe", record):
+                with self.assertRaisesRegex(ValueError, "metadata scan"):
+                    source_signature(project, [entry], budget=MetadataBudget(3), font_files=set())
+            self.assertEqual(probes, [("resolve", first, 3), ("resolve", second, 2),
+                                      ("is_dir", first, 1), ("is_dir", second, 0)])
 
     def test_bounded_snapshot_fingerprint_rejects_oversized_inputs(self):
         with TemporaryDirectory() as tmp:
             entry, project = self.set_up_project(Path(tmp))
+            stamp = source_signature(project, [entry])
             with self.assertRaisesRegex(ValueError, "oversized compiler input"):
-                input_fingerprint(project, [entry], limits=(1, 2))
+                paged_input_records(project, [entry], stamp, MetadataBudget(1024), limits=(1, 2))
             with self.assertRaisesRegex(ValueError, "Too many accepted compiler inputs"):
-                input_fingerprint(project, [entry], limits=(0, 100))
+                paged_input_records(project, [entry], stamp, MetadataBudget(1024), limits=(0, 100))
+
+    def test_font_bytes_invalidate_paged_flow_with_unchanged_metadata(self):
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {"TYPST_FONT_PATHS": ""}):
+            root = Path(tmp).resolve()
+            entry, _ = self.set_up_project(root)
+            font = root / "configured.otf"
+            font.write_bytes(b"first font")
+            packages = root / "packages"
+            packages.mkdir()
+            executor = AuditedFixture(entry, font)
+            project = Project(root, Path(entry.name), packages, fonts=(font,),
+                              compiler="missing", execute=executor)
+            state = ReaderState(project, root / "output", "", False, source_map_retry_delay=60)
+            self.addCleanup(state.close)
+            state.paged_flow_enabled = True
+            state.flow.path.parent.mkdir()
+            state.flow.path.write_text(json.dumps(chapter()))
+
+            state.compile()
+            self.assertTrue(state.report["contentGatePassed"], state.report)
+            proof = state.paged_inputs.proof
+            self.assertIsNotNone(state.paged_flow_payload(proof))
+            stamp = state.source_stamp
+            executor.evidence = {
+                "files": {str(entry): digest_record(entry.read_bytes())},
+                "fonts": {str(font): digest_record(font.read_bytes())},
+            }
+            replace_same_metadata(font, b"other font")
+            self.assertEqual(source_signature(project, state.dependencies), stamp)
+            self.assertIsNone(state.paged_flow_payload(proof))
+            state.compile()
+            self.assertTrue(state.report["contentGatePassed"], state.report)
+            self.assertIsNone(state.paged_inputs)
+
+    def test_missing_malformed_or_unreadable_evidence_preserves_html_publication(self):
+        for failure in ("missing", "malformed", "read-error", "budget"):
+            with self.subTest(failure=failure), TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                entry, _ = self.set_up_project(root)
+                packages = root / "packages"
+                packages.mkdir()
+                executor = AuditedFixture(entry)
+                if failure == "missing":
+                    executor.capture = False
+                elif failure == "malformed":
+                    executor.evidence = {"files": {}, "fonts": {}}
+                project = Project(root, Path(entry.name), packages, compiler="missing", execute=executor)
+                state = ReaderState(project, root / "output", "", False, source_map_retry_delay=60)
+                self.addCleanup(state.close)
+                state.paged_flow_enabled = True
+                read = "flow_reader.compiler.inputs.read_bounded_input"
+                error = OSError("fixture read failure") if failure == "read-error" else None
+                limits = (8, 2) if failure == "budget" else HTML_INPUT_LIMITS
+                with (patch(read, wraps=read_bounded_input, side_effect=error) as bounded_read,
+                      patch("flow_reader.services.paged_flow.HTML_INPUT_LIMITS", limits)):
+                    state.compile()
+                    if failure == "read-error":
+                        bounded_read.assert_called_once()
+                    else:
+                        bounded_read.assert_not_called()
+                self.assertTrue(state.report["contentGatePassed"], state.report)
+                self.assertIn(b"Original", state.document)
+                self.assertIsNone(state.paged_inputs)
+                self.assertNotIn("pagedInputFingerprint", json.loads(
+                    (state.output / "snapshot-meta.json").read_bytes()))

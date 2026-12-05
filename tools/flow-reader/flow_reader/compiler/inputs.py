@@ -3,19 +3,35 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
+HTML_INPUT_LIMITS = (1024, 32 * 1024 * 1024)
+MAX_EVIDENCE_PATH = 4096
+FONT_SUFFIXES = {".ttf", ".otf", ".ttc", ".otc"}
 
 
-def read_bounded_input(path, remaining):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-        before = os.fstat(stream.fileno())
+class MetadataBudget:
+    def __init__(self, entries):
+        self.remaining = entries
+
+    def probe(self, operation, *args, **kwargs):
+        if self.remaining <= 0:
+            raise ValueError("Compiler metadata scan exceeds the entry limit")
+        self.remaining -= 1
+        return operation(*args, **kwargs)
+
+
+def read_bounded_input(path, remaining, probe):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(probe(os.open, path, flags), "rb") as stream:
+        before = probe(os.fstat, stream.fileno())
         if not stat.S_ISREG(before.st_mode) or before.st_size > remaining:
             raise ValueError("Unsupported or oversized compiler input")
-        raw = stream.read(before.st_size + 1)
-        after = os.fstat(stream.fileno())
+        raw = stream.read(before.st_size)
+        after = probe(os.fstat, stream.fileno())
         if len(raw) != before.st_size or executable_identity(before) != executable_identity(after):
             raise ValueError("Compiler input changed during read")
         return raw
@@ -32,23 +48,72 @@ def _input_paths(project, dependencies, max_files=None):
     return paths
 
 
-def bounded_inputs(project, dependencies, limits):
+def paged_input_records(project, dependencies, source_stamp, budget, *, limits=HTML_INPUT_LIMITS):
+    """Check known metadata and read source and configured font bytes once."""
     max_files, remaining = limits
-    for path in sorted(_input_paths(project, dependencies, max_files)):
-        canonical = path.resolve(strict=True)
-        raw = read_bounded_input(canonical, remaining)
-        remaining -= len(raw)
-        yield path, canonical, raw
+    paths = _input_paths(project, dependencies, max_files)
+    fonts = set()
+    if source_signature(project, dependencies, budget=budget, font_files=fonts) != source_stamp:
+        raise ValueError("Compiler metadata changed since publication")
+    if len(paths) + len(fonts) > max_files:
+        raise ValueError("Too many accepted compiler inputs")
+    records = {"files": {}, "fonts": {}}
+    for kind, names in (("files", paths), ("fonts", fonts)):
+        for name in sorted(names):
+            if len(os.fsencode(name)) > MAX_EVIDENCE_PATH:
+                raise ValueError("Compiler input path exceeds the evidence limit")
+            resolved = budget.probe(name.resolve, strict=True)
+            key = str(resolved if kind == "files" else name)
+            if key in records[kind]:
+                continue
+            raw = read_bounded_input(resolved, remaining, budget.probe)
+            remaining -= len(raw)
+            records[kind][key] = (raw, hashlib.sha256(raw).hexdigest())
+    return records
 
 
-def input_fingerprint(project, dependencies, *, overrides=None, limits=None):
+def evidence_fingerprint(evidence, dependency_paths=None):
+    """Hash canonical file and font digest records from the compiler or disk."""
+    if not isinstance(evidence, dict) or evidence.keys() != {"files", "fonts"}:
+        return None
+    if dependency_paths is not None and (
+            not isinstance(evidence["files"], dict) or evidence["files"].keys() != dependency_paths.keys()):
+        return None
+    canonical = {}
+    files, remaining = HTML_INPUT_LIMITS
+    for kind, records in evidence.items():
+        if not isinstance(records, dict) or len(records) > files:
+            return None
+        files -= len(records)
+        mapped = canonical[kind] = {}
+        for name, pair in records.items():
+            if (not isinstance(name, str) or len(name.encode("utf-8", errors="surrogatepass")) > MAX_EVIDENCE_PATH
+                    or not Path(name).is_absolute() or not isinstance(pair, (list, tuple))
+                    or len(pair) != 2):
+                return None
+            size, digest = pair
+            if (type(size) is not int or not 0 <= size <= remaining
+                    or not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest)):
+                return None
+            if kind == "files" and dependency_paths is not None:
+                name = dependency_paths[name]
+            remaining -= size
+            if mapped.setdefault(name, (size, digest)) != (size, digest):
+                return None
+    encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()
+    return "v1:" + hashlib.sha256(encoded).hexdigest()
+
+
+def disk_evidence_fingerprint(records):
+    return evidence_fingerprint({
+        kind: {name: (len(raw), digest) for name, (raw, digest) in values.items()}
+        for kind, values in records.items()
+    })
+
+
+def input_fingerprint(project, dependencies, *, overrides=None):
     """Content changes count as edits; compiler binaries and mtimes do not."""
     result = hashlib.sha256()
-    if limits is not None:
-        for path, _, raw in bounded_inputs(project, dependencies, limits):
-            result.update(str(path).encode())
-            result.update(raw)
-        return result.hexdigest()
     resolved_overrides = (
         {Path(path).resolve(): content for path, content in overrides.items()}
         if overrides
@@ -108,36 +173,41 @@ def shadow_sources(root, destination, sources):
     link_untouched(root, destination)
 
 
-def compiler_fonts(root, fonts, *, max_paths=None):
+def compiler_fonts(root, fonts, *, probe=None):
     """Resolve Typst's explicit font paths, or its inherited paths when absent."""
     inherited = os.environ.get("TYPST_FONT_PATHS", "")
-    paths = fonts or tuple(Path(path) for path in inherited.split(os.pathsep) if path)
-    if max_paths is not None and len(paths) > max_paths:
-        raise ValueError("Too many compiler font roots")
-    return tuple((root / font).resolve() for font in paths)
+    paths = fonts or (Path(path) for path in inherited.split(os.pathsep) if path)
+    if probe is None:
+        return tuple((root / font).resolve() for font in paths)
+    return tuple(probe((root / font).resolve, strict=True) for font in paths)
+
+
+def compiler_executable(executable, probe):
+    # Match which() for POSIX executables while charging each PATH candidate.
+    name = str(Path(executable).expanduser())
+    if os.path.dirname(name):
+        candidates = (name,)
+    else:
+        candidates = (os.path.join(folder, name) for folder in os.get_exec_path())
+    for candidate in candidates:
+        if probe(os.access, candidate, os.F_OK | os.X_OK) and not probe(os.path.isdir, candidate):
+            return probe(Path(candidate).resolve, strict=True)
+    return None
 
 
 def executable_identity(stat):
     return (stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size)
 
 
-def source_signature(project, dependencies=(), *, max_entries=None):
+def source_signature(project, dependencies=(), *, budget=None, font_files=None):
     """Stat compiler inputs; never recursively enumerate the user's project."""
     result = []
-    paths = _input_paths(project, dependencies, max_entries)
-    remaining = max_entries
-
-    def charge():
-        nonlocal remaining
-        if remaining is not None:
-            if remaining <= 0:
-                raise ValueError("Compiler metadata scan exceeds the entry limit")
-            remaining -= 1
+    paths = _input_paths(project, dependencies)
+    probe = budget.probe if budget else lambda operation, *args, **kw: operation(*args, **kw)
 
     def directory_entries(path):
-        with os.scandir(path) as entries:
-            for entry in entries:
-                charge()
+        with probe(os.scandir, path) as entries:
+            while (entry := probe(next, entries, None)) is not None:
                 yield entry
 
     executables = set()
@@ -145,35 +215,46 @@ def source_signature(project, dependencies=(), *, max_entries=None):
         project.compiler,
         getattr(project, "engine", None) or os.environ.get("FLOW_TEST_ENGINE") or os.environ.get("FLOW_ENGINE_PATH"),
     ):
-        if executable and (resolved := shutil.which(str(Path(executable).expanduser()))):
-            executables.add(Path(resolved).resolve())
+        if executable:
+            if budget:
+                resolved = compiler_executable(executable, probe)
+            else:
+                name = shutil.which(str(Path(executable).expanduser()))
+                resolved = Path(name).resolve() if name else None
+            if resolved is not None:
+                executables.add(resolved)
     paths.update(executables)
     # Fonts are not included in Typst's dependency JSON. Enumerate only the
-    # explicitly configured font roots, pruning ignored folders before descent.
-    for root in compiler_fonts(project.root, project.fonts, max_paths=max_entries):
+    # explicitly configured font roots.
+    for root in compiler_fonts(project.root, project.fonts, probe=probe if budget else None):
         paths.add(root)
-        folders = [root] if root.is_dir() else []
+        folders = [root] if probe(root.is_dir) else []
+        if font_files is not None and not folders:
+            font_files.add(root)  # Typst accepts any extension for explicit files.
         while folders:
-            charge()
             folder = folders.pop()
             try:
                 for entry in directory_entries(folder):
-                    if entry.is_dir():
-                        if not entry.name.startswith(".") and not entry.is_symlink():
+                    if probe(entry.is_dir):
+                        if not entry.name.startswith(".") and not probe(entry.is_symlink):
                             folders.append(Path(entry.path))
-                    elif Path(entry.name).suffix.lower() in {".ttf", ".otf", ".ttc", ".otc"}:
+                        elif font_files is not None:
+                            # The compiler may follow or index these directories.
+                            raise ValueError("Unverified configured font directory")
+                    elif Path(entry.name).suffix.lower() in FONT_SUFFIXES:
                         paths.add(Path(entry.path))
+                        if font_files is not None:
+                            font_files.add(Path(entry.path))
             except OSError:
-                if max_entries is not None:
+                if budget is not None:
                     raise
     # Directory entry names detect newly created imports. Metadata-only changes
     # (for example a File Provider timestamp update) are not new compiler input.
     # Enumerate only known parents, without opening their children's contents.
     paths.update(path.parent for path in list(paths))
     for path in paths:
-        charge()
         try:
-            info = path.stat()
+            info = probe(path.stat)
             if path in executables:
                 result.append((str(path), "executable", executable_identity(info)))
             elif stat.S_ISDIR(info.st_mode):

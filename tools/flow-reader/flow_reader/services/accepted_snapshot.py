@@ -2,7 +2,9 @@
 
 from dataclasses import dataclass
 
-from flow_reader.compiler.inputs import input_fingerprint, source_signature
+from flow_reader.compiler.inputs import (
+    disk_evidence_fingerprint, input_fingerprint, paged_input_records, source_signature,
+)
 from flow_reader.document.sections import SectionBundle
 
 
@@ -27,9 +29,14 @@ class AcceptedSnapshot:
     def matches_publication(self, state):
         return self.revision == state.revision and not state.compiling
 
-    def current(self, state, *, limits=None):
-        """Check the original revision and inputs, optionally bounding on-demand work."""
+    def current(self, state):
+        """Check the original revision and saved inputs."""
         return (self.matches_publication(state)
-                and self.source_stamp == source_signature(
-                    state.project, self.dependencies, max_entries=limits[0] if limits else None)
-                and self.inputs == input_fingerprint(state.project, self.dependencies, limits=limits))
+                and self.source_stamp == source_signature(state.project, self.dependencies)
+                and self.inputs == input_fingerprint(state.project, self.dependencies))
+
+    def paged_current(self, state, fingerprint, budget):
+        """Recheck compiler evidence, including font bytes, within the request budget."""
+        return (self.matches_publication(state)
+                and fingerprint == disk_evidence_fingerprint(paged_input_records(
+                    state.project, self.dependencies, self.source_stamp, budget)))

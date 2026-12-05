@@ -5,7 +5,7 @@
 //! cleanup, `comemo` generation eviction, and optional fused in-memory HTML
 //! normalization and content auditing via `tinymist-reader-html`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -17,6 +17,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
 use tinymist::world::base::args::{CompileFontArgs, CompilePackageArgs};
+use tinymist::world::base::debug_loc::DataSource;
 use tinymist::world::base::{CompilationTask, EntryState, ShadowApi};
 use tinymist::world::font::FontResolverImpl;
 use tinymist::world::package::RegistryPathMapper;
@@ -44,6 +45,7 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "compile",
     "compile-and-audit",
     "compile-source-map",
+    "compile-and-audit-input-evidence",
     "ping",
     "evict",
 ];
@@ -59,6 +61,11 @@ const MAX_HASHED_WORKSPACE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Maximum `comemo` age retained across sequential requests.
 const COMEMO_EVICT_MAX_AGE: usize = 2;
+
+const MAX_EVIDENCE_FILES: usize = 1024;
+const MAX_EVIDENCE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_EVIDENCE_PATH: usize = 4096;
+const MAX_EVIDENCE_PATH_BYTES: usize = 1024 * 1024;
 
 /// Flow Reader resident incremental compiler (`reader-compile-v1`).
 #[derive(Debug, Clone, clap::Parser)]
@@ -119,6 +126,7 @@ enum DaemonRequest {
     },
     Compile(Box<CompileJobRequest>),
     CompileAndAudit(Box<CompileJobRequest>),
+    CompileAndAuditInputEvidence(Box<CompileJobRequest>),
     CompileSourceMap(Box<CompileJobRequest>),
 }
 
@@ -169,6 +177,7 @@ struct SourceMapRequest {
 enum CompileMode {
     Plain,
     Audit,
+    AuditWithEvidence,
     SourceMap,
 }
 
@@ -182,6 +191,14 @@ struct OverlaySpec {
     content_base64: Option<String>,
     #[serde(default)]
     content_path: Option<PathBuf>,
+}
+
+type InputDigests = BTreeMap<String, (usize, String)>;
+
+#[derive(Debug, Default, Serialize)]
+struct InputEvidence {
+    files: InputDigests,
+    fonts: InputDigests,
 }
 
 #[derive(Debug, Serialize)]
@@ -200,6 +217,8 @@ struct DaemonResponse {
     stderr: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dependencies: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_evidence: Option<InputEvidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
     compile_millis: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -226,6 +245,7 @@ impl DaemonResponse {
             returncode: None,
             stderr: None,
             dependencies: None,
+            input_evidence: None,
             compile_millis: None,
             audit_millis: None,
             revision: None,
@@ -473,6 +493,7 @@ impl ResidentCompilerServer {
                     returncode: None,
                     stderr: None,
                     dependencies: None,
+                    input_evidence: None,
                     compile_millis: None,
                     audit_millis: None,
                     revision: None,
@@ -493,6 +514,7 @@ impl ResidentCompilerServer {
                     returncode: None,
                     stderr: None,
                     dependencies: None,
+                    input_evidence: None,
                     compile_millis: None,
                     audit_millis: None,
                     revision: None,
@@ -504,6 +526,9 @@ impl ResidentCompilerServer {
             }
             DaemonRequest::Compile(req) => self.execute_job(*req, CompileMode::Plain),
             DaemonRequest::CompileAndAudit(req) => self.execute_job(*req, CompileMode::Audit),
+            DaemonRequest::CompileAndAuditInputEvidence(req) => {
+                self.execute_job(*req, CompileMode::AuditWithEvidence)
+            }
             DaemonRequest::CompileSourceMap(req) => self.execute_job(*req, CompileMode::SourceMap),
         }
     }
@@ -538,7 +563,7 @@ impl ResidentCompilerServer {
             "pdf" => false,
             other => bail!("unsupported compiler target: {other}"),
         };
-        let fuse_audit = mode == CompileMode::Audit;
+        let fuse_audit = matches!(mode, CompileMode::Audit | CompileMode::AuditWithEvidence);
         let source_map = mode == CompileMode::SourceMap;
         ensure!(
             mode == CompileMode::Plain || html_target,
@@ -653,7 +678,7 @@ impl ResidentCompilerServer {
             .as_ref()
             .filter(|_| fuse_audit && prepared_overlays.is_empty() && !req.validate_only);
         let mut preliminary = None;
-        let (ok, diagnostics, raw_html_or_pdf, depended_paths) = {
+        let (ok, diagnostics, raw_html_or_pdf, depended_paths, input_evidence) = {
             let mut guard = ShadowCleanupGuard::new(&mut slot.universe);
             if let Some(source_text) = &req.source {
                 guard.map(
@@ -698,6 +723,11 @@ impl ResidentCompilerServer {
                         .and_then(|doc| typst_pdf::pdf(&doc, &options).map(EitherArtifact::Pdf))
                 };
 
+            let input_evidence = if mode == CompileMode::AuditWithEvidence && output.is_ok() {
+                collect_input_evidence(&world, &wrapper_path, &slot.key.font_key.font_paths)
+            } else {
+                None
+            };
             let depended = world
                 .depended_fs_paths()
                 .into_iter()
@@ -706,10 +736,10 @@ impl ResidentCompilerServer {
                 .collect::<Vec<_>>();
 
             match output {
-                Ok(artifact) => (true, diagnostics, Some(artifact), depended),
+                Ok(artifact) => (true, diagnostics, Some(artifact), depended, input_evidence),
                 Err(errors) => {
                     append_diagnostics(&mut diagnostics, "error", &errors);
-                    (false, diagnostics, None, depended)
+                    (false, diagnostics, None, depended, None)
                 }
             }
         };
@@ -741,6 +771,7 @@ impl ResidentCompilerServer {
                 returncode: Some(1),
                 stderr: Some(diagnostics),
                 dependencies: Some(dep_strings),
+                input_evidence: None,
                 compile_millis: Some(compile_millis),
                 audit_millis: None,
                 revision: None,
@@ -786,6 +817,7 @@ impl ResidentCompilerServer {
                 returncode: Some(0),
                 stderr: Some(diagnostics),
                 dependencies: Some(dep_strings),
+                input_evidence,
                 compile_millis: Some(compile_millis),
                 audit_millis: Some(audit_millis),
                 revision: Some(audited.revision),
@@ -821,6 +853,7 @@ impl ResidentCompilerServer {
                 returncode: Some(0),
                 stderr: Some(diagnostics),
                 dependencies: Some(dep_strings),
+                input_evidence: None,
                 compile_millis: Some(compile_millis),
                 audit_millis: extract_millis,
                 revision: None,
@@ -831,6 +864,76 @@ impl ResidentCompilerServer {
             })
         }
     }
+}
+
+/// Collect from the compiled world's resident caches while its shadows are mapped.
+fn collect_input_evidence(
+    world: &TypstSystemWorld,
+    wrapper: &Path,
+    font_roots: &[PathBuf],
+) -> Option<InputEvidence> {
+    let mut evidence = InputEvidence::default();
+    let mut remaining = MAX_EVIDENCE_BYTES;
+    let mut remaining_paths = MAX_EVIDENCE_PATH_BYTES;
+    let ids = world.depended_files();
+    if ids.len() > MAX_EVIDENCE_FILES + 1 || font_roots.len() > MAX_EVIDENCE_FILES {
+        return None;
+    }
+
+    let mut record = |digests: &mut InputDigests, path: &Path, bytes: &[u8]| -> Option<()> {
+        let name = path
+            .to_str()
+            .filter(|name| name.len() <= MAX_EVIDENCE_PATH)?;
+        remaining = remaining.checked_sub(bytes.len())?;
+        remaining_paths = remaining_paths.checked_sub(name.len())?;
+        let digest = (bytes.len(), sha256_hex(bytes));
+        if let Some(previous) = digests.insert(name.to_owned(), digest.clone())
+            && previous != digest
+        {
+            return None;
+        }
+        Some(())
+    };
+
+    for id in ids {
+        let path = world.path_for_id(id).ok()?.to_err().ok()?;
+        if id == world.main() && path == wrapper {
+            continue;
+        }
+        // Both Source and file reads share this VFS byte entry. This retains
+        // raw bytes (including a BOM), cached package bytes and shadow input.
+        let bytes = world.vfs().read(id).ok()?;
+        record(&mut evidence.files, &path, bytes.as_slice())?;
+    }
+    if evidence.files.len() > MAX_EVIDENCE_FILES {
+        return None;
+    }
+    if !font_roots.is_empty() {
+        let resolver = &world.font_resolver;
+        if resolver.len() > MAX_EVIDENCE_FILES {
+            return None;
+        }
+        for (info, slot) in resolver.fonts() {
+            let Some(DataSource::Fs(source)) = slot.description.as_deref() else {
+                continue;
+            };
+            let path = Path::new(&source.path);
+            if !font_roots.iter().any(|root| path.starts_with(root)) {
+                continue;
+            }
+            // Loading another face now would only attest to a post-compile
+            // read. Require the indexed face and loaded bytes to agree.
+            let font = slot.get_uninitialized().flatten()?;
+            if font.info() != info {
+                return None;
+            }
+            record(&mut evidence.fonts, path, font.data().as_slice())?;
+            if evidence.files.len() + evidence.fonts.len() > MAX_EVIDENCE_FILES {
+                return None;
+            }
+        }
+    }
+    Some(evidence)
 }
 
 const PRELIMINARY_ATTRIBUTE: &str = "data-flow-preliminary-source";
@@ -1269,6 +1372,88 @@ mod tests {
         ])
         .unwrap();
         assert!(!serve.is_capability_only());
+    }
+
+    #[test]
+    fn audited_input_evidence_uses_shadow_and_resident_package_bytes() {
+        let base = temp_workspace("input-evidence");
+        let root = base.join("root");
+        let packages = base.join("packages");
+        let main = root.join("main.typ");
+        let package = packages.join("local/fixture/0.1.0");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            package.join("typst.toml"),
+            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nentrypoint = \"lib.typ\"\n",
+        )
+        .unwrap();
+        let lib = package.join("lib.typ");
+        let old = b"Cached package.";
+        let new = b"Edited package.";
+        fs::write(&lib, old).unwrap();
+        fs::write(&main, "#include \"@local/fixture:0.1.0\"").unwrap();
+
+        let output = base.join("out/doc.html");
+        let mut request = serde_json::json!({
+            "op": "compile-and-audit-input-evidence",
+            "root": root,
+            "packagePath": packages,
+            "target": "html",
+            "source": "#include \"/main.typ\"",
+            "normalizedOutputPath": output,
+        });
+        let mut server = ResidentCompilerServer::new(2, 4096);
+        let evidence = |response: DaemonResponse| {
+            assert_eq!(response.returncode, Some(0), "{response:?}");
+            assert!(response.audit_report.unwrap().content_gate_passed);
+            response.input_evidence.expect("compiled input evidence")
+        };
+        // The second job establishes the normal resident metadata baseline.
+        evidence(server.handle_line(&request.to_string()));
+        let before = evidence(server.handle_line(&request.to_string()));
+        let lib_key = lib.to_str().unwrap();
+        assert_eq!(before.files[lib_key], (old.len(), sha256_hex(old)));
+        assert!(
+            before
+                .files
+                .keys()
+                .all(|path| !path.ends_with(RESIDENT_WRAPPER_NAME))
+        );
+
+        let mut file = fs::File::options().write(true).open(&lib).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        file.write_all(new).unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        drop(file);
+        let warm = evidence(server.handle_line(&request.to_string()));
+        assert_eq!(warm.files[lib_key], before.files[lib_key]);
+        assert!(
+            fs::read_to_string(&output)
+                .unwrap()
+                .contains("Cached package.")
+        );
+
+        let shadow = "Shadow source.";
+        request["overlays"] = serde_json::json!([{"path": "main.typ", "content": shadow}]);
+        let overlay = evidence(server.handle_line(&request.to_string()));
+        assert_eq!(
+            overlay.files[main.to_str().unwrap()],
+            (shadow.len(), sha256_hex(shadow.as_bytes()))
+        );
+        assert!(!overlay.files.contains_key(lib_key));
+        assert!(fs::read_to_string(&output).unwrap().contains(shadow));
+
+        server.evict_all();
+        request.as_object_mut().unwrap().remove("overlays");
+        let fresh = evidence(server.handle_line(&request.to_string()));
+        assert_eq!(fresh.files[lib_key], (new.len(), sha256_hex(new)));
+        assert!(
+            fs::read_to_string(&output)
+                .unwrap()
+                .contains("Edited package.")
+        );
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

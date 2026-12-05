@@ -10,7 +10,9 @@ import threading
 import time
 from flow_reader.compiler.build import compile_document_source_map, compile_project
 from flow_reader.compiler.execution import CompileCancellation, CompileCancelled, local_compile
-from flow_reader.compiler.inputs import artifact_signature, input_fingerprint, source_signature
+from flow_reader.compiler.inputs import (
+    HTML_INPUT_LIMITS, MetadataBudget, artifact_signature, input_fingerprint, source_signature,
+)
 from flow_reader.compiler.project import document_identity
 from flow_reader.compiler.source_map import SourceCarrierCache
 from flow_reader.document.sections import BodyIndex, attach_source_map, split_document
@@ -25,7 +27,7 @@ from flow_reader.services.edit_location import SharedEditLocation
 from flow_reader.services.source_history import source_snapshots
 from flow_reader.services.source_mapping import edit_location
 from flow_reader.services.accepted_snapshot import AcceptedSnapshot
-from flow_reader.services.paged_flow import HTML_INPUT_LIMITS, accepted_paged_inputs, paged_payload
+from flow_reader.services.paged_flow import accepted_paged_inputs, paged_payload
 from flow_reader.services.chapter_flow import ChapterFlowStore, resolve_flow_map
 from flow_reader.services.cross_project_refs import CatalogAvailability, PreviewImportCache
 from flow_reader.services.html_kernel import resolve_kernel
@@ -290,7 +292,7 @@ class ReaderState:
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
-    def load_result(self, source_stamp, *, dependencies=None, persisted=None, compiled_inputs=None):
+    def load_result(self, source_stamp, *, dependencies=None, persisted=None, paged_fingerprint=None):
         active_deps = self.dependencies if dependencies is None else set(dependencies)
         report = json.loads((self.output / "report.json").read_text())
         accepted = report["exitCode"] == 0 and (report["contentGatePassed"] or self.allow_incomplete)
@@ -303,8 +305,7 @@ class ReaderState:
             report["revision"] = hashlib.sha256(
                 (report["revision"] + json.dumps(source_stamp)).encode()).hexdigest()
             document = (self.output / "document.html").read_bytes()
-            inputs = compiled_inputs if compiled_inputs is not None else input_fingerprint(
-                self.project, active_deps)
+            inputs = input_fingerprint(self.project, active_deps)
             snapshot = {
                 "schemaVersion": 3,
                 "artifactDigest": self._snapshot_artifact_digest(inputs, source_stamp),
@@ -312,10 +313,11 @@ class ReaderState:
                 "documentSHA256": hashlib.sha256(document).hexdigest(),
                 "dependencies": sorted(active_deps),
             }
-            if persisted is not None and "pagedInputFingerprint" in persisted:
-                snapshot["pagedInputFingerprint"] = inputs
-            if persisted is not None and snapshot != persisted:
-                return False
+            if persisted is not None:
+                html_metadata = dict(persisted)
+                paged_fingerprint = html_metadata.pop("pagedInputFingerprint", None)
+                if snapshot != html_metadata:
+                    return False
             if source_stamp != source_signature(self.project, active_deps):
                 raise ValueError("Sources changed before Reader publication")
             if self.source_history:
@@ -346,13 +348,11 @@ class ReaderState:
             if source_stamp != source_signature(self.project, active_deps):
                 raise ValueError("Sources changed before Reader navigation publication")
             paged_inputs = None
-            # Legacy cached HTML remains readable, but only a compile that carried
-            # verified bytes into publication can establish a reusable paged proof.
-            if (self.paged_flow_enabled and report["contentGatePassed"]
-                    and (compiled_inputs is not None or "pagedInputFingerprint" in snapshot)):
-                paged_inputs = accepted_paged_inputs(self.project, active_deps, inputs)
+            if self.paged_flow_enabled and report["contentGatePassed"]:
+                paged_inputs = accepted_paged_inputs(
+                    self.project, active_deps, source_stamp, paged_fingerprint)
                 if paged_inputs is not None:
-                    snapshot["pagedInputFingerprint"] = inputs
+                    snapshot["pagedInputFingerprint"] = paged_inputs.fingerprint
         with self.lock:
             cancellation = self._cancel_source_map_recovery()
             self.report = report
@@ -545,12 +545,10 @@ class ReaderState:
     def _atomic_write_bytes(destination: Path, content: bytes):
         atomic_write_bytes(destination, content, mode=0o600, prefix=".stage-")
 
-    def _can_reuse_staged_compile(self, staged, before_signature, before_inputs):
+    def _can_reuse_staged_compile(self, staged, before_signature):
         if staged is None or not staged.report.get("contentGatePassed"):
             return False
         if staged.dependencies != self.dependencies:
-            return False
-        if before_inputs is not None and staged.expected_artifact_signature[0] != before_inputs:
             return False
         if source_signature(self.project, self.dependencies) != before_signature:
             return False
@@ -581,10 +579,9 @@ class ReaderState:
                 self.source_history.observe()
             for attempt in range(3):
                 before = source_signature(self.project, self.dependencies)
-                before_inputs = input_fingerprint(self.project, self.dependencies) if self.paged_flow_enabled else None
                 if cancellation is not None:
                     cancellation.check()
-                if attempt == 0 and self._can_reuse_staged_compile(staged, before, before_inputs):
+                if attempt == 0 and self._can_reuse_staged_compile(staged, before):
                     report = dict(staged.report)
                     report["sourceMapStatus"] = "pending"
                     timings = dict(report.get("timings") or {})
@@ -599,13 +596,15 @@ class ReaderState:
                     )
                     after = source_signature(self.project, self.dependencies)
                     self.watch_stamp = before
-                    if before != after or (before_inputs is not None and
-                                            before_inputs != input_fingerprint(self.project, self.dependencies)):
+                    if before != after:
                         raise ValueError("Sources changed during compilation; waiting for a stable save")
-                    self.load_result(after, compiled_inputs=before_inputs)
+                    self.load_result(after)
                     self.watch_stamp = after
                     break
-                report = compile_project(self.project, self.output, map_sources=False, cancellation=cancellation)
+                options = {"capture_input_evidence": True} if self.paged_flow_enabled else {}
+                report = compile_project(
+                    self.project, self.output, map_sources=False, cancellation=cancellation, **options)
+                paged_fingerprint = report.pop("pagedInputFingerprint", None)
                 if cancellation is not None:
                     cancellation.check()
                 discovered = set(report.get("dependencies", []))
@@ -628,10 +627,9 @@ class ReaderState:
                     )
                 after = source_signature(self.project, self.dependencies)
                 self.watch_stamp = before
-                if before != after or (before_inputs is not None and
-                                            before_inputs != input_fingerprint(self.project, self.dependencies)):
+                if before != after:
                     raise ValueError("Sources changed during compilation; waiting for a stable save")
-                self.load_result(after, compiled_inputs=before_inputs)
+                self.load_result(after, paged_fingerprint=paged_fingerprint)
                 self.watch_stamp = after
                 break
             else:
@@ -778,13 +776,14 @@ class ReaderState:
             token, flow = self.flow.token, self.flow.data
         if token is None:
             return None
-        data = paged_payload(inputs, token, flow)
+        budget = MetadataBudget(HTML_INPUT_LIMITS[0])
+        data = paged_payload(inputs, token, flow, budget)
         if data is None:
             return None
         # Validate the complete HTML inputs, including presentation packages,
         # after projection. Requests never read source bytes under either lock.
         try:
-            if not snapshot.current(self, limits=HTML_INPUT_LIMITS):
+            if not snapshot.paged_current(self, inputs.fingerprint, budget):
                 return None
         except (OSError, ValueError, RuntimeError):
             return None

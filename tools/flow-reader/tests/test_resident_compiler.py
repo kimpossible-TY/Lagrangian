@@ -129,6 +129,9 @@ if args[1:2] == ["serve"]:
         if body_text is None and (root / "main.typ").is_file():
             body_text = (root / "main.typ").read_text(encoding="utf-8")
         html = f"<!doctype html><html><body><p>{{body_text or 'ok'}}</p></body></html>"
+        if op not in {{"compile", "compile-and-audit"}}:
+            print(json.dumps({{"ok": False, "id": req_id, "error": "unsupported operation"}}), flush=True)
+            continue
         if op == "compile-and-audit":
             norm_path = pathlib.Path(req["normalizedOutputPath"])
             norm_path.parent.mkdir(parents=True, exist_ok=True)
@@ -227,6 +230,9 @@ class ResidentCompilerContractTests(unittest.TestCase):
                     self.assertTrue(r1["contentGatePassed"])
                     self.assertEqual(r1["revision"], r2["revision"])
                     self.assertEqual(r1["timings"]["compileExecutor"], "resident-rust")
+                    legacy = compile_project(project, out, map_sources=False, capture_input_evidence=True)
+                    self.assertTrue(legacy["contentGatePassed"])
+                    self.assertNotIn("pagedInputFingerprint", legacy)
                     pids = [line for line in pid_log.read_text().splitlines() if line.strip()]
                     self.assertEqual(len(pids), 1, "Warm worker must be reused across sequential compiles")
 

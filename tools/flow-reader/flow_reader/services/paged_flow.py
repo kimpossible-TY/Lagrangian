@@ -4,17 +4,18 @@ from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
+import re
 import struct
 
-from flow_reader.compiler.inputs import bounded_inputs
+from flow_reader.compiler.inputs import (
+    HTML_INPUT_LIMITS, MetadataBudget, disk_evidence_fingerprint, paged_input_records,
+)
 from flow_reader.compiler.packages import package_cache_root
 from flow_reader.resources import READER_ROOT
 
 MAX_INPUTS = 512
 MAX_BYTES = 8 * 1024 * 1024
 MAX_TARGETS = 256
-# Includes HTML-only inputs excluded from the common paged proof.
-HTML_INPUT_LIMITS = (1024, 32 * 1024 * 1024)
 MASK = (1 << 64) - 1
 
 
@@ -23,6 +24,7 @@ class PagedInputs:
     root: Path
     entry: str
     proof: str
+    fingerprint: str
     # Workspace path -> (extractor SHA-256, engine source proof).
     sources: dict[str, tuple[str, str]]
 
@@ -68,36 +70,35 @@ def _sip128(data):
     return f"{a ^ b ^ c ^ d:016x}{low:016x}"
 
 
-def accepted_paged_inputs(project, dependencies, expected_fingerprint):
-    """Hash only the accepted file graph, with canonical project and entry."""
+def accepted_paged_inputs(project, dependencies, source_stamp, fingerprint):
+    """Project the saved bytes only after they match the compiler's evidence."""
+    if not isinstance(fingerprint, str) or not re.fullmatch(r"v1:[a-f0-9]{64}", fingerprint):
+        return None
+    budget = MetadataBudget(HTML_INPUT_LIMITS[0])
     try:
-        root = project.root.resolve(strict=True)
-        entry = (root / project.entry).resolve(strict=True)
-        packages = project.packages.resolve()
-        package_cache = package_cache_root()
+        root = budget.probe(project.root.resolve, strict=True)
+        entry = budget.probe((root / project.entry).resolve, strict=True)
+        packages = budget.probe(project.packages.resolve)
+        package_cache = budget.probe(package_cache_root)
         if not entry.is_relative_to(root):
             return None
-        # The HTML compiler unconditionally adds these presentation packages
-        # through apply-reader. They remain in the HTML snapshot freshness check.
-        # The paged proof still binds every package its own compiler reads.
+        # These HTML presentation packages stay in the freshness fingerprint.
         adapters = READER_ROOT / "packages"
-        wrapper_inputs = tuple(path.resolve() for path in (
+        wrapper_inputs = tuple(budget.probe(path.resolve) for path in (
             adapters / "local/flow-reader/0.1.0",
             adapters / "local/flow-inputs/0.1.0",
             adapters / "preview/mannot/0.4.0",
             package_cache / "preview/tiptoe/0.4.0",
         ))
-        files = {}
-        fingerprint = hashlib.sha256()
-        for name, path, raw in bounded_inputs(project, dependencies, HTML_INPUT_LIMITS):
-            fingerprint.update(str(name).encode())
-            fingerprint.update(raw)
-            if path.is_relative_to(root) or not any(path.is_relative_to(adapter) for adapter in wrapper_inputs):
-                if path in files and files[path] != raw:
-                    return None
-                files[path] = raw
-        if (fingerprint.hexdigest() != expected_fingerprint
-                or len(files) > MAX_INPUTS or entry not in files):
+        records = paged_input_records(project, dependencies, source_stamp, budget)
+        if disk_evidence_fingerprint(records) != fingerprint:
+            return None
+        files = {
+            Path(name): record for name, record in records["files"].items()
+            if Path(name).is_relative_to(root)
+            or not any(Path(name).is_relative_to(adapter) for adapter in wrapper_inputs)
+        }
+        if len(files) > MAX_INPUTS or entry not in files:
             return None
         body = bytearray(b"paged-flow-v1\0")
         sources = {}
@@ -110,20 +111,20 @@ def accepted_paged_inputs(project, dependencies, expected_fingerprint):
 
         append(str(root).encode())
         append(str(entry).encode())
-        for path, raw in sorted(files.items(), key=lambda item: str(item[0])):
+        for path, (raw, digest) in sorted(files.items(), key=lambda item: str(item[0])):
             if not any(path.is_relative_to(base) for base in (root, packages, package_cache)):
                 return None
             append(str(path).encode())
             append(raw)
             if path.suffix == ".typ" and path.is_relative_to(root):
-                sources[path.relative_to(root).as_posix()] = (
-                    hashlib.sha256(raw).hexdigest(), "v1:" + _sip128(raw))
-        return PagedInputs(root, entry.relative_to(root).as_posix(), "v1:" + _sip128(body), sources)
+                sources[path.relative_to(root).as_posix()] = digest, "v1:" + _sip128(raw)
+        return PagedInputs(root, entry.relative_to(root).as_posix(), "v1:" + _sip128(body),
+                           fingerprint, sources)
     except (OSError, UnicodeError, ValueError, RuntimeError):
         return None
 
 
-def paged_payload(inputs, token, flow):
+def paged_payload(inputs, token, flow, budget):
     """Project extractor data onto exact file/line/label queries for the engine."""
     count = 0
 
@@ -155,7 +156,7 @@ def paged_payload(inputs, token, flow):
                 or ("entry" in flow and flow["entry"] != inputs.entry)):
             return None
         for record in flow["files"]:
-            path = (inputs.root / record["file"]).resolve()
+            path = budget.probe((inputs.root / record["file"]).resolve)
             file = path.relative_to(inputs.root).as_posix() if path.is_relative_to(inputs.root) else None
             evidence = inputs.sources.get(file)
             if evidence is None:
