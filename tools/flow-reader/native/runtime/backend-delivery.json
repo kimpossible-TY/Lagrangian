@@ -6787,6 +6787,17 @@
             "sha256": "1d50a33296dbb350c75d52f44d17c6cf58fc35bd2bf8a9478ba0c044e451dcf9"
           }
         ]
+      },
+      {
+        "revision": "bd7068992fc436edc370c917d8e0fb57031c6351",
+        "baseRevision": "49f9810c8fbf541c4a5dbb4b4cecddc074975279",
+        "files": [
+          {
+            "path": "tests/preview/paged-chrome-browser.mjs",
+            "baseSHA256": "33f241e4467985ac229a386142414d0645e22e3da5403aa8cfc8ee9c0ea7c9e4",
+            "sha256": "94b12cb1f1958423f1f3a1221ce93a02580b5cd3f329eb6d0fd3255b821ee252"
+          }
+        ]
       }
     ]
   }
