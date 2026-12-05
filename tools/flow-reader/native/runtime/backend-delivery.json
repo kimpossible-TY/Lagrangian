@@ -6760,6 +6760,22 @@
             "sha256": "e4020f1185584e2b5ff3640ccb6e971726ed5dfd6793a718a532c31e4e626160"
           }
         ]
+      },
+      {
+        "revision": "fe8ab5521521e529291cfa4d1326f109b21912c4",
+        "baseRevision": "16cbbb29ebdddb7354e84d67afe236560e5d7282",
+        "files": [
+          {
+            "path": "tests/preview/paged-chrome-browser.mjs",
+            "baseSHA256": "2e5ff3c55b1637b3ca7c2503b2ea46cf80333a7d7ad38aaae9f232e8bdffa2e0",
+            "sha256": "33f241e4467985ac229a386142414d0645e22e3da5403aa8cfc8ee9c0ea7c9e4"
+          },
+          {
+            "path": "tests/preview/paged-flow-browser.mjs",
+            "baseSHA256": "10009db9e720e57e0de34b92cbe3103982edde404289bfa199b3143446928601",
+            "sha256": "0d21ae3b77f03d8b2342fc9fa831a73b80ad7f56d6805157c41a6e1f398ff2bf"
+          }
+        ]
       }
     ]
   }
