@@ -6925,6 +6925,52 @@
             "sha256": "bc174c1278bf8b9958b90d40e5cd9428f656143678feeb34075f858730dad19d"
           }
         ]
+      },
+      {
+        "revision": "9dc129fe395bbc07cec9d23ce2b74878b4ae8d76",
+        "baseRevision": "931af585adc1041c4159ba4bbda4005a00f7d3c6",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "c6af755e183ba852aab53ffe22bf5efdac70c970eadc7eec80498a99007930cd",
+            "sha256": "daec288649449375f426b8a722decf3ff6e131e255c6677dab041e922ee252dc"
+          },
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/proposal.md",
+            "baseSHA256": "fb123004adaea6b69e69b24321464062664f00353e9969266ad6c895108da49f",
+            "sha256": "0d46b7fa7a91f5b208bdf8b28da34c5e48dc9c45d9a14cf80e9941932241b052"
+          },
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/specs/paged-preview-chrome/spec.md",
+            "baseSHA256": "db6979b8cac88b4206ea482421821f21936d24dcb402f85fda8a255872dd0008",
+            "sha256": "014599053d00a23fccde320bb548dbdec66b1861a2aece611290f19d684bcfe6"
+          },
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/tasks.md",
+            "baseSHA256": "ed48772584157c4f3b3c99bc294fe0ea67a8d8594f9644e18576f19f8e5f43a2",
+            "sha256": "37464368e935b50489f5524b900120238f150a413f6fc78f964042594ffe4de7"
+          },
+          {
+            "path": "tests/preview/paged-chrome-browser.mjs",
+            "baseSHA256": "7c0c4138b7233fa604653f81ba00f8c72281ff46826b2ecf6f442c64ce6c2204",
+            "sha256": "1b3742c923f484dacd57d0186d65852defaca3cd434351cde2f0c7ae49d95839"
+          },
+          {
+            "path": "tests/preview/paged-flow-browser.mjs",
+            "baseSHA256": "608cee6bde2ca211895d7a537f07c583e8ff443ed62f5fd5c04e9f9a066de97b",
+            "sha256": "6f97291c35111cd95028ac8da8405293ae5a3b0614ad53d8f57240eee022947c"
+          },
+          {
+            "path": "tests/preview/paged-jump-geometry.mjs",
+            "baseSHA256": null,
+            "sha256": "e87ca40f619584a85e4382c059cbc59642261538d74f570b279096d5ecb02399"
+          },
+          {
+            "path": "tools/typst-preview-frontend/src/features/chrome/paged-chrome.ts",
+            "baseSHA256": "f74f4238310dc75601006fe92d01c4f7c60c0639ff812b4c94b655b189194912",
+            "sha256": "66828b6e620a4fd50f6fa80cc66c825f77d113ff0db892f892744c8a6947f06e"
+          }
+        ]
       }
     ]
   }
