@@ -23,6 +23,7 @@ pub(crate) struct FlowFrames {
 pub(crate) struct FlowFrame {
     pub identity: FlowIdentity,
     pub view: Arc<dyn CompileView>,
+    prepared: Arc<PreparedPagedFlow>,
 }
 
 #[derive(Clone, Serialize)]
@@ -33,11 +34,13 @@ pub(crate) struct FlowIdentity {
 
 impl FlowFrame {
     pub fn new(view: Arc<dyn CompileView>) -> Option<Self> {
-        let proof = view.paged_flow_proof()?;
+        let prepared = Arc::new(view.prepare_paged_flow()?);
+        let proof = prepared.proof().to_owned();
         let frame = NEXT_FRAME.fetch_add(1, Ordering::Relaxed).to_string();
         Some(Self {
             identity: FlowIdentity { frame, proof },
             view,
+            prepared,
         })
     }
 
@@ -45,8 +48,8 @@ impl FlowFrame {
         let Some(TypstDocument::Paged(paged)) = self.view.doc() else {
             return vec![];
         };
-        self.view
-            .resolve_paged_flow(targets)
+        self.prepared
+            .resolve(targets)
             .into_iter()
             .map(|result| match result {
                 FlowResolution::Mapped(pos)
@@ -69,6 +72,37 @@ impl FlowFrame {
                 _ => FlowResolution::Unmapped,
             })
             .collect()
+    }
+}
+
+type ResolveTargets = dyn Fn(&[FlowTarget]) -> Vec<FlowResolution> + Send + Sync;
+
+/// A proof and its exact source resolver, prepared together for one vector frame.
+pub struct PreparedPagedFlow {
+    proof: String,
+    resolve: Box<ResolveTargets>,
+}
+
+impl PreparedPagedFlow {
+    /// Retain the compile snapshot and accepted path mapping in the resolver.
+    pub fn new(
+        proof: String,
+        resolve: impl Fn(&[FlowTarget]) -> Vec<FlowResolution> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            proof,
+            resolve: Box::new(resolve),
+        }
+    }
+
+    /// The versioned proof of accepted inputs.
+    pub fn proof(&self) -> &str {
+        &self.proof
+    }
+
+    /// Resolve queries against the retained compile snapshot.
+    pub fn resolve(&self, targets: &[FlowTarget]) -> Vec<FlowResolution> {
+        (self.resolve)(targets)
     }
 }
 

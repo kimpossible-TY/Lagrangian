@@ -1457,6 +1457,38 @@ mod tests {
     }
 
     #[test]
+    fn audited_input_evidence_retains_bom_and_binary_typ_reads() {
+        let base = temp_workspace("raw-input-evidence");
+        let root = base.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let main = root.join("main.typ");
+        let binary = root.join("binary.typ");
+        let source = b"\xef\xbb\xbf#let data = read(\"binary.typ\", encoding: none)\n#data.len()";
+        let data = b"\xff\x00\xef\xbb\xbf";
+        fs::write(&main, source).unwrap();
+        fs::write(&binary, data).unwrap();
+        let request = serde_json::json!({
+            "op": "compile-and-audit-input-evidence",
+            "root": root,
+            "target": "html",
+            "source": "#include \"/main.typ\"",
+            "normalizedOutputPath": base.join("out/doc.html"),
+        });
+        let response = ResidentCompilerServer::new(2, 4096).handle_line(&request.to_string());
+        assert_eq!(response.returncode, Some(0), "{response:?}");
+        let files = response.input_evidence.unwrap().files;
+        assert_eq!(
+            files[main.to_str().unwrap()],
+            (source.len(), sha256_hex(source))
+        );
+        assert_eq!(
+            files[binary.to_str().unwrap()],
+            (data.len(), sha256_hex(data))
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn incremental_disk_edits_and_overlays_never_leak_shadow_state() {
         let base = temp_workspace("incremental");
         let root = base.join("root");

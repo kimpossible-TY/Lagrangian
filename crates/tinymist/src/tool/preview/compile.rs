@@ -6,24 +6,24 @@ use std::ops::Range;
 use std::path::Path;
 
 use reflexo::debug_loc::SourceSpanOffset;
-use reflexo_typst::{error::prelude::*, Bytes, Error, TypstDocument};
+use reflexo_typst::{Bytes, Error, TypstDocument, error::prelude::*};
 use tinymist_preview::{
     CompileStatus, DocToSrcJumpInfo, EditorServer, Location, MemoryFiles, MemoryFilesShort,
 };
 use tinymist_project::LspCompiledArtifact;
 use tinymist_query::{jump_from_click, jump_from_cursor};
+use typst::World;
 use typst::introspection::{
     Location as ElementLocation, MetadataElem, PagedPosition as Position, Tag,
 };
 use typst::layout::{Abs, Frame, FrameItem, Point};
 use typst::model::{Destination, OutlineElem, OutlineEntry};
 use typst::syntax::{FileId, LinkedNode, Source, Span, SyntaxKind, VirtualRoot};
-use typst::World;
 use typst_shim::syntax::LinkedNodeExt;
 
 use crate::project::{LspInterrupt, ProjectClient, ProjectInsId};
 use crate::world::vfs::{
-    notify::MemoryEvent, FileChangeSet, WorkspaceResolution, WorkspaceResolver,
+    FileChangeSet, WorkspaceResolution, WorkspaceResolver, notify::MemoryEvent,
 };
 use crate::*;
 
@@ -146,15 +146,8 @@ impl tinymist_preview::CompileView for PreviewCompileView {
         Some(format!("{:032x}", tinymist_std::hash::hash128(&inputs)))
     }
 
-    fn paged_flow_proof(&self) -> Option<String> {
-        super::flow::accepted_input_proof(&self.art)
-    }
-
-    fn resolve_paged_flow(
-        &self,
-        targets: &[tinymist_preview::FlowTarget],
-    ) -> Vec<tinymist_preview::FlowResolution> {
-        super::flow::resolve(&self.art, targets)
+    fn prepare_paged_flow(&self) -> Option<tinymist_preview::PreparedPagedFlow> {
+        super::flow::prepare(&self.art)
     }
 
     fn preview_source_files(&self) -> Vec<tinymist_preview::PreviewSourceFile> {

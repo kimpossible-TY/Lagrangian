@@ -8,7 +8,7 @@ mod demand;
 mod focus;
 mod outline;
 mod paged_flow;
-pub use paged_flow::{FlowResolution, FlowTarget};
+pub use paged_flow::{FlowResolution, FlowTarget, PreparedPagedFlow};
 pub mod protocol;
 mod source_change;
 
@@ -1036,14 +1036,9 @@ pub trait CompileView: Send + Sync {
         None
     }
 
-    /// Versioned digest of accepted inputs for managed Paged Reader Flow.
-    fn paged_flow_proof(&self) -> Option<String> {
+    /// Prepare accepted input evidence and exact position queries for this frame.
+    fn prepare_paged_flow(&self) -> Option<PreparedPagedFlow> {
         None
-    }
-
-    /// Resolve bounded queries using this compile's source carriers and page positions.
-    fn resolve_paged_flow(&self, targets: &[FlowTarget]) -> Vec<FlowResolution> {
-        targets.iter().map(|_| FlowResolution::Unmapped).collect()
     }
 
     /// Source-backed Git candidates when startup has no usable edit location.
