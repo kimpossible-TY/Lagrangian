@@ -405,6 +405,7 @@ export function mountPagedChrome() {
           return;
         dismissPages();
       },
+      dismiss: dismissPages,
       select: selectPage,
     },
     afterViewport() {
