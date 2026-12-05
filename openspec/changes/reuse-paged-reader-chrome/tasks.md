@@ -46,3 +46,11 @@ builder and browser results, input equivalence and remaining review gates.
 - [x] Invalidate pending and visible navigation on a failed or superseded frame. Negotiate optional Flow after starting the standard document stream, and share the Flow HTTP abort and cleanup.
 - [x] Rebind product, test and OpenSpec sources through the native delivery owner.
 - [ ] Obtain fresh independent review, isolated acceptance testing, EGM and external GUI evidence on the final bound revision.
+
+## 8. Committed review follow-up
+
+- [x] Bind compiler bytes to observed path identity and add same-byte alias and unproven-input regressions.
+- [x] Split requests by serialized UTF-8 length and exercise delayed replies after newer scroll, page, outline and PDF navigation.
+- [x] Reuse request cleanup in Flow and Web Viewer transport and validate both historical and current source digests.
+- [x] Bind the product, regression and OpenSpec sources in native delivery.
+- [ ] Obtain independent testing and review of the final candidate and external GUI acceptance.

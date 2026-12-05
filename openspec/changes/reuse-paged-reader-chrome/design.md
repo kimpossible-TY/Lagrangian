@@ -13,8 +13,9 @@ and the FLOW-02 model, proof expansion and responsive drawer. The Web Viewer
 adapter supplies accepted HTML sections, semantic anchors, revision guards
 and HTTP transport. The registered document adapter supplies SVG page geometry,
 the existing scroller, active page fill, and the frame-bound WebSocket and
-HTTP clients. The shared Flow request lifetime covers abort, timeout through
-JSON decoding, unread error-body cancellation and cleanup. Adapters retain
+HTTP clients. The shared session request helper covers caller abort, timeout
+through body decoding, unread error-body cancellation and cleanup for Flow
+and the Web Viewer transport. Adapters retain
 URL, cache, redirect and HTTP status policy. Registered document mode gets the toolbar, outline and
 page navigator, plus Flow when verified. Standalone, slide and editor-embedded
 previews keep their existing shells and controls.
@@ -34,6 +35,7 @@ producer, consumer and delivery changes before its exit checks.
 | 5. Document navigator | Mount the existing controls and connect page selection and redraw to the document scroller. Keep the toolbar and scrollport sized together. | Exercise the invalid and pristine Enter paths, draft retention and Escape, arrows, redraw, viewport and no-scroll cases, with Flow docked and absent. Keep modal, slide and standalone coverage. |
 | 6. Compiler-evidence audit | Land the resident evidence producer, capability-negotiated client, bounded publication and freshness checks, and page navigator Escape priority together. | Run the isolated Rust resident test, Python publication/freshness regressions, frontend tests, registered browser fixtures, strict OpenSpec and native binding. Bind all product, test and spec blobs before the final independent review, isolated testing and external GUI gate. |
 | 7. Frame proof review corrections | Prepare the resolver with the frame's raw-byte proof, recheck bounded HTML input identities, and recover the registered stream after failed rendering or engine rollback. | Exercise canonical mapping, BOM and binary inputs, multi-input replacement, nested paths and links, failed canvas merge and old-peer reconnect. Bind the tested source and OpenSpec in the final native source commit. |
+| 8. Committed review follow-up | Capture canonical ownership while reading the compiler bytes. Batch Flow requests and connect pending jumps to the current reading action. Share HTTP request cleanup and preserve historical delivery hashes. | Exercise same-byte alias retargeting before frame preparation, watcher-supplied bytes, unavailable ownership, a UTF-8 envelope over the WebSocket limit, and delayed replies after newer document movement. Bind product, regression and OpenSpec blobs in native delivery. |
 
 ## Paged stream and request lifetime
 
@@ -77,14 +79,21 @@ failure episode, using the current socket's negotiated command. A viewport
 redraw cannot recover navigation. Reconnect clears pending packets and
 capability and requires a full frame. Compile failure suspends Flow. The drawer ignores
 replies from older frame, proof, request or connection state and rechecks the
-HTTP Flow token before moving the viewport.
+HTTP Flow token before moving the viewport. The browser sends target batches
+sequentially within the 256-target and 262,144-byte limits, measuring the
+serialized UTF-8 JSON after the command prefix. Each reply must echo the
+request, frame and proof and carry one result per target. The drawer publishes
+the combined ordered results only after all batches finish and the Flow token
+is confirmed. Newer scrolling, page selection, outline selection or PDF
+navigation cancels an in-flight Flow activation. The final activation check
+also detects a changed viewport before its scroll event is delivered.
 
 ## HTML evidence and cross-language proof
 
 The accepted HTML compilation owns the evidence. A resident engine that
 advertises `compile-and-audit-input-evidence` accepts the same request as
 `compile-and-audit` and may add
-`inputEvidence: {files: {path: [byteLength, sha256]}, fonts: {path: [byteLength, sha256]}}`
+`inputEvidence: {files: {path: [byteLength, sha256]}, fonts: {path: [byteLength, sha256]}, observedPaths: {requestedPath: canonicalPath}}`
 to the audited response. The producer reads the VFS byte entries used by
 parsed sources and binary reads, while temporary shadows are still mapped.
 Resident cached bytes therefore remain visible in the evidence even when a
@@ -95,8 +104,9 @@ leaves unobserved faces unloaded. Source and font evidence shares a 1,024-file
 and 32 MiB budget. Paths are limited to 4,096 UTF-8 bytes each and 1 MiB total
 on this optional wire response.
 
-The Python compiler maps evidence from prepared package paths to the same
-canonical paths as the reported dependency graph. The compiler withholds
+The Python compiler checks each reported dependency against the canonical
+path observed during the read before mapping prepared packages to their
+published paths. The compiler withholds
 evidence for workspace aliases whose bindings are absent from the persisted
 canonical graph. It requires evidence for the entire graph and entry and folds sorted, typed file and font digest
 records into the versioned HTML input fingerprint. Bounded publication and
@@ -134,11 +144,17 @@ ascending UTF-8 order, each followed by its input bytes. Prefix every path
 and byte value with its little-endian unsigned 64-bit byte length. The full
 stream is limited to 8 MiB and 512 files. Hash with zero-key SipHash-1-3-128 and
 render as `v1:` followed by 32 lowercase hex digits, high half first. Both
-compilers use cached raw VFS bytes, including overlays, BOMs, line endings and
-binary reads of `.typ` or other inputs. Preparing the frame retains its compile
-snapshot and the canonical path-to-FileId mapping and bytes. Resolving a target
-uses this mapping without consulting the current filesystem. Parsed sources
-supply only line and span locations.
+compilers use cached raw VFS bytes, including BOMs, line endings and binary
+reads of `.typ` or other inputs. On Unix the system reader compares the
+canonical path's device and inode to the open regular file and retains that
+path evidence with the actual byte allocation. Compiler and watcher caches keep
+the evidence with their bytes. Frame preparation uses only this evidence and
+the configured workspace root, then retains the accepted parsed sources for
+line and span locations. Unproven inputs, including synthetic snapshots and
+aliased roots that do not contain the observed paths, withhold Paged Flow
+while compilation and other navigation continue. The HTML publication stores
+a `v2:` input fingerprint for path-attested evidence. Legacy fingerprints
+remain readable as HTML snapshots and require a fresh compile for Paged Flow.
 
 The four HTML wrapper exclusions from this common stream are the version
 directories `packages/local/flow-reader/0.1.0`,

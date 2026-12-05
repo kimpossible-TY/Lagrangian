@@ -105,10 +105,11 @@ The registered Paged Reader SHALL expose the shared Flow Drawer only when its pr
 - **THEN** the normal HTML publication or restoration path proceeds and Paged Flow is withheld
 - **AND** the optional checks use one fingerprint definition, no more than 1,024 inputs and 32 MiB, and a shared budget of 1,024 metadata probes including individual path components, symlink reads, directory and font classification, and the final identity recheck
 
-#### Scenario: A dependency path is replaced after frame preparation
+#### Scenario: A dependency alias changes after the compiler reads it
 
-- **WHEN** the filesystem resolves a dependency to another file after its paged proof and frame are prepared
-- **THEN** the engine uses the canonical file-to-FileId mapping captured with that frame and never resolves the new path to its old coordinates
+- **WHEN** a dependency alias changes after the compiler reads it, including before frame preparation or when the replacement has identical bytes
+- **THEN** the engine uses the canonical file ownership proven at the read and does not attribute the old coordinates to the new path
+- **AND** unproven paths and legacy HTML evidence withhold Paged Flow while the document and ordinary controls remain available
 - **AND** each unlabeled query checks the captured raw file proof before using parsed source positions
 
 #### Scenario: Follow verified proof steps between sections
@@ -135,6 +136,17 @@ The registered Paged Reader SHALL expose the shared Flow Drawer only when its pr
 
 - **WHEN** a Flow target response arrives after its accepted frame or connection was superseded
 - **THEN** that response neither moves the viewport nor changes the current Flow observation
+
+#### Scenario: The projected targets exceed one WebSocket request
+
+- **WHEN** valid Flow targets exceed the request limit after JSON serialization and UTF-8 encoding
+- **THEN** the browser sends ordered batches within 262,144 bytes of JSON and 256 targets per batch
+- **AND** it publishes the merged results in target order after the replies match the frame, proof and requests and the Flow token is current
+
+#### Scenario: The reader navigates again before Flow resolves
+
+- **WHEN** the reader scrolls or uses the page navigator, outline or a PDF link while a Flow jump is pending
+- **THEN** the newer action retains the reading position and the cancelled Flow reply has no navigation or active-item effect
 
 #### Scenario: Extraction predates the accepted source
 

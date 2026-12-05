@@ -1,7 +1,7 @@
 # Phase file inventories
 
-Phases 1 through 6 are historical. Their paths record what each phase changed.
-Phase 7 records the frame-proof corrections and delivery closeout. A marks creation,
+Phases 1 through 7 are historical. Phase 8 records the committed review
+follow-up and current delivery scope. A marks creation,
 M marks modification and D marks deletion. A path can recur across phases.
 
 ## 1. Registered chrome
@@ -204,4 +204,36 @@ test.
 - M `tools/typst-preview-frontend/src/features/chrome/paged-chrome.ts`
 - M `tools/typst-preview-frontend/src/features/chrome/paged-flow.test.ts`
 - M `tools/typst-preview-frontend/src/features/chrome/paged-flow.ts`
+- M `tools/typst-preview-frontend/src/ws.ts`
+
+## 8. Committed review follow-up
+
+- M `crates/tinymist-cli/src/cmd/reader_compile.rs`
+- M `crates/tinymist-vfs/src/lib.rs`
+- M `crates/tinymist-vfs/src/system.rs`
+- M `crates/tinymist/src/tool/preview/flow.rs`
+- M `openspec/changes/reuse-paged-reader-chrome/design.md`
+- M `openspec/changes/reuse-paged-reader-chrome/proposal.md`
+- M `openspec/changes/reuse-paged-reader-chrome/scope.md`
+- M `openspec/changes/reuse-paged-reader-chrome/specs/paged-preview-chrome/spec.md`
+- M `openspec/changes/reuse-paged-reader-chrome/tasks.md`
+- M `tests/flow-app/test_native_source_binding.py`
+- M `tests/preview/fixtures/paged-flow.typ`
+- M `tests/preview/paged-flow-browser.mjs`
+- M `tools/flow-reader/flow_reader/compiler/build.py`
+- M `tools/flow-reader/flow_reader/compiler/inputs.py`
+- M `tools/flow-reader/flow_reader/services/paged_flow.py`
+- M `tools/flow-reader/native/runtime/backend-delivery.json`
+- M `tools/flow-reader/tests/test_paged_flow.py`
+- M `tools/flow-reader/tests/test_web_reader_perf.mjs`
+- M `tools/flow-reader/web/features/flow/controller.js`
+- M `tools/flow-reader/web/features/session/transport.js`
+- M `tools/reader-common/flow/drawer.d.ts`
+- M `tools/reader-common/flow/drawer.js`
+- M `tools/reader-common/session/activity.d.ts`
+- M `tools/reader-common/session/activity.js`
+- M `tools/typst-preview-frontend/src/features/chrome/paged-chrome.ts`
+- M `tools/typst-preview-frontend/src/features/chrome/paged-flow.test.ts`
+- M `tools/typst-preview-frontend/src/features/chrome/paged-flow.ts`
+- M `tools/typst-preview-frontend/src/features/navigation/change-navigation.ts`
 - M `tools/typst-preview-frontend/src/ws.ts`
