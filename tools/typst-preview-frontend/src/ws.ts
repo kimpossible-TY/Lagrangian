@@ -630,7 +630,10 @@ export async function wsMain({
         return;
       }
       if (message[0] === "paged-chrome") {
-        if (chrome) pendingChrome = readPagedChromeFrame(dec.decode(message[1]));
+        if (chrome) {
+          pendingChrome = readPagedChromeFrame(dec.decode(message[1]));
+          if (pendingChrome && !flowProtocol) pendingChrome.flow = undefined;
+        }
         return;
       }
       if (message[0] === "paged-flow") {

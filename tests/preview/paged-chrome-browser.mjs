@@ -435,6 +435,13 @@ try {
   assert.ok(await menu.isDisabled());
   assert.ok(await page.locator("#paged-reader-pages").isHidden());
   assert.ok(await page.locator("#reader-flow-open").isHidden());
+  await page.evaluate(({ full, chrome }) => {
+    const socket = document.getElementById("typst-container").typstWebsocket;
+    const emit = (data) => socket.dispatchEvent(new MessageEvent("message", { data }));
+    emit(new TextEncoder().encode(`paged-chrome,${JSON.stringify(chrome)}`).buffer);
+    emit(Uint8Array.from(atob(full), (character) => character.charCodeAt(0)).buffer);
+  }, { full: fullFrame.toString("base64"), chrome: chromeFrame });
+  await page.waitForFunction(() => !document.getElementById("reader-menu").disabled);
 
   // The same registered tab reconnects to a legacy peer that closes on any
   // unknown request. The captured full vector frame is real engine output.
