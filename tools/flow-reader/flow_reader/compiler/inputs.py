@@ -10,6 +10,7 @@ import stat
 
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 HTML_INPUT_LIMITS = (1024, 32 * 1024 * 1024)
+HTML_INPUT_FINGERPRINT_PREFIX = "v2:"
 MAX_EVIDENCE_PATH = 4096
 FONT_SUFFIXES = {".ttf", ".otf", ".ttc", ".otc"}
 
@@ -228,7 +229,7 @@ def evidence_fingerprint(evidence, dependency_paths=None):
             if mapped.setdefault(name, (size, digest)) != (size, digest):
                 return None
     encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()
-    return "v1:" + hashlib.sha256(encoded).hexdigest()
+    return HTML_INPUT_FINGERPRINT_PREFIX + hashlib.sha256(encoded).hexdigest()
 
 
 def disk_evidence_fingerprint(records):

@@ -8,7 +8,8 @@ import re
 import struct
 
 from flow_reader.compiler.inputs import (
-    HTML_INPUT_LIMITS, MetadataBudget, disk_evidence_fingerprint, paged_input_records,
+    HTML_INPUT_FINGERPRINT_PREFIX, HTML_INPUT_LIMITS,
+    MetadataBudget, disk_evidence_fingerprint, paged_input_records,
 )
 from flow_reader.compiler.packages import package_cache_root
 from flow_reader.resources import READER_ROOT
@@ -71,7 +72,9 @@ def _sip128(data):
 
 def accepted_paged_inputs(project, dependencies, source_stamp, fingerprint):
     """Project the saved bytes only after they match the compiler's evidence."""
-    if not isinstance(fingerprint, str) or not re.fullmatch(r"v1:[a-f0-9]{64}", fingerprint):
+    if not isinstance(fingerprint, str) or not re.fullmatch(
+        HTML_INPUT_FINGERPRINT_PREFIX + r"[a-f0-9]{64}", fingerprint,
+    ):
         return None
     try:
         with MetadataBudget(HTML_INPUT_LIMITS[0]) as budget:

@@ -80,6 +80,7 @@ mod tests {
     use super::*;
     use crate::project::{CompileOnceArgs, LspUniverse, WorldProvider};
     use crate::world::base::{CompileSnapshot, ShadowApi, WorldComputeGraph};
+    use crate::world::vfs::{FileChangeSet, PathAccessModel, system::SystemAccessModel};
     use clap::Parser;
     use std::{fs, os::unix::fs::symlink};
 
@@ -146,6 +147,41 @@ mod tests {
         let artifact = compile(&verse);
         assert!(matches!(&artifact.doc, Some(TypstDocument::Paged(_))));
         assert!(prepare(&artifact).is_none());
+    }
+
+    #[test]
+    fn watched_bytes_keep_their_original_file_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let main = root.join("main.typ");
+        let chapter = root.join("chapter.typ");
+        fs::write(&main, "#include \"chapter.typ\"").unwrap();
+        for name in ["first.typ", "second.typ"] {
+            fs::write(root.join(name), "= Same chapter <chapter>").unwrap();
+        }
+        symlink("first.typ", &chapter).unwrap();
+        let update = FileChangeSet::new_inserts(vec![(
+            chapter.as_path().into(),
+            SystemAccessModel.content(&chapter).into(),
+        )]);
+        fs::remove_file(&chapter).unwrap();
+        symlink("second.typ", &chapter).unwrap();
+
+        let mut verse = universe(&main);
+        verse.increment_revision(|world| world.vfs().notify_fs_changes(update));
+        let prepared = prepare(&compile(&verse)).expect("prepared Flow");
+        let target = |file: &str| FlowTarget {
+            file: file.into(),
+            lines: [1, 1],
+            label: Some("chapter".into()),
+            source_proof: None,
+        };
+        assert!(matches!(
+            prepared
+                .resolve(&[target("first.typ"), target("second.typ")])
+                .as_slice(),
+            [FlowResolution::Mapped(_), FlowResolution::Unmapped]
+        ));
     }
 
     #[test]

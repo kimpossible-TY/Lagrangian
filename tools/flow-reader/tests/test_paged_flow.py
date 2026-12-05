@@ -285,7 +285,7 @@ class PagedFlowTests(unittest.TestCase):
                 self.assertEqual(restored.paged_inputs, current)
                 meta_path = output / "snapshot-meta.json"
                 meta = json.loads(meta_path.read_text())
-                for legacy_fingerprint in (None, "a" * 64):
+                for legacy_fingerprint in (None, "a" * 64, "v1:" + current.fingerprint[3:]):
                     if legacy_fingerprint is None:
                         del meta["pagedInputFingerprint"]
                     else:
