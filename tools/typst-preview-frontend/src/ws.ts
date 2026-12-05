@@ -268,7 +268,8 @@ export async function wsMain({
       if (!chrome) return;
       awaitingFullFrame = true;
       clearFrameChrome();
-      if (!recoveringRender && windowElem.typstWebsocket?.readyState === WebSocket.OPEN) {
+      const socket = windowElem.typstWebsocket as WebSocket | undefined;
+      if (!recoveringRender && socket?.readyState === WebSocket.OPEN) {
         recoveringRender = true;
         requestCurrent();
       }
