@@ -91,6 +91,7 @@ export async function wsMain({
   });
   let disposed = false;
   let connection: PreviewConnection | undefined;
+  let activeSocket: Pick<WebSocket, "readyState"> | undefined;
   const sendInteractive = (message: string) => {
     windowElem.typstWebsocket.send(message);
     connection?.notifyActivity();
@@ -268,8 +269,7 @@ export async function wsMain({
       if (!chrome) return;
       awaitingFullFrame = true;
       clearFrameChrome();
-      const socket = windowElem.typstWebsocket as WebSocket | undefined;
-      if (!recoveringRender && socket?.readyState === WebSocket.OPEN) {
+      if (!recoveringRender && activeSocket?.readyState === WebSocket.OPEN) {
         recoveringRender = true;
         requestCurrent();
       }
@@ -534,6 +534,7 @@ export async function wsMain({
         flowProtocol = recoveringRender = false;
         updateActivity(() => activity.state.opened());
         console.log("WebSocket connection opened", sock);
+        activeSocket = sock;
         windowElem.typstWebsocket = sock as any;
         clearChangedLocation?.();
         focusRevision = pendingFocusRevision = undefined;
@@ -549,6 +550,7 @@ export async function wsMain({
       disconnected: () => {
         if (disposed) return;
         updateActivity(() => activity.state.disconnected());
+        activeSocket = undefined;
         windowElem.typstWebsocket = undefined as any;
         focusRevision = pendingFocusRevision = undefined;
         focusEnabled = false;

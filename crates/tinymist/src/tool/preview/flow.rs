@@ -8,10 +8,11 @@ use reflexo_typst::debug_loc::DocumentPosition;
 use tinymist_preview::{FlowResolution, FlowTarget, PreparedPagedFlow};
 use tinymist_project::{EntryReader, LspCompiledArtifact};
 use tinymist_std::typst::TypstDocument;
-use typst::World;
+use typst::foundations::Bytes;
 use typst::introspection::{Introspector, Tag};
 use typst::layout::{Frame, FrameItem, Point, Transform};
 use typst::syntax::{FileId, Source, Span};
+use typst::World;
 
 use crate::world::vfs::{WorkspaceResolution, WorkspaceResolver};
 
@@ -80,12 +81,13 @@ pub(super) fn prepare(artifact: &LspCompiledArtifact) -> Option<PreparedPagedFlo
     for (path, id) in files {
         append(&mut body, path.to_str()?.as_bytes())?;
         // Parsed sources and binary reads share the compile world's VFS bytes.
-        append(&mut body, world.vfs().read(id).ok()?.as_slice())?;
+        let raw = world.vfs().read(id).ok()?;
+        append(&mut body, raw.as_slice())?;
         if matches!(
             WorkspaceResolver::resolve(id),
             Ok(WorkspaceResolution::Workspace(_))
         ) {
-            paths.insert(path.strip_prefix(&root).ok()?.to_owned(), id);
+            paths.insert(path.strip_prefix(&root).ok()?.to_owned(), (id, raw));
         }
     }
     let artifact = artifact.clone();
@@ -184,7 +186,7 @@ fn input_proof(bytes: &[u8]) -> String {
 }
 
 fn append(body: &mut Vec<u8>, value: &[u8]) -> Option<()> {
-    if value.len() > MAX_BYTES.saturating_sub(body.len() + 8) {
+    if value.len() > MAX_BYTES.checked_sub(body.len() + 8)? {
         return None;
     }
     body.extend((value.len() as u64).to_le_bytes());
@@ -194,7 +196,7 @@ fn append(body: &mut Vec<u8>, value: &[u8]) -> Option<()> {
 
 fn resolve(
     artifact: &LspCompiledArtifact,
-    paths: &BTreeMap<PathBuf, FileId>,
+    paths: &BTreeMap<PathBuf, (FileId, Bytes)>,
     targets: &[FlowTarget],
 ) -> Vec<FlowResolution> {
     let Some(TypstDocument::Paged(doc)) = &artifact.doc else {
@@ -213,7 +215,7 @@ fn resolve(
         .iter()
         .map(|target| {
             let result = (|| {
-                let id = paths.get(Path::new(&target.file))?;
+                let (id, raw) = paths.get(Path::new(&target.file))?;
                 let source = world.source(*id).ok()?;
                 let [first, last] = target.lines;
                 let start = source.lines().line_to_byte(first.checked_sub(1)?)?;
@@ -242,11 +244,10 @@ fn resolve(
                     }));
                 }
                 let expected = target.source_proof.as_deref()?;
-                let raw_proof = source_proofs.entry(*id).or_insert_with(|| {
-                    let bytes = world.vfs().read(*id).ok()?;
-                    Some(input_proof(bytes.as_slice()))
-                });
-                if raw_proof.as_deref() != Some(expected) {
+                let raw_proof = source_proofs
+                    .entry(*id)
+                    .or_insert_with(|| input_proof(raw.as_slice()));
+                if raw_proof != expected {
                     return None;
                 }
                 // A proven unlabeled location must hit the exact first authored byte.
