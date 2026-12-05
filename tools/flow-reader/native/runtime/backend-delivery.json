@@ -6456,6 +6456,22 @@
             "sha256": "737e65b89218d34f2820f5de7679710f2e54618fbde86c653207bd682c6ebbd4"
           }
         ]
+      },
+      {
+        "revision": "a81b378cd2d27bbec2af301ef303fe84690f4da4",
+        "baseRevision": "81a361eb88965d2cb73546b78beb52d8f5e0a4c6",
+        "files": [
+          {
+            "path": "tests/preview/fixtures/paged-chrome.typ",
+            "baseSHA256": "3cb6d03d30717239bb08cf9a82d3c18d5b6f27e96288aeb88e066c9b6ac7c4a3",
+            "sha256": "5f43029b231a0b4f02a759ef90a5c19765da01d326061914cb6cbea1748d4064"
+          },
+          {
+            "path": "tests/preview/paged-chrome-browser.mjs",
+            "baseSHA256": "ddc2fd578e5c4a7c4e6413b4569a2e453fc0ff01e20258d3fd268ef0e6650fac",
+            "sha256": "2e5ff3c55b1637b3ca7c2503b2ea46cf80333a7d7ad38aaae9f232e8bdffa2e0"
+          }
+        ]
       }
     ]
   }
