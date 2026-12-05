@@ -22,3 +22,9 @@
 
 - [x] Apply the registered scroller's measured toolbar clearance to verified outline and Flow jumps.
 - [x] Verify visible SVG heading and context bounds in both themes, at different zoom and toolbar sizes, and at the narrow scroll limits.
+
+## 5. Registered document page navigator
+
+- [x] Mount the existing page controls and wire registered document selections to the live paged scroller.
+- [x] Add registered-browser coverage for page selection, keyboard focus, the Flow capability, PDF layout and theme tokens, and the narrow toolbar.
+- [ ] Bind independent review, isolated testing, EGM and external GUI evidence to the final candidate.

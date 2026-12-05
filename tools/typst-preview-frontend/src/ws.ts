@@ -315,6 +315,7 @@ export async function wsMain({
     );
 
     const focusInput = () => {
+      if (chrome) return chrome.pages.focus();
       const inpPageSelector = document.getElementById("typst-page-selector") as
         | HTMLSelectElement
         | undefined;
@@ -333,6 +334,10 @@ export async function wsMain({
     };
 
     const updateDiff = (diff: number) => () => {
+      if (chrome) {
+        chrome.pages.select(chrome.pages.current + diff);
+        return;
+      }
       const pageSelector = document.getElementById("typst-page-selector") as
         | HTMLSelectElement
         | undefined;
@@ -423,6 +428,18 @@ export async function wsMain({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || chrome?.modal) return;
+      if (chrome && e.target instanceof HTMLInputElement && e.target.id === "typst-page-selector") {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          if (/^[0-9]+$/.test(e.target.value) && chrome.pages.select(Number(e.target.value))) {
+            chrome.pages.dismiss();
+          }
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          chrome.pages.dismiss();
+        }
+        return;
+      }
       if (
         e.target instanceof HTMLElement &&
         (e.target.matches("input, select, textarea, [contenteditable]") ||
@@ -473,7 +490,8 @@ export async function wsMain({
           break;
         case "Escape":
           removeHelp();
-          blurInput();
+          if (chrome) chrome.pages.dismiss();
+          else blurInput();
           handled = false;
           break;
         case "t":

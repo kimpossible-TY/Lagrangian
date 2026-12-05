@@ -99,6 +99,76 @@ try {
     const toggle = drawer.locator(".reader-flow-proof-toggle");
     if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
   };
+  const verifyNavigator = async (theme, ink, surface) => {
+    const pages = page.locator(".reader-toolbar #paged-reader-pages");
+    const trigger = pages.locator("summary");
+    const controls = pages.locator("#typst-top-toolbar-end");
+    const input = controls.getByRole("textbox", { name: "Current page" });
+    const focused = (control) => control.evaluate((node) => document.activeElement === node);
+    const layout = () =>
+      page.locator("#typst-container-main").evaluate((node) => [
+        node.clientWidth, node.clientHeight, node.scrollLeft, node.scrollTop,
+        ...[...node.querySelectorAll(".typst-page-inner")].map((rect) => {
+          const { width, height } = rect.getBoundingClientRect();
+          return [width, height];
+        }),
+      ]);
+    const waitPage = (current) =>
+      page.waitForFunction(
+        (text) => document.querySelector("#paged-reader-pages summary")?.textContent === text,
+        `${current} / 3`,
+      );
+
+    await scrollTo(1, 0.2);
+    await trigger.waitFor();
+    await waitPage(1);
+    assert.equal(await page.locator("#typst-page-selector").count(), 1);
+    const before = await layout();
+    await trigger.press("Space");
+    await controls.waitFor();
+    assert.deepEqual(await layout(), before);
+    assert.equal(await input.inputValue(), "1");
+    assert.equal(await controls.locator(".typst-page-number-indicator").textContent(), "3");
+    assert.deepEqual(
+      await controls.evaluate((node) => {
+        const style = getComputedStyle(node);
+        return [style.color, style.backgroundColor, getComputedStyle(node.closest("header")).color];
+      }),
+      [ink, surface, ink],
+    );
+    if (evidence) await page.screenshot({ path: resolve(evidence, `paged-${theme}-navigator-open.png`) });
+
+    await input.fill("4");
+    await input.press("Enter");
+    assert.deepEqual(await layout(), before);
+    await input.press("Escape");
+    assert.ok(await controls.isHidden());
+    assert.ok(await focused(trigger));
+    await page.keyboard.press("g");
+    assert.ok(await focused(input));
+    await input.fill("2");
+    await input.press("Enter");
+    await waitPage(2);
+    assert.ok(await focused(trigger));
+    assert.ok(await open.isVisible());
+    const scroller = page.locator("#typst-container-main");
+    await page.waitForFunction(() => {
+      const top = document.querySelector('.typst-page-inner[data-page-number="1"]')
+        .getBoundingClientRect().top;
+      return Math.abs(top - document.querySelector(".reader-toolbar").getBoundingClientRect().bottom) <= 1;
+    });
+    assert.ok(await scroller.evaluate((node, prior) => node.scrollTop > prior, before[3]));
+    await trigger.click();
+    assert.equal(await input.inputValue(), "2");
+    await controls.getByRole("button", { name: "Next page" }).click();
+    await waitPage(3);
+    assert.equal(await input.inputValue(), "3");
+    await controls.getByRole("button", { name: "Previous page" }).press("Space");
+    await waitPage(2);
+    assert.equal(await input.inputValue(), "2");
+    await trigger.press("Escape");
+    assert.ok(await controls.isHidden());
+  };
 
   await page.goto(new URL("/p/fixture/", origin).href);
   await point(3).waitFor();
@@ -106,6 +176,7 @@ try {
   await open.waitFor().catch((error) => {
     throw new Error(JSON.stringify({ replies, errors }), { cause: error });
   });
+  await verifyNavigator("light", "rgb(0, 0, 0)", "rgb(255, 244, 222)");
   assert.equal(replies.find((reply) => reply.results?.length > 1)?.results[0]?.status, "mapped");
   await open.click();
   assert.equal(await drawer.getAttribute("data-mode"), "docked");
@@ -153,6 +224,7 @@ try {
   await waitActive("First proof step");
   const dark = await assertProofVisible("Dark Flow: first proof", 1);
   await capture("dark");
+  await verifyNavigator("dark", "rgb(255, 255, 255)", "rgb(23, 33, 47)");
   await scrollTo(2, 0.35);
   await waitActive("Second proof step");
 
@@ -226,6 +298,21 @@ try {
     assert.ok(await rejected.locator("#reader-flow-open").isHidden());
     await rejected.close();
   }
+  const narrow = await browser.newPage({ ...options, viewport: { width: 320, height: 760 } });
+  await narrow.goto(new URL("/p/fixture/", origin).href);
+  await narrow.locator("#reader-flow-open").waitFor();
+  await narrow.locator("#paged-reader-pages summary").click();
+  const narrowBounds = await narrow.locator(".reader-toolbar").evaluate((toolbar) => {
+    const summary = toolbar.querySelector("summary").getBoundingClientRect();
+    const menu = toolbar.querySelector("#reader-menu").getBoundingClientRect();
+    const trailing = toolbar.querySelector(".reader-toolbar-trailing").getBoundingClientRect();
+    const panel = toolbar.querySelector("#typst-top-toolbar-end").getBoundingClientRect();
+    return [summary.left >= menu.right, summary.right <= trailing.left,
+      panel.left >= 0, panel.right <= innerWidth];
+  });
+  assert.deepEqual(narrowBounds, [true, true, true, true]);
+  await narrow.close();
+  console.log("PASS: registered document navigator shares the existing page controls, tracks jumps and scroll, and stays readable in both themes down to 320px");
   console.log(
     "PASS: shared Flow drawer in both themes, exact proof jumps and scroll tracking across two sections, stale frame and disconnect, ambiguous and unmapped targets, and registered identity rejection",
   );

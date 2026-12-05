@@ -33,7 +33,37 @@
   box-sizing: border-box;
 }
 [data-paged-reader-chrome] .reader-toolbar {
+  grid-template-columns: auto minmax(0, 1fr) auto;
   padding-top: max(0.35rem, env(safe-area-inset-top));
+}
+#paged-reader-pages {
+  justify-self: center;
+}
+#paged-reader-pages summary {
+  min-height: 44px;
+  padding-inline: 0.5rem;
+  border-radius: var(--radius-small);
+  color: var(--ink);
+  cursor: pointer;
+  line-height: 44px;
+  white-space: nowrap;
+}
+#paged-reader-pages :is(summary, [role="button"]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+#paged-reader-pages #typst-top-toolbar-end {
+  position: absolute;
+  flex-direction: row;
+  overflow: visible;
+  inset-block-start: 100%;
+  inset-inline: 0;
+  width: max-content;
+  margin-inline: auto;
+  padding: 0.35rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--surface);
 }
 [data-paged-reader-chrome] .reader-toolbar .typst-theme-selector {
   position: static;

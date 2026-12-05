@@ -95,6 +95,31 @@ export function mountPagedChrome() {
   const close = view.querySelector<HTMLButtonElement>("#reader-navigation-close")!;
   const list = view.querySelector<HTMLElement>("#reader-outline")!;
   const help = view.querySelector<HTMLButtonElement>("#paged-reader-help")!;
+  const pages = view.querySelector<HTMLDetailsElement>("#paged-reader-pages")!;
+  const pageSummary = pages.querySelector("summary")!;
+  const pageControls = document.getElementById("typst-top-toolbar-end")!;
+  const pageInput = pageControls.querySelector<HTMLInputElement>("#typst-page-selector")!;
+  const pageTotal = pageControls.querySelector(".typst-page-number-indicator")!;
+  const pageLabel = korean ? "현재 페이지" : "Current page";
+  pageInput.setAttribute("aria-label", pageLabel);
+  pageInput.inputMode = "numeric";
+  pages.append(pageControls);
+  for (const [id, label, position] of [
+    ["typst-page-prev-selector", korean ? "이전 페이지" : "Previous page", "prepend"],
+    ["typst-page-next-selector", korean ? "다음 페이지" : "Next page", "append"],
+  ]) {
+    const control = pageControls.querySelector<HTMLElement>(`#${id}`)!;
+    control.setAttribute("role", "button");
+    control.setAttribute("aria-label", label);
+    control.tabIndex = 0;
+    if (position === "prepend") pageControls.prepend(control);
+    else pageControls.append(control);
+    control.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      control.click();
+    });
+  }
   if (korean) {
     menu.setAttribute("aria-label", "목차 열기");
     list.setAttribute("aria-label", "문서 목차");
@@ -110,6 +135,8 @@ export function mountPagedChrome() {
   let sampledPage = -1;
   let previousFill: string | undefined;
   let paintFrame = 0;
+  let pageCount = 0;
+  let currentPage = 0;
 
   const visibleTop = () =>
     Math.max(0, toolbar.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top);
@@ -150,9 +177,17 @@ export function mountPagedChrome() {
       app,
     );
   };
-  const colorForViewport = () => {
+  const viewportChanged = () => {
+    if (!pageCount) return;
+    const index = captureReferenceOrigin(scroller, app, visibleTop())?.page;
+    if (index === undefined) return;
+    if (currentPage !== index + 1) {
+      currentPage = index + 1;
+      if (document.activeElement !== pageInput) pageInput.value = String(currentPage);
+    }
+    const indicator = `${currentPage} / ${pageCount}`;
+    if (pageSummary.textContent !== indicator) pageSummary.textContent = indicator;
     if (!frame || !ready) return;
-    const index = captureReferenceOrigin(scroller, app, visibleTop())?.page ?? 0;
     if (index === sampledPage) return;
     sampledPage = index;
     applyFill(frame.pageFills[index] ?? undefined);
@@ -192,7 +227,10 @@ export function mountPagedChrome() {
     return current;
   };
   const drawer = new OutlineDrawer(dialog, menu, {
-    beforeOpen: () => rows.reveal(currentBookmark()),
+    beforeOpen: () => {
+      pages.open = false;
+      rows.reveal(currentBookmark());
+    },
   });
   const flow = new PagedFlow(
     new URL("__reader_paged_flow__", bridge.src),
@@ -200,6 +238,7 @@ export function mountPagedChrome() {
     app,
     scroller,
     () => {
+      pages.open = false;
       if (drawer.target) drawer.close();
     },
     () => drawer.target,
@@ -225,6 +264,10 @@ export function mountPagedChrome() {
     if (!available && drawer.target) drawer.close();
     if (returnToHelp) help.focus({ preventScroll: true });
   };
+  pages.hidden = true;
+  pages.addEventListener("toggle", () => {
+    if (pages.open && document.activeElement !== pageInput) pageInput.value = String(currentPage);
+  });
   help.addEventListener("click", () => document.getElementById("typst-top-help-button")?.click());
   list.addEventListener("click", (event) => {
     const link = (event.target as Element).closest("a");
@@ -259,7 +302,7 @@ export function mountPagedChrome() {
       if (paintFrame) return;
       paintFrame = requestAnimationFrame(() => {
         paintFrame = 0;
-        colorForViewport();
+        viewportChanged();
       });
     },
     { passive: true },
@@ -270,6 +313,10 @@ export function mountPagedChrome() {
       toolbar.querySelector(".reader-toolbar-trailing")!.prepend(select);
     },
     suspend() {
+      pages.open = false;
+      pages.hidden = true;
+      pageCount = 0;
+      currentPage = 0;
       ready = false;
       setOutlineAvailable(false);
       flow.suspend();
@@ -281,7 +328,42 @@ export function mountPagedChrome() {
     get modal() {
       return drawer.target || flow.modal;
     },
-    afterViewport: colorForViewport,
+    pages: {
+      get current() {
+        return currentPage;
+      },
+      focus() {
+        if (pages.hidden) return;
+        pages.open = true;
+        pageInput.value = String(currentPage);
+        pageInput.focus({ preventScroll: true });
+        pageInput.select();
+      },
+      dismiss() {
+        if (!pages.open) return;
+        pages.open = false;
+        pageSummary.focus({ preventScroll: true });
+      },
+      select(page: number) {
+        if (!Number.isSafeInteger(page) || page < 1 || page > pageCount) return false;
+        const moved = restoreReferenceOrigin(
+          { page: page - 1, x: 0, y: 0, viewportY: visibleTop() },
+          scroller,
+          app,
+        );
+        if (moved) {
+          viewportChanged();
+          pageInput.value = String(currentPage);
+        }
+        return moved;
+      },
+    },
+    afterViewport() {
+      pageCount = app.querySelectorAll(".typst-page-inner").length;
+      pageTotal.textContent = String(pageCount);
+      pages.hidden = !pageCount;
+      viewportChanged();
+    },
     flowResponse: (raw: string) => flow.receive(raw),
     suspendFlow: () => flow.suspend(),
     accept(next: PagedChromeFrame | undefined, send: (message: string) => void) {
@@ -317,8 +399,7 @@ export function mountPagedChrome() {
       }
       flow.accept(next?.flow, send);
       sampledPage = -1;
-      if (next) colorForViewport();
-      else applyFill();
+      if (!next) applyFill();
     },
   };
 }

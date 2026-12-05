@@ -4,6 +4,14 @@
 
 The registered Paged Reader SHALL use the Web Viewer toolbar presentation and outline drawer with the paged document’s supported controls. Opening and dismissing the outline SHALL preserve the document viewport and focus return. Existing slide, standalone, and embedded preview controls SHALL remain supported.
 
+#### Scenario: Navigate by page number in registered document mode
+
+- **WHEN** a registered document preview renders multiple PDF pages
+- **THEN** its top toolbar reports the current and total page count and expands to show the existing page input and previous and next controls, including when Flow is available
+- **AND** valid selections use the existing paged scroller and the indicator follows the visible page after a selection, scroll or viewport redraw
+- **AND** the navigator supports keyboard opening and dismissal and does not reflow the PDF when expanded
+- **AND** the controls remain readable at narrow widths and use the active Reader chrome tokens in both themes
+
 #### Scenario: Navigate a bookmark
 
 - **WHEN** a registered paged document accepts a rendered frame with bookmarks
