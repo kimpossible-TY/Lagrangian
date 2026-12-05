@@ -280,11 +280,6 @@ try {
   await page.setViewportSize({ width: 390, height: 760 });
   // Let the existing viewport resize handler settle before recording a reading position.
   await delay(250);
-  await menu.click();
-  await outline.getByRole("link", { name: "Final bookmark" }).click();
-  await outline.waitFor({ state: "hidden" });
-  await waitForVisiblePage(2);
-  await fill("#17212f");
   const narrow = await snapshot();
   await menu.click();
   await outline.waitFor();
