@@ -169,6 +169,24 @@ try {
     assert.equal(await input.inputValue(), "2");
     await trigger.press("Escape");
     assert.ok(await controls.isHidden());
+    if (theme === "dark") {
+      await trigger.click();
+      await input.fill("99");
+      await scroller.evaluate((node) => {
+        node.tabIndex = -1;
+        node.focus({ preventScroll: true });
+      });
+      assert.ok(await focused(scroller));
+      const beforeEscape = await readingPosition();
+      await page.keyboard.press("Escape");
+      assert.ok(await controls.isHidden());
+      assert.ok(await drawer.isVisible());
+      assert.ok(await focused(trigger));
+      assert.equal(await readingPosition(), beforeEscape);
+      await trigger.click();
+      assert.equal(await input.inputValue(), "2");
+      await trigger.press("Escape");
+    }
   };
 
   await page.goto(new URL("/p/fixture/", origin).href);

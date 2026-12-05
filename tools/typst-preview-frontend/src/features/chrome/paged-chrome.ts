@@ -275,7 +275,7 @@ export function mountPagedChrome() {
       closePages();
       if (drawer.target) drawer.close();
     },
-    () => drawer.target,
+    () => drawer.target || pages.open,
     {
       capture: readViewport,
       restore: (origin) => {
