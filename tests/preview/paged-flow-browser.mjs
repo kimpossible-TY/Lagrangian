@@ -261,6 +261,45 @@ try {
     replies.some((reply) => reply.results?.some((result) => result.position?.page_no === 2)),
   );
 
+  const verifyNewerMovement = async (name, move) => {
+    if (!(await drawer.isVisible())) await open.click();
+    await choose("First section");
+    await showProof();
+    releaseReply = undefined;
+    holdReply = true;
+    await proof("First proof step").click();
+    await expectReply();
+    await move();
+    const current = await readingPosition();
+    assert.equal(typeof current, "number");
+    releaseReply();
+    await page.waitForTimeout(200);
+    assert.equal(await readingPosition(), current, `the newer ${name} must retain its position`);
+    releaseReply = undefined;
+  };
+  await verifyNewerMovement("document scroll", async () => {
+    await scrollTo(3, 0.2);
+    await waitForPage(3);
+  });
+  await verifyNewerMovement("page selection", async () => {
+    await page.keyboard.press("g");
+    await pageInput.fill("2");
+    await pageInput.press("Enter");
+    await waitForPage(2);
+  });
+  await verifyNewerMovement("outline selection", async () => {
+    await page.getByRole("button", { name: "Open outline" }).click();
+    await page.getByRole("link", { name: "End of document" }).click();
+    await waitForPage(3);
+  });
+  await verifyNewerMovement("PDF reference", async () => {
+    // Activate the renderer's actual link handler without a pointerdown on the document.
+    await page.locator('.typst-page[data-page-number="2"] [onclick*="handleTypstLocation"]')
+      .dispatchEvent("click");
+    await waitForPage(2);
+  });
+
+  if (!(await drawer.isVisible())) await open.click();
   await scrollTo(2, 0.35);
   await waitActive("Second proof step");
   assert.equal(await section.textContent(), "Second section");

@@ -69,6 +69,11 @@ interface Pending {
 const compare = (a: PagedPosition, b: PagedPosition) =>
   a.page_no - b.page_no || a.y - b.y || a.x - b.x;
 
+// FlowRequest::parse limits the UTF-8 JSON after the command prefix.
+const MAX_REQUEST_BYTES = 256 * 1024;
+const MAX_REQUEST_TARGETS = 256;
+const utf8 = new TextEncoder();
+
 export class PagedFlow {
   private drawer: FlowDrawer<ReferenceOrigin | undefined>;
   private connection?: Connection;
@@ -83,7 +88,7 @@ export class PagedFlow {
     private url: URL,
     slot: Element,
     app: HTMLElement,
-    scroller: HTMLElement,
+    private scroller: HTMLElement,
     closeNavigation: () => void,
     otherOverlayOpen: () => boolean,
     readingPosition: {
@@ -114,11 +119,16 @@ export class PagedFlow {
   suspend() {
     this.connection?.abort.abort();
     this.connection = undefined;
-    this.jump?.abort();
+    this.cancelNavigation();
     clearTimeout(this.poll);
     this.targets.clear();
     this.token = undefined;
     this.drawer.suspend();
+  }
+
+  cancelNavigation() {
+    this.jump?.abort();
+    this.jump = undefined;
   }
 
   accept(identity: FlowIdentity | undefined, send: (message: string) => void) {
@@ -158,24 +168,54 @@ export class PagedFlow {
     }
   }
 
-  private resolve(connection: Connection, targets: Target[], signal: AbortSignal) {
-    if (!targets.length) return Promise.resolve([]);
-    if (signal.aborted || this.pending) return Promise.resolve(undefined);
+  private async resolve(connection: Connection, targets: Target[], signal: AbortSignal) {
     const { frame, proof } = connection.identity;
-    const request = ++this.request;
+    const encoded = targets.map((target) => {
+      const json = JSON.stringify(target);
+      return { json, bytes: utf8.encode(json).length };
+    });
+    const positions: (PagedPosition | undefined)[] = [];
+    while (positions.length < encoded.length) {
+      if (signal.aborted || this.connection !== connection || this.pending) return;
+      const request = ++this.request;
+      const prefix = `${JSON.stringify({ request, frame, proof }).slice(0, -1)},"targets":[`;
+      let bytes = utf8.encode(prefix).length + 2; // Closing array and object.
+      const batch: string[] = [];
+      for (const target of encoded.slice(positions.length, positions.length + MAX_REQUEST_TARGETS)) {
+        bytes += target.bytes + (batch.length ? 1 : 0);
+        if (bytes > MAX_REQUEST_BYTES) break;
+        batch.push(target.json);
+      }
+      if (!batch.length) return;
+      const reply = await this.resolveBatch(
+        connection, request, `${prefix}${batch.join(",")}]}`, batch.length, signal,
+      );
+      if (!reply) return;
+      positions.push(...reply);
+    }
+    return positions;
+  }
+
+  private resolveBatch(
+    connection: Connection,
+    request: number,
+    body: string,
+    count: number,
+    signal: AbortSignal,
+  ) {
     return new Promise<(PagedPosition | undefined)[] | undefined>((done) => {
       const finish = (positions?: (PagedPosition | undefined)[]) => {
         clearTimeout(timeout);
         signal.removeEventListener("abort", cancel);
         this.pending = undefined;
-        done(positions?.length === targets.length ? positions : undefined);
+        done(positions?.length === count ? positions : undefined);
       };
       const cancel = () => finish();
       const timeout = setTimeout(cancel, 4000);
       this.pending = { request, identity: connection.identity, finish };
       signal.addEventListener("abort", cancel, { once: true });
       try {
-        connection.send(`paged-flow ${JSON.stringify({ request, frame, proof, targets })}`);
+        connection.send(`paged-flow ${body}`);
       } catch {
         finish();
       }
@@ -203,7 +243,7 @@ export class PagedFlow {
     try {
       const payload = await this.fetch(connection, signal);
       if (signal.aborted || (payload?.flowToken === this.token && this.token !== undefined)) return;
-      this.jump?.abort();
+      this.cancelNavigation();
       this.drawer.suspend();
       this.targets.clear();
       this.token = undefined;
@@ -256,10 +296,13 @@ export class PagedFlow {
     const target = this.targets.get(key);
     const token = this.token;
     if (!connection || !target || !token) return false;
-    this.jump?.abort();
+    this.cancelNavigation();
     const jump = (this.jump = new AbortController());
     const signal = AbortSignal.any([jump.signal, connection.abort.signal]);
-    const current = () => !signal.aborted && this.connection === connection && this.token === token;
+    const { scrollTop, scrollLeft } = this.scroller;
+    const current = () =>
+      !signal.aborted && this.connection === connection && this.token === token &&
+      this.scroller.scrollTop === scrollTop && this.scroller.scrollLeft === scrollLeft;
     const verifyToken = async () => {
       const payload = await this.fetch(connection, signal).catch(() => undefined);
       if (!current()) return false;
@@ -269,14 +312,16 @@ export class PagedFlow {
       this.drawer.clear();
       return false;
     };
-    if (!(await verifyToken()) || !current()) return false;
-    const [position] = (await this.resolve(connection, [target.query], signal)) ?? [];
-    if (!current() || !position || compare(position, target.position) !== 0) {
-      return false;
+    try {
+      if (!(await verifyToken()) || !current()) return false;
+      const [position] = (await this.resolve(connection, [target.query], signal)) ?? [];
+      if (!current() || !position || compare(position, target.position) !== 0) return false;
+      return (
+        (await verifyToken()) && current() && this.validPosition(position) && this.navigate(position)
+      );
+    } finally {
+      if (this.jump === jump) this.jump = undefined;
     }
-    return (
-      (await verifyToken()) && current() && this.validPosition(position) && this.navigate(position)
-    );
   }
 
   private observe(index: FlowPositionIndex) {

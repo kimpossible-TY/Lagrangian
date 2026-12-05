@@ -181,6 +181,7 @@ export async function wsMain({
         resizeTarget,
         preserveReadingState: Boolean(readingState),
         viewportChanged: () => svgDoc.addViewportChange(),
+        onNavigate: chrome?.cancelFlowNavigation,
       });
       queueChangedLocation = navigation.queue;
       clearChangedLocation = navigation.clear;
@@ -478,15 +479,19 @@ export async function wsMain({
           } else if (e.key === " ") handled = false;
           break;
         case "j":
+          chrome?.cancelFlowNavigation();
           resizeTarget.scrollBy({ top: +scrollDelta, behavior: "instant" });
           break;
         case "k":
+          chrome?.cancelFlowNavigation();
           resizeTarget.scrollBy({ top: -scrollDelta, behavior: "instant" });
           break;
         case "h":
+          chrome?.cancelFlowNavigation();
           resizeTarget.scrollBy({ top: -scrollDelta * 10, behavior: "smooth" });
           break;
         case "l":
+          chrome?.cancelFlowNavigation();
           resizeTarget.scrollBy({ top: +scrollDelta * 10, behavior: "smooth" });
           break;
         case "?":
@@ -801,6 +806,7 @@ export async function wsMain({
         }
 
         if (rootElem) {
+          chrome?.cancelFlowNavigation();
           /// Note: when it is really scrolled, it will trigger `svgDoc.addViewportChange`
           /// via `window.onscroll` event
           windowElem.handleTypstLocation(rootElem, pageToJump, x, y);

@@ -20,3 +20,4 @@ The second proof has a visible destination.
 
 = End of document
 The final page provides space below the second proof destination.
+#link(<second-section>)[Return to the second section]

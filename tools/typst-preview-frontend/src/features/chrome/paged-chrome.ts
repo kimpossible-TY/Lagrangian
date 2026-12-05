@@ -306,6 +306,7 @@ export function mountPagedChrome() {
   };
   const selectPage = (page: number) => {
     if (!ready || !Number.isSafeInteger(page) || page < 1 || page > pageCount) return false;
+    flow.cancelNavigation();
     const moved = restoreReferenceOrigin(
       { page: page - 1, x: 0, y: 0, viewportY: visibleTop() },
       scroller,
@@ -335,6 +336,7 @@ export function mountPagedChrome() {
     event.preventDefault();
     const bookmark = ready && bookmarkTargets.get(link.hash.slice(1));
     if (!bookmark) return;
+    flow.cancelNavigation();
     if (navigate(bookmark.position)) drawer.close();
   });
   window.addEventListener("keydown", (event) => {
@@ -357,9 +359,14 @@ export function mountPagedChrome() {
       drawer.open();
     }
   });
+  const cancelFlowNavigation = () => flow.cancelNavigation();
+  for (const name of ["wheel", "touchmove", "pointerdown"]) {
+    scroller.addEventListener(name, cancelFlowNavigation, { passive: true });
+  }
   scroller.addEventListener(
     "scroll",
     () => {
+      cancelFlowNavigation();
       if (paintFrame) return;
       paintFrame = requestAnimationFrame(() => {
         paintFrame = 0;
@@ -418,6 +425,7 @@ export function mountPagedChrome() {
     },
     flowResponse: (raw: string) => flow.receive(raw),
     suspendFlow: () => flow.suspend(),
+    cancelFlowNavigation,
     accept(next: PagedChromeFrame | undefined, send: (message: string) => void) {
       if (next?.pageFills.length !== app.querySelectorAll(".typst-page-inner").length) {
         next = undefined;

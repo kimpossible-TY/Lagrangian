@@ -7,11 +7,13 @@ export function createChangeNavigation({
   resizeTarget,
   preserveReadingState,
   viewportChanged,
+  onNavigate,
 }: {
   hookedElem: HTMLElement;
   resizeTarget: HTMLElement;
   preserveReadingState: boolean;
   viewportChanged: () => void;
+  onNavigate?: () => void;
 }) {
   const changedLocations = new ChangeLocationQueue<ChangeLocation>(preserveReadingState);
   let lastUserGesture = -Infinity;
@@ -30,6 +32,7 @@ export function createChangeNavigation({
       `.typst-page-inner[data-page-number="${page - 1}"]`,
     );
     if (!rect) return;
+    onNavigate?.();
     const pageHeight = Number.parseFloat(rect.getAttribute("data-page-height") || "0");
     const renderedRect = rect.getBoundingClientRect();
     const pageTop =
@@ -61,9 +64,13 @@ export function createChangeNavigation({
     resizeTarget,
     hookedElem,
     navigationActions,
-    markUserGesture,
     () => {
       markUserGesture();
+      onNavigate?.();
+    },
+    () => {
+      markUserGesture();
+      onNavigate?.();
       viewportChanged();
     },
   );
