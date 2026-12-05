@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
+import { assertJumpVisible } from "./paged-jump-geometry.mjs";
 
 const engine = new URL(process.env.PAGED_CHROME_ENGINE_ORIGIN);
 assert.equal(engine.protocol, "http:");
@@ -310,6 +311,7 @@ try {
       return rect.top <= toolbar.bottom && rect.bottom > toolbar.bottom;
     }, index);
   await waitForVisiblePage(2);
+  await assertJumpVisible(page, "Wide outline: final bookmark", 3, 0);
   const destination = await snapshot();
   assert.ok(destination.top > before.top);
   const theme = page.getByRole("combobox", { name: "Document theme" });
@@ -317,6 +319,9 @@ try {
   await fill("#17212f");
   assert.deepEqual(await snapshot(), destination);
 
+  await page.addStyleTag({
+    content: "@media (max-width: 400px) { .reader-toolbar { padding-top: 1.5rem; } }",
+  });
   await page.setViewportSize({ width: 390, height: 760 });
   // Let the existing viewport resize handler settle before recording a reading position.
   await delay(250);
@@ -342,8 +347,17 @@ try {
   await menu.click();
   await outline.getByRole("link", { name: "First bookmark" }).click();
   await outline.waitFor({ state: "hidden" });
-  await waitForVisiblePage(0);
-  assert.ok((await snapshot()).top < narrow.top);
+  const first = await assertJumpVisible(page, "Narrow outline: first bookmark", 1, 0);
+  assert.equal(first.scrollTop, 0);
+  assert.equal(await focused(menu), true);
+  if (evidence) await page.screenshot({ path: resolve(evidence, "paged-dark-outline-first.png") });
+  await menu.click();
+  await outline.getByRole("link", { name: "Final bookmark" }).click();
+  await outline.waitFor({ state: "hidden" });
+  const last = await assertJumpVisible(page, "Narrow outline: final bookmark", 3, 0);
+  assert.equal(last.scrollTop, last.maxScroll);
+  assert.equal(await focused(menu), true);
+  if (evidence) await page.screenshot({ path: resolve(evidence, "paged-dark-outline-last.png") });
   assert.ok(await page.locator("#reader-flow-open").isHidden());
   assert.deepEqual(errors, []);
 

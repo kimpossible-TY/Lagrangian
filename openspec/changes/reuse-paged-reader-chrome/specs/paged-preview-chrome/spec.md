@@ -11,6 +11,12 @@ The registered Paged Reader SHALL use the Web Viewer toolbar presentation and ou
 - **AND** activating a bookmark navigates to its verified page and coordinates from that frame
 - **AND** absent, out-of-bounds, or superseded positions cannot navigate
 
+#### Scenario: Land below the toolbar after dismissing the outline
+
+- **WHEN** a verified bookmark is activated from the outline
+- **THEN** after the drawer closes the destination has a small reading gap below the measured toolbar when the scroll range permits
+- **AND** near either document boundary the existing scroll range limits travel while preserving the destination page coordinates and focus return
+
 #### Scenario: Operate the outline with the keyboard
 
 - **WHEN** Space is pressed on a focused toolbar or outline button
@@ -55,6 +61,13 @@ The registered Paged Reader SHALL expose the shared Flow Drawer only when its pr
 - **THEN** the shared Flow Drawer uses the accepted page fill and the existing responsive and proof expansion behavior
 - **AND** activating a proof step uses the bounded compiler position resolved for that frame and request
 - **AND** reading into another section updates the drawer from the same verified positions
+
+#### Scenario: Keep a Flow destination visible at different document scales
+
+- **WHEN** a verified Flow target is activated in light or dark, including after viewport or zoom changes
+- **THEN** the existing paged scroller places its compiler anchor below the live toolbar with a small CSS-pixel inset when the scroll range permits
+- **AND** the destination heading and nearby text that fit in the unobscured scrollport are readable
+- **AND** reverse position tracking uses the same reading line as the jump
 
 #### Scenario: A frame changes before a target response arrives
 

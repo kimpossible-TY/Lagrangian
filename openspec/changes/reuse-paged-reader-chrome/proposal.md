@@ -8,6 +8,7 @@ The registered PDF preview lacks the Web Viewer’s document outline and uses a 
 - Carry the compiled paged bookmark positions and solid page fills with their corresponding preview frame.
 - Bind chrome appearance to accepted page fills and keep page layout, reader controls and reading position under the existing paged renderer.
 - Reuse FLOW-02 when independently accepted input proofs and exact paged positions are available.
+- Give verified bookmark and Flow destinations clearance below the live Paged Reader toolbar.
 
 ## Capabilities
 

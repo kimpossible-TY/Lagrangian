@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
+import { assertJumpVisible } from "./paged-jump-geometry.mjs";
 
 const origin = new URL(process.env.PAGED_FLOW_ORIGIN);
 assert.equal(origin.protocol, "http:");
@@ -107,6 +108,7 @@ try {
   assert.ok(await proof("Wrong line proof step").isDisabled());
   await proof("Second proof step").click();
   await waitActive("Second proof step");
+  const light = await assertJumpVisible(page, "Light Flow: second proof", 2, 2);
   await capture("light");
   assert.ok(
     replies.some((reply) => reply.results?.some((result) => result.status === "ambiguous")),
@@ -141,9 +143,40 @@ try {
     beforeRelease,
   );
   await waitActive("First proof step");
+  const dark = await assertJumpVisible(page, "Dark Flow: first proof", 1, 2);
   await capture("dark");
   await scrollTo(2, 0.35);
   await waitActive("Second proof step");
+
+  // Vary the real toolbar box (as with larger chrome or a safe-area inset)
+  // while independently zooming the document. This style is fixture-only.
+  await page.addStyleTag({
+    content: "@media (max-width: 1200px) { .reader-toolbar { padding-top: 1.5rem; } }",
+  });
+  await page.setViewportSize({ width: 1180, height: 800 });
+  await page.waitForFunction(() =>
+    document.querySelector(".typst-page-inner").getBoundingClientRect().width < 1200,
+  );
+  const zoomModifier = await page.evaluate(() =>
+    /mac/i.test(navigator.platform) ? "Meta" : "Control",
+  );
+  await page.keyboard.press(`${zoomModifier}+=`);
+  await page.waitForFunction(
+    (width) => document.querySelector(".typst-page-inner").getBoundingClientRect().width > width,
+    dark.pageWidth,
+  );
+  await scrollTo(1, 0.35);
+  await waitActive("First proof step");
+  const beforeZoomJump = await readingPosition();
+  await proof("First proof step").click();
+  await page.waitForFunction(
+    (before) => document.getElementById("typst-container-main").scrollTop < before - 10,
+    beforeZoomJump,
+  );
+  const zoomed = await assertJumpVisible(page, "Zoomed dark Flow: first proof", 1, 2);
+  assert.ok(zoomed.toolbarHeight > dark.toolbarHeight + 10);
+  assert.ok(zoomed.pageWidth > light.pageWidth);
+  await capture("dark-zoomed");
 
   await page.setViewportSize({ width: 760, height: 800 });
   if (!(await drawer.isVisible())) await open.click();

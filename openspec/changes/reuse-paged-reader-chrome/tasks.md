@@ -17,3 +17,8 @@
 - [x] Keep focus on a uniquely identified surviving bookmark and use the drawer close control when identity is unavailable.
 - [x] Reject foreign or unavailable requests before source hashing and bound freshness checks outside the shared locks.
 - [ ] Obtain final integrated independent review of the exact candidate.
+
+## 4. Jump clearance
+
+- [x] Apply the registered scroller's measured toolbar clearance to verified outline and Flow jumps.
+- [ ] Verify visible SVG heading and context bounds in both themes, at different zoom and toolbar sizes, and at the narrow scroll limits.

@@ -111,8 +111,11 @@ export function mountPagedChrome() {
   let previousFill: string | undefined;
   let paintFrame = 0;
 
-  const readingY = () =>
-    toolbar.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top;
+  const visibleTop = () =>
+    Math.max(0, toolbar.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top);
+  // Leave room for heading ink around the compiler anchor. Keep the inset in CSS
+  // pixels so document zoom only scales the page-relative part of the jump.
+  const readingY = () => visibleTop() + 24;
   const readViewport = () => captureReferenceOrigin(scroller, app, readingY());
   const sheet = (page: number) =>
     app.querySelector<SVGRectElement>(`.typst-page-inner[data-page-number="${page - 1}"]`);
@@ -149,7 +152,7 @@ export function mountPagedChrome() {
   };
   const colorForViewport = () => {
     if (!frame || !ready) return;
-    const index = readViewport()?.page ?? 0;
+    const index = captureReferenceOrigin(scroller, app, visibleTop())?.page ?? 0;
     if (index === sampledPage) return;
     sampledPage = index;
     applyFill(frame.pageFills[index] ?? undefined);
