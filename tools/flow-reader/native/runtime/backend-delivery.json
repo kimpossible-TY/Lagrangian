@@ -6693,6 +6693,73 @@
             "sha256": "c93edd00e9890324ff33b502c7a96a18b746595a146786d997bd52b7bf74df1b"
           }
         ]
+      },
+      {
+        "revision": "a376249683a21784b578cfbe2947227849abe5b8",
+        "baseRevision": "29b40aa7a059d6cdce17450278f242a68ae47ee6",
+        "files": [
+          {
+            "path": "crates/tinymist/src/tool/preview/flow.rs",
+            "baseSHA256": "ed83485ae24e53826e552dd1663ecc46ce6bcfa2779f8fca13f455105fc6ed4f",
+            "sha256": "14d1ace9489d8aa6871757496ec1f0a1f81fb60e68870eef6ca6b6910d018dc5"
+          },
+          {
+            "path": "docs/tinymist/dev/reader-architecture.md",
+            "baseSHA256": "4d7d2d29741ba792c81931e4f8dc13e0ac801b679c5a7218cea4cbc431d852a4",
+            "sha256": "b67a9d7067747cae65d5aeee88fdf1f4f0aa539b1495e5ddfcae622c6681e489"
+          },
+          {
+            "path": "docs/tinymist/dev/reader-architecture.typ",
+            "baseSHA256": "2e14f1bb90bf843781d50ca9b5ec7c7668c40fea1d40f01bf31622478d63d292",
+            "sha256": "357d04e9ad22b9a1e41c4f3e14326230ded481329d18380cc83d1d6e072b2ab9"
+          },
+          {
+            "path": "tests/preview/paged-flow-browser.mjs",
+            "baseSHA256": "a56f0bedad38ec80a3691eb7d066f3463bb7baf240d97b5d04d73843d6cfb71e",
+            "sha256": "a6d65f13b7fb853ea66b46d3296578191c1c43ad94982376f6331b24b08d3362"
+          },
+          {
+            "path": "tests/preview/paged-flow-fixture.py",
+            "baseSHA256": "d8873d7aced923a56e22f11eb7aa398b55f5b51e726ff19e426c70dc48819d2a",
+            "sha256": "9b223a9203ac39c652a4c4503005ca81c9c04b5a7ddab40a7bcdd19dc20de865"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/services/paged_flow.py",
+            "baseSHA256": "36d037f3fa2462035fad66d564cd3e85dbaa50a669d6b88efed520e635d622e7",
+            "sha256": "173365b23c8216527e59ae1f99fa35d3318fc8579e339a5e9921813f1a1d7bc3"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_paged_flow.py",
+            "baseSHA256": "c1a017a4a8bda468c70d8aba97b4289d8231a11d324967028ec39b54062ce30d",
+            "sha256": "30e02fe1f37b8543ccf22eb5502a5b669d6bd409c6237d46ea247afc659b2a17"
+          }
+        ]
+      },
+      {
+        "revision": "4829924484138aa1e6344f1258d325301b502baf",
+        "baseRevision": "a376249683a21784b578cfbe2947227849abe5b8",
+        "files": [
+          {
+            "path": "crates/tinymist/src/tool/preview/flow.rs",
+            "baseSHA256": "14d1ace9489d8aa6871757496ec1f0a1f81fb60e68870eef6ca6b6910d018dc5",
+            "sha256": "fa9f52ee06a66fbb367754c11f324292e7d360a2212428b112eaa8eb27ed50b6"
+          },
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "3322a8a23a719935ea8240450ced5b0540f74515b3a662d70affa7af7a5ed0c9",
+            "sha256": "0b5c1d0053c44c123e6d90bbb65ea182273bba7407902a3e145ec19322dd9608"
+          },
+          {
+            "path": "tests/preview/paged-flow-browser.mjs",
+            "baseSHA256": "a6d65f13b7fb853ea66b46d3296578191c1c43ad94982376f6331b24b08d3362",
+            "sha256": "10009db9e720e57e0de34b92cbe3103982edde404289bfa199b3143446928601"
+          },
+          {
+            "path": "tests/preview/paged-flow-fixture.py",
+            "baseSHA256": "9b223a9203ac39c652a4c4503005ca81c9c04b5a7ddab40a7bcdd19dc20de865",
+            "sha256": "e4020f1185584e2b5ff3640ccb6e971726ed5dfd6793a718a532c31e4e626160"
+          }
+        ]
       }
     ]
   }
