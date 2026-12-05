@@ -82,13 +82,14 @@ export function mountPagedChrome() {
   const toolbar = view.querySelector<HTMLElement>(".reader-toolbar")!;
   const menu = view.querySelector<HTMLButtonElement>("#reader-menu")!;
   const dialog = view.querySelector<HTMLDialogElement>("#reader-navigation")!;
+  const close = view.querySelector<HTMLButtonElement>("#reader-navigation-close")!;
   const list = view.querySelector<HTMLElement>("#reader-outline")!;
   const help = view.querySelector<HTMLButtonElement>("#paged-reader-help")!;
   if (korean) {
     menu.setAttribute("aria-label", "목차 열기");
     list.setAttribute("aria-label", "문서 목차");
     dialog.querySelector("h2")!.textContent = "목차";
-    dialog.querySelector("#reader-navigation-close")!.setAttribute("aria-label", "목차 닫기");
+    close.setAttribute("aria-label", "목차 닫기");
   }
   root.toggleAttribute("data-paged-reader-chrome", true);
   scroller.parentElement!.before(toolbar);
@@ -161,14 +162,14 @@ export function mountPagedChrome() {
   };
   const currentBookmark = () => {
     const reading = readViewport();
+    if (!reading) return null;
     let current = null;
     frame?.bookmarks.forEach(({ position }, index) => {
       const page = position.page_no - 1;
       const { height } = dimensions(position.page_no);
       if (
-        reading &&
-        (page < reading.page ||
-          (page === reading.page && height > 0 && position.y <= reading.y * height))
+        page < reading.page ||
+        (page === reading.page && height > 0 && position.y <= reading.y * height)
       ) {
         current = String(index);
       }
@@ -203,6 +204,12 @@ export function mountPagedChrome() {
     validPosition,
     navigate,
   );
+  const setOutlineAvailable = (available: boolean) => {
+    const returnToHelp = !available && (drawer.target || document.activeElement === menu);
+    menu.disabled = !available;
+    if (!available && drawer.target) drawer.close();
+    if (returnToHelp) help.focus({ preventScroll: true });
+  };
   help.addEventListener("click", () => document.getElementById("typst-top-help-button")?.click());
   list.addEventListener("click", (event) => {
     const link = (event.target as Element).closest("a");
@@ -249,8 +256,7 @@ export function mountPagedChrome() {
     },
     suspend() {
       ready = false;
-      if (drawer.target) drawer.close();
-      menu.disabled = true;
+      setOutlineAvailable(false);
       flow.suspend();
     },
     pauseNavigation() {
@@ -267,46 +273,26 @@ export function mountPagedChrome() {
       if (next?.pageFills.length !== app.querySelectorAll(".typst-page-inner").length) {
         next = undefined;
       }
-      const nextBookmarks = next?.bookmarks ?? [];
-      const prior = frame?.bookmarks ?? [];
-      if (
-        prior.length !== nextBookmarks.length ||
-        prior.some(
-          (bookmark, i) =>
-            bookmark.title !== nextBookmarks[i].title || bookmark.level !== nextBookmarks[i].level,
-        )
-      ) {
-        const focused = list.contains(document.activeElement)
-          ? (document.activeElement as HTMLAnchorElement).dataset
-          : undefined;
-        rows.index({
-          outline: nextBookmarks.map(({ title, level }, index) => ({
-            id: String(index),
-            title,
-            level,
-          })),
-        });
-        if (drawer.target && focused && nextBookmarks.length) {
-          const replacement = [...list.querySelectorAll("a")].find(
-            ({ dataset }) =>
-              dataset.level === focused.level &&
-              dataset.outlineTitle === focused.outlineTitle &&
-              dataset.outlineOccurrence === focused.outlineOccurrence,
-          );
-          (
-            replacement ?? dialog.querySelector<HTMLButtonElement>("#reader-navigation-close")
-          )?.focus({ preventScroll: true });
-        }
+      if (next !== frame) {
+        frame = next;
+        rows.index(
+          {
+            outline:
+              frame?.bookmarks.map(({ title, level }, index) => ({
+                id: String(index),
+                title,
+                level,
+              })) ?? [],
+          },
+          { reconcile: true },
+        );
       }
-      frame = next;
       ready = Boolean(next);
-      if (drawer.target && !nextBookmarks.length) {
-        drawer.close();
-        help.focus({ preventScroll: true });
-      } else if (drawer.target) {
-        rows.reveal(currentBookmark(), false);
+      setOutlineAvailable(Boolean(next?.bookmarks.length));
+      if (drawer.target) {
+        rows.markCurrent(currentBookmark());
+        if (!dialog.contains(document.activeElement)) close.focus({ preventScroll: true });
       }
-      menu.disabled = !nextBookmarks.length;
       flow.accept(next?.flow, send);
       sampledPage = -1;
       if (next) colorForViewport();

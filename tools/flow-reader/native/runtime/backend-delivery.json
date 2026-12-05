@@ -6405,6 +6405,73 @@
             "sha256": "d180e0db1fb1dda90b9d3c9043a47c8f082774632b7fadba43966796966324dd"
           }
         ]
+      },
+      {
+        "revision": "329410ca28da5cd4d59afbe3df7257c41619a055",
+        "baseRevision": "6ff293f384b6cdbb2094f1ad1087b16608e8a5d9",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/specs/paged-preview-chrome/spec.md",
+            "baseSHA256": "a33db18425086a81e30a074231c5fa9eff31e5480d37caeb588a42c1923004d7",
+            "sha256": "356d203ce7e9727aa67a04e60f51c418bd6aadd049790521abfa66927dce55a6"
+          },
+          {
+            "path": "tests/preview/fixtures/paged-chrome.typ",
+            "baseSHA256": "9e08e50ad1a749ca565f291cb63ad751216941c54f0a000bd9967c20ffc36921",
+            "sha256": "3cb6d03d30717239bb08cf9a82d3c18d5b6f27e96288aeb88e066c9b6ac7c4a3"
+          },
+          {
+            "path": "tests/preview/paged-chrome-browser.mjs",
+            "baseSHA256": "d180e0db1fb1dda90b9d3c9043a47c8f082774632b7fadba43966796966324dd",
+            "sha256": "ddc2fd578e5c4a7c4e6413b4569a2e453fc0ff01e20258d3fd268ef0e6650fac"
+          },
+          {
+            "path": "tools/reader-common/chrome/chrome.css",
+            "baseSHA256": "cb6e9483ae2cc84f41551c0e89899b81ffaed485bb19dc41744b2cc25ef959ad",
+            "sha256": "69608c9171bc67e84582b110f60783136da8b4c1a93d9f7949c2705c801c1bd0"
+          },
+          {
+            "path": "tools/reader-common/chrome/outline-list.d.ts",
+            "baseSHA256": "6490531b72dd0adde975b73418c5e1c826616bcb6d7be4ef3e36dc59eead3878",
+            "sha256": "d89d12c13dfb1124d7b85839faaa903ec7f77c2a4882af841b6d92f6eaaa1c89"
+          },
+          {
+            "path": "tools/reader-common/chrome/outline-list.js",
+            "baseSHA256": "63dd21f7b3ce6e78d0128fce514534f85ba3ea38e3d1d9cb3df62b0cfc45d1fc",
+            "sha256": "8ce9f79be36c8f599c53fcd3178bbe0166020b3757ecde69b3275cd34ed03297"
+          },
+          {
+            "path": "tools/typst-dom/src/typst-doc.mts",
+            "baseSHA256": "9b13c3b069c656017e54c4c7fb9a1da08cc53771a92a1f38ebfe6922de5ce826",
+            "sha256": "45370a07f2849e604e217b84777e70bcfa31d8d10709121b5677ed6e4ddf07ce"
+          },
+          {
+            "path": "tools/typst-preview-frontend/src/features/chrome/paged-chrome.ts",
+            "baseSHA256": "ab0fd94cfbd80cce1c83be6040e51d162f3f2ca194ed2064dcf54f747bf52550",
+            "sha256": "d86a36c4abe3962b580ff0e487b34a919b5f6747111871aeebd8fdc94004bd7c"
+          },
+          {
+            "path": "tools/typst-preview-frontend/src/ws.ts",
+            "baseSHA256": "2407bfb74b52751daddd2afdeccf8fe3db6b80e87273acc5fca55d36ef55eb33",
+            "sha256": "737e65b89218d34f2820f5de7679710f2e54618fbde86c653207bd682c6ebbd4"
+          }
+        ]
+      },
+      {
+        "revision": "a81b378cd2d27bbec2af301ef303fe84690f4da4",
+        "baseRevision": "81a361eb88965d2cb73546b78beb52d8f5e0a4c6",
+        "files": [
+          {
+            "path": "tests/preview/fixtures/paged-chrome.typ",
+            "baseSHA256": "3cb6d03d30717239bb08cf9a82d3c18d5b6f27e96288aeb88e066c9b6ac7c4a3",
+            "sha256": "5f43029b231a0b4f02a759ef90a5c19765da01d326061914cb6cbea1748d4064"
+          },
+          {
+            "path": "tests/preview/paged-chrome-browser.mjs",
+            "baseSHA256": "ddc2fd578e5c4a7c4e6413b4569a2e453fc0ff01e20258d3fd268ef0e6650fac",
+            "sha256": "2e5ff3c55b1637b3ca7c2503b2ea46cf80333a7d7ad38aaae9f232e8bdffa2e0"
+          }
+        ]
       }
     ]
   }

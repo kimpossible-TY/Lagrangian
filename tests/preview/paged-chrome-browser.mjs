@@ -1,8 +1,8 @@
-// Run against an isolated engine serving fixtures/paged-chrome.typ with native themes.
+// Run against an isolated engine serving a writable copy of fixtures/paged-chrome.typ with native themes.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -12,6 +12,12 @@ const engine = new URL(process.env.PAGED_CHROME_ENGINE_ORIGIN);
 assert.equal(engine.protocol, "http:");
 assert.equal(engine.hostname, "127.0.0.1");
 assert.ok(Number(engine.port) >= 1024);
+const fixture = process.env.PAGED_CHROME_FIXTURE_PATH;
+assert.ok(fixture, "PAGED_CHROME_FIXTURE_PATH must point to the engine's isolated fixture copy");
+const canonicalFixture = resolve(import.meta.dirname, "fixtures/paged-chrome.typ");
+assert.notEqual(resolve(fixture), canonicalFixture);
+const original = await readFile(canonicalFixture, "utf8");
+assert.equal(await readFile(fixture, "utf8"), original);
 const require = createRequire(import.meta.url);
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || require.resolve("playwright"));
 const reader =
@@ -40,6 +46,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
 );
 const output = createInterface({ input: proxy.stdout });
 let browser;
+let fixtureEdited = false;
 try {
   const [port] = await once(output, "line", { signal: AbortSignal.timeout(10000) });
   const base = `http://127.0.0.1:${port}/p/fixture/`;
@@ -127,9 +134,24 @@ try {
 
   const menu = page.getByRole("button", { name: "Open outline" });
   const close = page.getByRole("button", { name: "Close outline" });
+  const help = page.getByRole("button", { name: "Help" });
+  const helpPanel = page.locator("#typst-help-panel");
   const outline = page.getByRole("navigation", { name: "Document outline" });
+  const focused = (control) => control.evaluate((element) => element === document.activeElement);
+  const pageWidth = () =>
+    page
+      .locator(".typst-page-inner")
+      .first()
+      .evaluate((rect) => rect.getBoundingClientRect().width);
+  const zoomModifier = await page.evaluate(() =>
+    /mac/i.test(navigator.platform) ? "Meta" : "Control",
+  );
   const before = await snapshot();
-  await page.keyboard.press("o");
+  await help.press("Space");
+  await helpPanel.waitFor();
+  await help.press("Space");
+  await helpPanel.waitFor({ state: "hidden" });
+  await menu.press("Space");
   await outline.waitFor();
   await assertAppearance("rgb(255, 244, 222)", "rgb(0, 0, 0)");
   assert.deepEqual(await outline.getByRole("link").allTextContents(), [
@@ -145,15 +167,96 @@ try {
     "1",
   );
   assert.deepEqual(await snapshot(), before);
+  const modalWidth = await pageWidth();
+  for (const key of ["j", "k", "Control+=", "Control+-", "Meta+=", "Meta+-"]) {
+    await page.keyboard.press(key);
+    assert.deepEqual(await snapshot(), before, key);
+    assert.equal(await pageWidth(), modalWidth, key);
+  }
   const evidence = process.env.PAGED_CHROME_SCREENSHOTS;
   if (evidence) {
     await mkdir(evidence, { recursive: true });
     await page.screenshot({ path: resolve(evidence, "paged-light-outline.png") });
   }
+  await close.press("Space");
+  await outline.waitFor({ state: "hidden" });
+  assert.equal(await focused(menu), true);
+  await page.keyboard.press("o");
+  await outline.waitFor();
   await page.keyboard.press("Escape");
   await outline.waitFor({ state: "hidden" });
-  assert.equal(await menu.evaluate((element) => element === document.activeElement), true);
+  assert.equal(await focused(menu), true);
   assert.deepEqual(await snapshot(), before);
+  await page.keyboard.press("j");
+  assert.equal((await snapshot()).top, before.top + 50);
+  await page.keyboard.press("k");
+  assert.deepEqual(await snapshot(), before);
+
+  // The reading line starts just inside the second page. Keyboard zoom moves
+  // that page below the line while the scroll position and accepted frame stay put.
+  const mixedPageTop = await page.evaluate(() => {
+    const page = document.querySelector('.typst-page-inner[data-page-number="1"]');
+    const toolbar = document.querySelector(".reader-toolbar");
+    return (
+      document.getElementById("typst-container-main").scrollTop +
+      page.getBoundingClientRect().top -
+      toolbar.getBoundingClientRect().bottom +
+      12
+    );
+  });
+  await scroll(mixedPageTop);
+  await fill("#242146");
+  const mixedScroll = (await snapshot()).top;
+  const mixedWidth = await pageWidth();
+  const beforeZoomFrames = frameTypes.length;
+  const scrolling = await page.evaluateHandle(() => {
+    const scroller = document.getElementById("typst-container-main");
+    const events = { count: 0 };
+    scroller.addEventListener("scroll", () => events.count++);
+    return events;
+  });
+  await page.keyboard.press(`${zoomModifier}+=`);
+  await fill("#fff4de");
+  assert.ok((await pageWidth()) > mixedWidth);
+  assert.equal((await snapshot()).top, mixedScroll);
+  await assertAppearance("rgb(255, 244, 222)", "rgb(0, 0, 0)");
+  await page.keyboard.press(`${zoomModifier}+-`);
+  await fill("#242146");
+  await assertAppearance("rgb(36, 33, 70)", "rgb(255, 255, 255)");
+  assert.equal((await snapshot()).top, mixedScroll);
+  assert.equal(await scrolling.evaluate((events) => events.count), 0);
+  assert.equal(frameTypes.length, beforeZoomFrames);
+  await scrolling.dispose();
+
+  await scroll(before.top);
+  await fill("#fff4de");
+  await menu.press("Space");
+  const first = outline.getByRole("link", { name: "First bookmark" });
+  const nested = outline.getByRole("link", { name: "Nested bookmark" });
+  const current = () => first.getAttribute("aria-current");
+  assert.equal(await current(), "location");
+  await nested.focus();
+  const focusedRow = await nested.elementHandle();
+  fixtureEdited = true;
+  await writeFile(
+    fixture,
+    original.replace("= Second bookmark", "= Added bookmark\n\n= Second bookmark"),
+  );
+  await outline.getByRole("link", { name: "Added bookmark" }).waitFor();
+  assert.equal(await focusedRow.evaluate((row) => row === document.activeElement), true);
+  assert.equal(await nested.getAttribute("href"), "#3");
+  assert.equal(await current(), "location");
+  assert.deepEqual(await snapshot(), before);
+  await focusedRow.dispose();
+
+  await writeFile(fixture, "#set heading(outlined: false)\n" + original);
+  await outline.waitFor({ state: "hidden" });
+  assert.equal(await menu.isDisabled(), true);
+  assert.equal(await focused(help), true);
+  assert.deepEqual(await snapshot(), before);
+  await writeFile(fixture, original);
+  await page.waitForFunction(() => !document.getElementById("reader-menu").disabled);
+  fixtureEdited = false;
 
   await menu.click();
   await outline.getByRole("link", { name: "Final bookmark" }).click();
@@ -209,9 +312,10 @@ try {
   assert.equal(await page.locator(".reader-toolbar").count(), 0);
   await page.getByRole("combobox", { name: "Document theme" }).waitFor();
   console.log(
-    "PASS: three compiled pages, light and dark outline jumps and opaque appearance, focus and position preservation, narrow modality and standalone controls",
+    "PASS: three compiled pages, keyboard activation and modal isolation, mixed-fill zoom without scroll, live outline reconciliation and focus return, light and dark jumps, narrow modality, and standalone controls",
   );
 } finally {
+  if (fixtureEdited) await writeFile(fixture, original);
   await browser?.close();
   output.close();
   if (proxy.exitCode === null && proxy.signalCode === null) {

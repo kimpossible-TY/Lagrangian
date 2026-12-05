@@ -153,6 +153,7 @@ export async function wsMain({
       kModule,
       previewMode,
       isContentPreview,
+      isKeyboardNavigationBlocked: chrome && (() => chrome.modal),
       // set rescale target to `body`
       retrieveDOMState() {
         return {
@@ -214,7 +215,6 @@ export async function wsMain({
     const recovery = new ReadingRecovery(resizeTarget, hookedElem);
     svgDoc.impl.onBeforeDocumentReset = () => recovery.beforeReset();
     if (chrome) {
-      svgDoc.impl.documentShortcutsBlocked = () => chrome.modal;
       svgDoc.impl.onDidMergeDocument = (frame) => {
         if (chromeFrames.has(frame)) {
           mergedChrome = chromeFrames.get(frame);
