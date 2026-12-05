@@ -172,6 +172,8 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
         entry_path = str((root / entry).resolve())
         dependencies = {entry_path}
         dependency_paths = {}
+        evidence = result.input_evidence
+        observed_paths = evidence.get("observedPaths") if isinstance(evidence, dict) else None
         overlay_root = request.packages.resolve()
         for filename in result.dependencies:
             path = Path(filename)
@@ -182,6 +184,7 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
             # Map the prepared overlay back to the maintained package files.
             compiler_path = path
             path = path.resolve()
+            observed = isinstance(observed_paths, dict) and observed_paths.get(filename) == str(path)
             if path.is_relative_to(overlay_root):
                 relative = path.relative_to(overlay_root)
                 adapter = HERE / "packages" / relative
@@ -191,7 +194,7 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
             dependencies.add(canonical)
             # The persisted graph has canonical paths only. A later scan
             # cannot attest to a workspace alias used by the compiler.
-            if capture_input_evidence and (
+            if capture_input_evidence and observed and (
                     not compiler_path.is_relative_to(root) or str(compiler_path) == canonical):
                 dependency_paths[filename] = canonical
         report["dependencies"] = sorted(dependencies)
@@ -231,7 +234,10 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
         (output / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
         if (capture_input_evidence and callable(compile_and_audit) and not request.overlays
                 and report.get("contentGatePassed") and entry_path in dependency_paths.values()):
-            fingerprint = evidence_fingerprint(result.input_evidence, dependency_paths)
+            fingerprint = evidence_fingerprint(
+                {name: value for name, value in evidence.items() if name != "observedPaths"},
+                dependency_paths,
+            )
             if fingerprint is not None:
                 # Only this invocation can hand its evidence to the publisher.
                 return {**report, "pagedInputFingerprint": fingerprint}

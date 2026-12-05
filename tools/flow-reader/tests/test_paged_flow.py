@@ -50,7 +50,8 @@ class AuditedFixture:
         evidence = self.evidence
         if self.capture and evidence is None and request.capture_input_evidence:
             evidence = {"files": {str(path): digest_record(path.read_bytes())
-                                  for path in self.dependencies}, "fonts": {}}
+                                  for path in self.dependencies}, "fonts": {},
+                        "observedPaths": {str(path): str(path.resolve()) for path in self.dependencies}}
             if self.font is not None:
                 evidence["fonts"][str(self.font)] = digest_record(self.font.read_bytes())
         html, audit = audit_compiled_html("<html><body><p>" + raw.decode() + "</p></body></html>", "")
@@ -461,6 +462,7 @@ class PagedFlowTests(unittest.TestCase):
             executor.evidence = {
                 "files": {str(entry): digest_record(entry.read_bytes())},
                 "fonts": {str(font): digest_record(font.read_bytes())},
+                "observedPaths": {str(entry): str(entry)},
             }
             replace_same_metadata(font, b"other font")
             self.assertEqual(source_signature(project, state.dependencies), stamp)
@@ -470,7 +472,7 @@ class PagedFlowTests(unittest.TestCase):
             self.assertIsNone(state.paged_inputs)
 
     def test_missing_malformed_or_unreadable_evidence_preserves_html_publication(self):
-        for failure in ("missing", "malformed", "read-error", "budget"):
+        for failure in ("missing", "malformed", "legacy-paths", "retargeted-path", "read-error", "budget"):
             with self.subTest(failure=failure), TemporaryDirectory() as tmp:
                 root = Path(tmp).resolve()
                 entry, _ = self.set_up_project(root)
@@ -481,6 +483,14 @@ class PagedFlowTests(unittest.TestCase):
                     executor.capture = False
                 elif failure == "malformed":
                     executor.evidence = {"files": {}, "fonts": {}}
+                elif failure in ("legacy-paths", "retargeted-path"):
+                    executor.evidence = {
+                        "files": {str(entry): digest_record(entry.read_bytes())}, "fonts": {},
+                    }
+                    if failure == "retargeted-path":
+                        other = root / "former-target.typ"
+                        other.write_bytes(entry.read_bytes())
+                        executor.evidence["observedPaths"] = {str(entry): str(other)}
                 project = Project(root, Path(entry.name), packages, compiler="missing", execute=executor)
                 state = ReaderState(project, root / "output", "", False, source_map_retry_delay=60)
                 self.addCleanup(state.close)

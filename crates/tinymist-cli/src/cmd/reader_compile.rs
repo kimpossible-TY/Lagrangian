@@ -199,6 +199,8 @@ type InputDigests = BTreeMap<String, (usize, String)>;
 struct InputEvidence {
     files: InputDigests,
     fonts: InputDigests,
+    #[serde(rename = "observedPaths")]
+    observed_paths: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -880,12 +882,19 @@ fn collect_input_evidence(
         return None;
     }
 
-    let mut record = |digests: &mut InputDigests, path: &Path, bytes: &[u8]| -> Option<()> {
+    let mut record = |digests: &mut InputDigests,
+                      path: &Path,
+                      bytes: &[u8],
+                      observed: Option<&Path>|
+     -> Option<()> {
         let name = path
             .to_str()
             .filter(|name| name.len() <= MAX_EVIDENCE_PATH)?;
         remaining = remaining.checked_sub(bytes.len())?;
         remaining_paths = remaining_paths.checked_sub(name.len())?;
+        if let Some(observed) = observed {
+            remaining_paths = remaining_paths.checked_sub(observed.to_str()?.len())?;
+        }
         let digest = (bytes.len(), sha256_hex(bytes));
         if let Some(previous) = digests.insert(name.to_owned(), digest.clone())
             && previous != digest
@@ -896,14 +905,33 @@ fn collect_input_evidence(
     };
 
     for id in ids {
-        let path = world.path_for_id(id).ok()?.to_err().ok()?;
-        if id == world.main() && path == wrapper {
+        let observed = world.vfs().observed_file(id);
+        let path = match &observed {
+            Some(file) => file.requested.clone(),
+            // Unproven inputs may retain byte diagnostics without authorizing Flow.
+            None => world.path_for_id(id).ok()?.to_err().ok()?.into(),
+        };
+        if id == world.main() && path.as_ref() == wrapper {
             continue;
         }
-        // Both Source and file reads share this VFS byte entry. This retains
-        // raw bytes (including a BOM), cached package bytes and shadow input.
-        let bytes = world.vfs().read(id).ok()?;
-        record(&mut evidence.files, &path, bytes.as_slice())?;
+        let bytes = match &observed {
+            Some(file) => file.bytes.clone(),
+            None => world.vfs().read(id).ok()?,
+        };
+        let canonical = observed.as_ref().map(|file| file.path.as_ref());
+        record(&mut evidence.files, &path, bytes.as_slice(), canonical)?;
+        if let Some(canonical) = canonical {
+            let canonical = canonical
+                .to_str()
+                .filter(|name| name.len() <= MAX_EVIDENCE_PATH)?;
+            if let Some(prior) = evidence
+                .observed_paths
+                .insert(path.to_str()?.to_owned(), canonical.to_owned())
+                && prior != canonical
+            {
+                return None;
+            }
+        }
     }
     if evidence.files.len() > MAX_EVIDENCE_FILES {
         return None;
@@ -927,7 +955,7 @@ fn collect_input_evidence(
             if font.info() != info {
                 return None;
             }
-            record(&mut evidence.fonts, path, font.data().as_slice())?;
+            record(&mut evidence.fonts, path, font.data().as_slice(), None)?;
             if evidence.files.len() + evidence.fonts.len() > MAX_EVIDENCE_FILES {
                 return None;
             }
@@ -1412,6 +1440,8 @@ mod tests {
         evidence(server.handle_line(&request.to_string()));
         let before = evidence(server.handle_line(&request.to_string()));
         let lib_key = lib.to_str().unwrap();
+        #[cfg(unix)]
+        assert_eq!(before.observed_paths[lib_key], lib_key);
         assert_eq!(before.files[lib_key], (old.len(), sha256_hex(old)));
         assert!(
             before
@@ -1437,6 +1467,7 @@ mod tests {
         let shadow = "Shadow source.";
         request["overlays"] = serde_json::json!([{"path": "main.typ", "content": shadow}]);
         let overlay = evidence(server.handle_line(&request.to_string()));
+        assert!(!overlay.observed_paths.contains_key(main.to_str().unwrap()));
         assert_eq!(
             overlay.files[main.to_str().unwrap()],
             (shadow.len(), sha256_hex(shadow.as_bytes()))

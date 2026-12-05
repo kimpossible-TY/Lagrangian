@@ -117,6 +117,8 @@ pub trait FsProvider {
 
 /// A system file read with a verified canonical path, retained by the VFS.
 pub struct ObservedFile {
+    /// Resolved path passed to the system access model at read time.
+    pub requested: ImmutPath,
     /// Canonical path verified against the open file when its bytes were read.
     pub path: ImmutPath,
     /// Original bytes shared by parsed and binary reads.
@@ -380,6 +382,7 @@ impl<M: PathAccessModel + Sized> Vfs<M> {
             let bytes = content.as_ref().ok()?;
             Some(ObservedFile {
                 path: system::SystemAccessModel::observed_path(requested.as_deref()?, bytes)?,
+                requested: requested.clone()?,
                 bytes: bytes.clone(),
                 source: entry
                     .source
