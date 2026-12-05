@@ -1,6 +1,6 @@
 //! Accepted authored inputs and exact source carriers for Paged Reader Flow.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -126,7 +126,7 @@ pub(super) fn resolve(
         })
         .collect();
     let mut budget = 2_000_000usize;
-    let mut source_proofs = BTreeMap::new();
+    let mut source_proofs = HashMap::new();
     let introspector = doc.introspector();
     let labelled = introspector.query_labelled();
     let labels: BTreeMap<_, _> = labelled

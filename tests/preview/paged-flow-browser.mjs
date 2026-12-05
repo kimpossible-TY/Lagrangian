@@ -97,6 +97,7 @@ try {
   await open.waitFor().catch((error) => {
     throw new Error(JSON.stringify({ replies, errors }), { cause: error });
   });
+  assert.equal(replies.find((reply) => reply.results?.length > 1)?.results[0]?.status, "mapped");
   await open.click();
   assert.equal(await drawer.getAttribute("data-mode"), "docked");
   await choose("Second section");
@@ -153,6 +154,22 @@ try {
   await connection.close();
   await open.waitFor({ state: "hidden" });
   assert.deepEqual(errors, []);
+
+  const recompiled = await browser.newPage(options);
+  recompiled.setDefaultTimeout(15000);
+  const projection = recompiled.waitForResponse((response) =>
+    response.url().includes("__reader_paged_flow__"),
+  );
+  await recompiled.goto(new URL("/p/recompiled/", origin).href);
+  const response = await projection;
+  assert.equal(response.status(), 200);
+  const projected = (await response.json()).files[0].sections[0];
+  assert.equal(projected.target, null);
+  assert.equal(projected.nodes.at(-1).target, null);
+  assert.equal(projected.nodes[0].target.label, "first-section");
+  await recompiled.locator("#reader-flow-open").click();
+  assert.ok(await recompiled.getByRole("button", { name: "Old unlabeled target" }).isDisabled());
+  await recompiled.close();
 
   for (const route of ["mismatch", "absent", "stale", "unregistered"]) {
     const rejected = await browser.newPage(options);

@@ -85,7 +85,7 @@ def main():
         packages = root / "packages"
         packages.mkdir()
         states = {}
-        routes = ("fixture", "mismatch", "absent", "stale", "unregistered")
+        routes = ("fixture", "mismatch", "absent", "stale", "recompiled", "unregistered")
         for name in routes:
             project = root / name
             project.mkdir()
@@ -93,7 +93,18 @@ def main():
             if name != "absent":
                 flow = project / ".lagrangian"
                 flow.mkdir()
-                (flow / "chapter-flow.json").write_text(json.dumps(flow_map(source)))
+                metadata = flow_map(source)
+                if name == "recompiled":
+                    section = metadata["files"][0]["sections"][0]
+                    section["nodes"].append({
+                        "id": "old-unlabelled", "kind": "beat", "role": "move",
+                        "title": "Old unlabeled target", "lines": [5, 5], "label": None,
+                        "gist": "", "refs": [], "children": [],
+                    })
+                    # The same line points to different content in both accepted readers.
+                    (project / "main.typ").write_text(source.replace(
+                        "First section <first-section>", "Replacement section <first-section>"))
+                (flow / "chapter-flow.json").write_text(json.dumps(metadata))
             if name == "unregistered":
                 continue
             state = ReaderState(

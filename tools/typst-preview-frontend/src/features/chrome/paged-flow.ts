@@ -265,8 +265,7 @@ export class PagedFlow {
     this.jump?.abort();
     const jump = (this.jump = new AbortController());
     const signal = AbortSignal.any([jump.signal, connection.abort.signal]);
-    const current = () =>
-      !signal.aborted && this.connection === connection && this.token === token;
+    const current = () => !signal.aborted && this.connection === connection && this.token === token;
     const verifyToken = async () => {
       const payload = await this.fetch(connection, signal).catch(() => undefined);
       if (!current()) return false;
@@ -281,7 +280,9 @@ export class PagedFlow {
     if (!current() || !position || compare(position, target.position) !== 0) {
       return false;
     }
-    return (await verifyToken()) && current() && this.validPosition(position) && this.navigate(position);
+    return (
+      (await verifyToken()) && current() && this.validPosition(position) && this.navigate(position)
+    );
   }
 
   private observe(index: FlowPositionIndex) {

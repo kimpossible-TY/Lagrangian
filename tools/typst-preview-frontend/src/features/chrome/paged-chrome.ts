@@ -26,29 +26,35 @@ export function readPagedChromeFrame(raw: string): PagedChromeFrame | undefined 
     const pageFills = value.pageFills.map((fill: unknown) =>
       typeof fill === "string" && /^#[0-9a-f]{6}$/i.test(fill) ? fill : null,
     );
-    const bookmarks = value.bookmarks.filter((item: Bookmark | null) => {
-      if (
-        !item ||
-        typeof item.title !== "string" ||
-        !Number.isSafeInteger(item.level) ||
-        item.level <= 0 ||
-        !item.position
-      )
-        return false;
-      const { page_no, x, y } = item.position;
-      return (
-        Number.isSafeInteger(page_no) &&
-        page_no > 0 &&
-        page_no <= pageFills.length &&
-        Number.isFinite(x) &&
-        x >= 0 &&
-        Number.isFinite(y) &&
-        y >= 0
+    const bookmarks = value.bookmarks
+      .filter((item: Bookmark | null) => {
+        if (
+          !item ||
+          typeof item.title !== "string" ||
+          !Number.isSafeInteger(item.level) ||
+          item.level <= 0 ||
+          !item.position
+        )
+          return false;
+        const { page_no, x, y } = item.position;
+        return (
+          Number.isSafeInteger(page_no) &&
+          page_no > 0 &&
+          page_no <= pageFills.length &&
+          Number.isFinite(x) &&
+          x >= 0 &&
+          Number.isFinite(y) &&
+          y >= 0
+        );
+      })
+      .map(
+        ({ title, level, position, identity }: Bookmark): Bookmark => ({
+          title,
+          level,
+          position,
+          identity: typeof identity === "string" && identity.length > 0 ? identity : undefined,
+        }),
       );
-    }).map(({ title, level, position, identity }: Bookmark): Bookmark => ({
-      title, level, position,
-      identity: typeof identity === "string" && identity.length > 0 ? identity : undefined,
-    }));
     return { bookmarks, pageFills, flow: flowIdentity(value.flow) };
   } catch {
     return;
@@ -282,13 +288,19 @@ export function mountPagedChrome() {
       if (next !== frame) {
         frame = next;
         bookmarkGeneration++;
-        bookmarkTargets = new Map(frame?.bookmarks.map((bookmark, index) => [
-          `bookmark-${bookmarkGeneration}-${index}`, bookmark,
-        ]));
+        bookmarkTargets = new Map(
+          frame?.bookmarks.map((bookmark, index) => [
+            `bookmark-${bookmarkGeneration}-${index}`,
+            bookmark,
+          ]),
+        );
         rows.index(
           {
             outline: Array.from(bookmarkTargets, ([id, { title, level, identity }]) => ({
-              id, title, level, identity,
+              id,
+              title,
+              level,
+              identity,
             })),
           },
           { reconcile: true },
