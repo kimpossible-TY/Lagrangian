@@ -6809,6 +6809,122 @@
             "sha256": "cb35163c52008741eb46324f87448985e437519378e92e9dd3ab41afd60bc37a"
           }
         ]
+      },
+      {
+        "revision": "57b3ffbe84e9f9e9ef5bb863fafcac940e6745fa",
+        "baseRevision": "c47ddc9b4fce8517b050bde51e04f4029f0ac46b",
+        "files": [
+          {
+            "path": "crates/tinymist/src/tool/preview/flow.rs",
+            "baseSHA256": "fa9f52ee06a66fbb367754c11f324292e7d360a2212428b112eaa8eb27ed50b6",
+            "sha256": "043fec8c14308eddd466dd3a6b77637381f0bd4d3b8c6e10d6e09d283585418e"
+          },
+          {
+            "path": "crates/typst-preview/src/outline.rs",
+            "baseSHA256": "1784301610148f83da55bdb2155aa28c01209961a49a0ac9262c1b804a45e2a2",
+            "sha256": "b73f31cec6b67087154ee598cc7a5df300e0442c65a8baa02007613c0cfc0c00"
+          },
+          {
+            "path": "crates/typst-preview/src/paged_flow.rs",
+            "baseSHA256": "68777b8b0bef9d7b22cc3ddfb75447ee614ae6d61ad2ced95121eaf4f958950a",
+            "sha256": "9239f51e2930395f18c5fbd9022048952506c3af21f77bbe0c1ea4b1253d4a21"
+          },
+          {
+            "path": "docs/tinymist/dev/reader-architecture.md",
+            "baseSHA256": "b67a9d7067747cae65d5aeee88fdf1f4f0aa539b1495e5ddfcae622c6681e489",
+            "sha256": "2274a6f361d597b233697db02764cbbb532518e70f9de0c0b62e3b86f8230e40"
+          },
+          {
+            "path": "docs/tinymist/dev/reader-architecture.typ",
+            "baseSHA256": "357d04e9ad22b9a1e41c4f3e14326230ded481329d18380cc83d1d6e072b2ab9",
+            "sha256": "74319456ba79f7e509e2d7b2caa5c6aa912f2fe4e2887e7b47da6bcc450fb426"
+          },
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "cb35163c52008741eb46324f87448985e437519378e92e9dd3ab41afd60bc37a",
+            "sha256": "c6af755e183ba852aab53ffe22bf5efdac70c970eadc7eec80498a99007930cd"
+          },
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/specs/paged-preview-chrome/spec.md",
+            "baseSHA256": "b5b6b5708b5bc79fc6930024548f66fc5697ffbefc53a2ce4470932e4a384d8e",
+            "sha256": "db6979b8cac88b4206ea482421821f21936d24dcb402f85fda8a255872dd0008"
+          },
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/tasks.md",
+            "baseSHA256": "df927429c400c2593e410566201a2a0e1e9fbbf2455f2ba3b16d5dd4b1d92d7b",
+            "sha256": "ed48772584157c4f3b3c99bc294fe0ea67a8d8594f9644e18576f19f8e5f43a2"
+          },
+          {
+            "path": "tests/preview/fixtures/paged-chrome.typ",
+            "baseSHA256": "5f43029b231a0b4f02a759ef90a5c19765da01d326061914cb6cbea1748d4064",
+            "sha256": "04a0e300513226b160bb9813d8160f925726abfde28915fce3410a1fa6c62575"
+          },
+          {
+            "path": "tests/preview/paged-chrome-browser.mjs",
+            "baseSHA256": "94b12cb1f1958423f1f3a1221ce93a02580b5cd3f329eb6d0fd3255b821ee252",
+            "sha256": "7c0c4138b7233fa604653f81ba00f8c72281ff46826b2ecf6f442c64ce6c2204"
+          },
+          {
+            "path": "tests/preview/paged-flow-browser.mjs",
+            "baseSHA256": "1d50a33296dbb350c75d52f44d17c6cf58fc35bd2bf8a9478ba0c044e451dcf9",
+            "sha256": "608cee6bde2ca211895d7a537f07c583e8ff443ed62f5fd5c04e9f9a066de97b"
+          },
+          {
+            "path": "tests/preview/paged-flow-fixture.py",
+            "baseSHA256": "e4020f1185584e2b5ff3640ccb6e971726ed5dfd6793a718a532c31e4e626160",
+            "sha256": "b247c06fd75a29c47ea156932a904d5b343e27312964749d62d56134d567c300"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/compiler/inputs.py",
+            "baseSHA256": "948120212fb982a3178ce9cc6b2c389ce1004e86e85ed361297badfb491a4574",
+            "sha256": "83e4bd72b65c2352e1467994b30ba3d01d55f5e56b8cabb10ee87f5c5ba1c256"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/server/state.py",
+            "baseSHA256": "9de2884917cdf59eba7ed0d8f95c7699b594ca6c48da4d9afb480f7e8c75631b",
+            "sha256": "dbfc9afd09ddf0976e612113d230e755c837b77c57aa0e807304d5d1ff55a81f"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/services/chapter_flow.py",
+            "baseSHA256": "cb71aa11a609a2b21a65302319de99cb8953b653a8eb7f5ed0be33874613dae4",
+            "sha256": "1700731cd69261cae338ec8ffd5809574bdefe46127d649a6182c8b8d74812a1"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/services/paged_flow.py",
+            "baseSHA256": "173365b23c8216527e59ae1f99fa35d3318fc8579e339a5e9921813f1a1d7bc3",
+            "sha256": "c6f60a2b20980caa60cc20e8c4e2035d03d3077ecee61cf7b174658a04d7767c"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_paged_flow.py",
+            "baseSHA256": "30e02fe1f37b8543ccf22eb5502a5b669d6bd409c6237d46ea247afc659b2a17",
+            "sha256": "7ea2027d4e8997dda43559e152ba070c252d4116d8ace1a5dd85119c65d1d712"
+          },
+          {
+            "path": "tools/reader-common/chrome/outline-list.d.ts",
+            "baseSHA256": "d89d12c13dfb1124d7b85839faaa903ec7f77c2a4882af841b6d92f6eaaa1c89",
+            "sha256": "ab4872dde3d18ed2d6246d73e333b9da3da4e5a5ae4577f27acf604dd2f97c0a"
+          },
+          {
+            "path": "tools/reader-common/chrome/outline-list.js",
+            "baseSHA256": "8ce9f79be36c8f599c53fcd3178bbe0166020b3757ecde69b3275cd34ed03297",
+            "sha256": "f28a895ac92a4dca98e6638ae27a1a955a37ece5a3077f6c696358f15b63509f"
+          },
+          {
+            "path": "tools/typst-preview-frontend/src/features/chrome/paged-chrome.ts",
+            "baseSHA256": "ccc525bb5601d7af227179516f1d4d1ff840590a58a591dba6e388a81c2d8272",
+            "sha256": "f74f4238310dc75601006fe92d01c4f7c60c0639ff812b4c94b655b189194912"
+          },
+          {
+            "path": "tools/typst-preview-frontend/src/features/chrome/paged-flow.test.ts",
+            "baseSHA256": null,
+            "sha256": "fd1cdba58b35923dc903edbbb51aeb48e9688895c63c055a5e62597de910fbf0"
+          },
+          {
+            "path": "tools/typst-preview-frontend/src/features/chrome/paged-flow.ts",
+            "baseSHA256": "934ca7c3e7bcb26df65e54edfe31dd33fdc923d2d6d09c30d08e01101419a009",
+            "sha256": "bc174c1278bf8b9958b90d40e5cd9428f656143678feeb34075f858730dad19d"
+          }
+        ]
       }
     ]
   }
