@@ -247,7 +247,7 @@ fn resolve(
                 let raw_proof = source_proofs
                     .entry(*id)
                     .or_insert_with(|| input_proof(raw.as_slice()));
-                if raw_proof != expected {
+                if raw_proof.as_str() != expected {
                     return None;
                 }
                 // A proven unlabeled location must hit the exact first authored byte.

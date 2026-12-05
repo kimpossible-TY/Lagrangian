@@ -6,24 +6,24 @@ use std::ops::Range;
 use std::path::Path;
 
 use reflexo::debug_loc::SourceSpanOffset;
-use reflexo_typst::{Bytes, Error, TypstDocument, error::prelude::*};
+use reflexo_typst::{error::prelude::*, Bytes, Error, TypstDocument};
 use tinymist_preview::{
     CompileStatus, DocToSrcJumpInfo, EditorServer, Location, MemoryFiles, MemoryFilesShort,
 };
 use tinymist_project::LspCompiledArtifact;
 use tinymist_query::{jump_from_click, jump_from_cursor};
-use typst::World;
 use typst::introspection::{
     Location as ElementLocation, MetadataElem, PagedPosition as Position, Tag,
 };
 use typst::layout::{Abs, Frame, FrameItem, Point};
 use typst::model::{Destination, OutlineElem, OutlineEntry};
 use typst::syntax::{FileId, LinkedNode, Source, Span, SyntaxKind, VirtualRoot};
+use typst::World;
 use typst_shim::syntax::LinkedNodeExt;
 
 use crate::project::{LspInterrupt, ProjectClient, ProjectInsId};
 use crate::world::vfs::{
-    FileChangeSet, WorkspaceResolution, WorkspaceResolver, notify::MemoryEvent,
+    notify::MemoryEvent, FileChangeSet, WorkspaceResolution, WorkspaceResolver,
 };
 use crate::*;
 
