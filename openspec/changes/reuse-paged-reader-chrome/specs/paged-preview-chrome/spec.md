@@ -11,6 +11,18 @@ The registered Paged Reader SHALL use the Web Viewer toolbar presentation and ou
 - **AND** activating a bookmark navigates to its verified page and coordinates from that frame
 - **AND** absent, out-of-bounds, or superseded positions cannot navigate
 
+#### Scenario: Operate the outline with the keyboard
+
+- **WHEN** Space is pressed on a focused toolbar or outline button
+- **THEN** the button performs its native action
+- **AND** the open outline scopes keyboard input so document scrolling and keyboard zoom resume after dismissal
+
+#### Scenario: Reconcile the open outline after a document edit
+
+- **WHEN** a new rendered frame arrives while the outline is open
+- **THEN** a surviving focused entry retains focus and the outline marks the current reading location using the accepted frame
+- **AND** if the last bookmark disappears, the outline closes and focus returns to an available toolbar control
+
 ### Requirement: Accepted page fills supply chrome appearance
 
 The registered Paged Reader SHALL apply the active accepted page’s supported solid background to browser chrome tokens. The existing Reader palette SHALL cover unavailable or unsupported fills. Chrome SHALL provide legible foreground, focus, and opaque reduced-transparency states without modifying document paint, layout, zoom, selection, or link behavior.
@@ -19,6 +31,11 @@ The registered Paged Reader SHALL apply the active accepted page’s supported s
 
 - **WHEN** a new theme is requested and its paged frame settles
 - **THEN** chrome adopts that accepted frame’s page fill while reading position uses the existing restoration behavior
+
+#### Scenario: Viewport redraw crosses a page-fill boundary
+
+- **WHEN** zoom or another viewport redraw moves the reading line onto a different accepted page
+- **THEN** toolbar and outline tokens reflect that page’s fill as soon as the redraw settles, even without scrolling or a new document frame
 
 ### Requirement: Paged Flow requires independently verified accepted targets
 

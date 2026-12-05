@@ -1,28 +1,53 @@
 export function createOutlineList(outline, setLanguage = () => {}) {
-  function index(nextManifest) {
-    outline.replaceChildren();
+  const rowKey = (level, title, occurrence) => JSON.stringify([+level, title, +occurrence]);
+
+  function index(nextManifest, { reconcile = false } = {}) {
+    const focused =
+      reconcile && outline.contains(document.activeElement) ? document.activeElement : null;
+    const existing = new Map();
+    if (reconcile) {
+      for (const link of outline.querySelectorAll("a")) {
+        const { level, outlineTitle, outlineOccurrence } = link.dataset;
+        existing.set(rowKey(level, outlineTitle, outlineOccurrence), link);
+      }
+    } else outline.replaceChildren();
     const rootLevel = nextManifest.outline.reduce(
       (level, node) => Math.min(level, node.level),
       Infinity,
     );
     const occurrences = new Map();
-    for (const node of nextManifest.outline) {
-      const link = document.createElement("a");
-      link.href = `#${encodeURIComponent(node.id)}`;
-      link.textContent = node.title;
-      link.dataset.level = node.level;
-      link.dataset.outlineTitle = node.title;
+    const ordered = nextManifest.outline.map((node) => {
       const key = JSON.stringify([node.level, node.title]);
       const occurrence = occurrences.get(key) ?? 0;
-      link.dataset.outlineOccurrence = occurrence;
       occurrences.set(key, occurrence + 1);
+      const identity = rowKey(node.level, node.title, occurrence);
+      const link = existing.get(identity) ?? document.createElement("a");
+      existing.delete(identity);
+      link.href = `#${encodeURIComponent(node.id)}`;
+      if (link.textContent !== node.title) link.textContent = node.title;
+      link.dataset.level = node.level;
+      link.dataset.outlineTitle = node.title;
+      link.dataset.outlineOccurrence = occurrence;
       link.style.setProperty("--outline-depth", node.level - rootLevel);
       setLanguage(link, nextManifest.language ?? "");
-      outline.append(link);
+      return link;
+    });
+    if (!reconcile) {
+      for (const link of ordered) outline.append(link);
+      return;
+    }
+    for (const link of existing.values()) link.remove();
+    let cursor = outline.firstElementChild;
+    for (const link of ordered) {
+      if (link === cursor) cursor = cursor.nextElementSibling;
+      else outline.insertBefore(link, cursor);
+    }
+    if (focused && outline.contains(focused) && document.activeElement !== focused) {
+      focused.focus({ preventScroll: true });
     }
   }
 
-  function reveal(current, focus = true) {
+  function markCurrent(current) {
     let selected = null;
     for (const link of outline.querySelectorAll("a")) {
       if (decodeURIComponent(link.hash.slice(1)) === current) {
@@ -30,6 +55,11 @@ export function createOutlineList(outline, setLanguage = () => {}) {
         selected = link;
       } else link.removeAttribute("aria-current");
     }
+    return selected;
+  }
+
+  function reveal(current, focus = true) {
+    const selected = markCurrent(current);
     if (selected) {
       if (focus) selected.focus({ preventScroll: true });
       const list = outline.getBoundingClientRect();
@@ -38,5 +68,5 @@ export function createOutlineList(outline, setLanguage = () => {}) {
     }
   }
 
-  return { index, reveal };
+  return { index, markCurrent, reveal };
 }

@@ -32,6 +32,7 @@ export interface Options {
   isContentPreview?: boolean;
   sourceMapping?: boolean;
   retrieveDOMState?: () => ContainerDOMState;
+  isKeyboardNavigationBlocked?: () => boolean;
 }
 
 export type GConstructor<T = {}> = new (...args: any[]) => T;
@@ -77,7 +78,7 @@ export class TypstDocumentContext<O = any> {
   public hookedElem: TypstDomHookedElement;
   public windowElem: TypstDomWindowElement;
   public kModule: RenderSession;
-  public opts: O;
+  public opts: Options & O;
   modes: [string, TypstDocumentFacade][] = [];
 
   /// Configuration fields
@@ -168,7 +169,7 @@ export class TypstDocumentContext<O = any> {
     this.windowElem = opts.windowElem;
     this.hookedElem = opts.hookedElem;
     this.kModule = opts.kModule;
-    this.opts = opts || {};
+    this.opts = opts;
     this.renderWork = new RenderScheduler({
       render: () => this.renderChanges(),
       blocked: () => hasPreviewSelection(this.hookedElem),
@@ -340,6 +341,15 @@ export class TypstDocumentContext<O = any> {
     // Ctrl+= or Ctrl+- rescaling
     const isMac = navigator.platform.toUpperCase().indexOf("MAC") !== -1;
     const keydownEventHandler = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        ["=", "+", "-"].includes(event.key) &&
+        this.opts.isKeyboardNavigationBlocked?.()
+      ) {
+        event.preventDefault();
+        return;
+      }
       if ((!isMac && event.ctrlKey) || (isMac && event.metaKey)) {
         if (event.key === "=") {
           event.preventDefault();

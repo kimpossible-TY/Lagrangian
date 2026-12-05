@@ -149,6 +149,7 @@ export async function wsMain({
       kModule,
       previewMode,
       isContentPreview,
+      isKeyboardNavigationBlocked: chrome?.ownsKeyboardInput,
       // set rescale target to `body`
       retrieveDOMState() {
         return {
@@ -247,6 +248,8 @@ export async function wsMain({
       if (chromeNeedsPublication && !svgDoc.impl.patchQueue.length) {
         chromeNeedsPublication = false;
         chrome?.accept(mergedChrome);
+      } else {
+        chrome?.refreshViewportColors();
       }
       // Capture eligibility follows both rendering and initial navigation.
       onDidRender?.(svgDoc.impl);
@@ -419,8 +422,11 @@ export async function wsMain({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
-        e.target instanceof HTMLElement &&
-        e.target.matches("input, select, textarea, [contenteditable]")
+        e.defaultPrevented ||
+        chrome?.ownsKeyboardInput() ||
+        (e.target instanceof HTMLElement &&
+          (e.target.matches("input, select, textarea, [contenteditable]") ||
+            (e.key === " " && e.target.matches("button"))))
       )
         return;
       let handled = true;

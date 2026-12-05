@@ -78,13 +78,14 @@ export function mountPagedChrome() {
   const toolbar = view.querySelector<HTMLElement>(".reader-toolbar")!;
   const menu = view.querySelector<HTMLButtonElement>("#reader-menu")!;
   const dialog = view.querySelector<HTMLDialogElement>("#reader-navigation")!;
+  const close = view.querySelector<HTMLButtonElement>("#reader-navigation-close")!;
   const list = view.querySelector<HTMLElement>("#reader-outline")!;
   const help = view.querySelector<HTMLButtonElement>("#paged-reader-help")!;
   if (korean) {
     menu.setAttribute("aria-label", "목차 열기");
     list.setAttribute("aria-label", "문서 목차");
     dialog.querySelector("h2")!.textContent = "목차";
-    dialog.querySelector("#reader-navigation-close")!.setAttribute("aria-label", "목차 닫기");
+    close.setAttribute("aria-label", "목차 닫기");
   }
   root.toggleAttribute("data-paged-reader-chrome", true);
   scroller.parentElement!.before(toolbar);
@@ -124,24 +125,31 @@ export function mountPagedChrome() {
       root.style.removeProperty("--paged-accepted-opacity");
     }
   };
+  const currentBookmark = () => {
+    const reading = readViewport();
+    if (!reading) return null;
+    let current = null;
+    frame?.bookmarks.forEach(({ position }, index) => {
+      const page = position.page_no - 1;
+      const height = Number(sheet(position.page_no)?.getAttribute("data-page-height"));
+      if (
+        page < reading.page ||
+        (page === reading.page && height > 0 && position.y <= reading.y * height)
+      ) {
+        current = String(index);
+      }
+    });
+    return current;
+  };
   const drawer = new OutlineDrawer(dialog, menu, {
-    beforeOpen() {
-      const reading = readViewport();
-      let current = null;
-      frame?.bookmarks.forEach(({ position }, index) => {
-        const page = position.page_no - 1;
-        const height = Number(sheet(position.page_no)?.getAttribute("data-page-height"));
-        if (
-          reading &&
-          (page < reading.page ||
-            (page === reading.page && height > 0 && position.y <= reading.y * height))
-        ) {
-          current = String(index);
-        }
-      });
-      rows.reveal(current);
-    },
+    beforeOpen: () => rows.reveal(currentBookmark()),
   });
+  const setOutlineAvailable = (available: boolean) => {
+    const returnToHelp = !available && (drawer.target || document.activeElement === menu);
+    menu.disabled = !available;
+    if (!available && drawer.target) drawer.close();
+    if (returnToHelp) help.focus({ preventScroll: true });
+  };
   help.addEventListener("click", () => document.getElementById("typst-top-help-button")?.click());
   list.addEventListener("click", (event) => {
     const link = (event.target as Element).closest("a");
@@ -195,13 +203,14 @@ export function mountPagedChrome() {
   );
 
   return {
+    ownsKeyboardInput: () => dialog.open,
+    refreshViewportColors: colorForViewport,
     setThemeControl(select: HTMLSelectElement) {
       toolbar.querySelector(".reader-toolbar-trailing")!.prepend(select);
     },
     suspend() {
       ready = false;
-      if (drawer.target) drawer.close();
-      menu.disabled = true;
+      setOutlineAvailable(false);
     },
     pauseNavigation() {
       ready = false;
@@ -212,17 +221,24 @@ export function mountPagedChrome() {
       }
       if (next !== frame) {
         frame = next;
-        rows.index({
-          outline:
-            frame?.bookmarks.map(({ title, level }, index) => ({
-              id: String(index),
-              title,
-              level,
-            })) ?? [],
-        });
+        rows.index(
+          {
+            outline:
+              frame?.bookmarks.map(({ title, level }, index) => ({
+                id: String(index),
+                title,
+                level,
+              })) ?? [],
+          },
+          { reconcile: true },
+        );
       }
       ready = Boolean(next);
-      menu.disabled = !next?.bookmarks.length;
+      setOutlineAvailable(Boolean(next?.bookmarks.length));
+      if (drawer.target) {
+        rows.markCurrent(currentBookmark());
+        if (!dialog.contains(document.activeElement)) close.focus({ preventScroll: true });
+      }
       sampledPage = -1;
       if (next) colorForViewport();
       else applyFill();

@@ -7,13 +7,13 @@ A selectable paragraph at the beginning of the compiled document.
 
 #link(<last>)[Jump to the final bookmark.]
 
-#pagebreak()
+#set page(fill: if dark { rgb("#ffe6ac") } else { rgb("#242146") })
 
 = Second bookmark <second>
 == Nested bookmark
 A second page with a nested outline entry from the same compiled document.
 
-#pagebreak()
+#set page(fill: if dark { rgb("#17212f") } else { rgb("#fff4de") })
 
 = Final bookmark <last>
 The verified target has a real page position.
