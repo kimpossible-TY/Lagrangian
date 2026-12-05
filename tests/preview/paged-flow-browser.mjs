@@ -144,6 +144,7 @@ try {
     await input.press("Escape");
     assert.ok(await controls.isHidden());
     assert.ok(await focused(trigger));
+    if (theme === "dark") assert.ok(await drawer.isVisible());
     await page.keyboard.press("g");
     assert.ok(await focused(input));
     await input.fill("2");
@@ -185,7 +186,9 @@ try {
   assert.ok(await proof("Ambiguous proof step").isDisabled());
   assert.ok(await proof("Unmapped proof step").isDisabled());
   assert.ok(await proof("Wrong line proof step").isDisabled());
+  await page.locator("#paged-reader-pages summary").click();
   await proof("Second proof step").click();
+  assert.ok(await page.locator("#paged-reader-pages #typst-top-toolbar-end").isHidden());
   await waitActive("Second proof step");
   const light = await assertProofVisible("Light Flow: second proof", 2);
   await capture("light");
@@ -311,6 +314,15 @@ try {
       panel.left >= 0, panel.right <= innerWidth];
   });
   assert.deepEqual(narrowBounds, [true, true, true, true]);
+  const narrowPages = narrow.locator("#paged-reader-pages");
+  const narrowInput = narrowPages.getByRole("textbox", { name: "Current page" });
+  await narrowInput.fill("3");
+  await narrowInput.press("Enter");
+  assert.equal(await narrowPages.locator("summary").textContent(), "3 / 3");
+  await narrowPages.locator("summary").click();
+  assert.equal(await narrowInput.inputValue(), "3");
+  await narrowPages.getByRole("button", { name: "Previous page" }).click();
+  assert.equal(await narrowPages.locator("summary").textContent(), "2 / 3");
   await narrow.close();
   console.log("PASS: registered document navigator shares the existing page controls, tracks jumps and scroll, and stays readable in both themes down to 320px");
   console.log(

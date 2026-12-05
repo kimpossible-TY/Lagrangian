@@ -434,9 +434,6 @@ export async function wsMain({
           if (/^[0-9]+$/.test(e.target.value) && chrome.pages.select(Number(e.target.value))) {
             chrome.pages.dismiss();
           }
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          chrome.pages.dismiss();
         }
         return;
       }

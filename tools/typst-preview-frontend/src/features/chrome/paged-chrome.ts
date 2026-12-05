@@ -137,6 +137,7 @@ export function mountPagedChrome() {
   let paintFrame = 0;
   let pageCount = 0;
   let currentPage = 0;
+  let pageSelection: { page: number; scrollTop: number } | undefined;
 
   const visibleTop = () =>
     Math.max(0, toolbar.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top);
@@ -169,6 +170,8 @@ export function mountPagedChrome() {
   };
   const navigate = (destination: PagedPosition) => {
     if (!validPosition(destination)) return false;
+    pages.open = false;
+    pageSelection = undefined;
     const { page_no, x, y } = destination;
     const { width, height } = dimensions(page_no);
     return restoreReferenceOrigin(
@@ -181,8 +184,22 @@ export function mountPagedChrome() {
     if (!pageCount) return;
     const index = captureReferenceOrigin(scroller, app, visibleTop())?.page;
     if (index === undefined) return;
-    if (currentPage !== index + 1) {
-      currentPage = index + 1;
+    // Scroll bounds may leave the chosen page visible below the reading line.
+    // Keep that selection until the viewport moves or the page stops being visible.
+    if (pageSelection) {
+      const rect = sheet(pageSelection.page)?.getBoundingClientRect();
+      if (
+        pageSelection.scrollTop !== scroller.scrollTop ||
+        !rect?.height ||
+        rect.bottom <= toolbar.getBoundingClientRect().bottom ||
+        rect.top >= Math.min(scroller.getBoundingClientRect().bottom, window.innerHeight)
+      ) {
+        pageSelection = undefined;
+      }
+    }
+    const page = pageSelection?.page ?? index + 1;
+    if (currentPage !== page) {
+      currentPage = page;
       if (document.activeElement !== pageInput) pageInput.value = String(currentPage);
     }
     const indicator = `${currentPage} / ${pageCount}`;
@@ -265,6 +282,16 @@ export function mountPagedChrome() {
     if (returnToHelp) help.focus({ preventScroll: true });
   };
   pages.hidden = true;
+  const dismissPages = () => {
+    if (!pages.open) return;
+    pages.open = false;
+    pageSummary.focus({ preventScroll: true });
+  };
+  pages.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !pages.open || event.defaultPrevented) return;
+    event.preventDefault();
+    dismissPages();
+  });
   pages.addEventListener("toggle", () => {
     if (pages.open && document.activeElement !== pageInput) pageInput.value = String(currentPage);
   });
@@ -317,6 +344,7 @@ export function mountPagedChrome() {
       pages.hidden = true;
       pageCount = 0;
       currentPage = 0;
+      pageSelection = undefined;
       ready = false;
       setOutlineAvailable(false);
       flow.suspend();
@@ -339,11 +367,7 @@ export function mountPagedChrome() {
         pageInput.focus({ preventScroll: true });
         pageInput.select();
       },
-      dismiss() {
-        if (!pages.open) return;
-        pages.open = false;
-        pageSummary.focus({ preventScroll: true });
-      },
+      dismiss: dismissPages,
       select(page: number) {
         if (!Number.isSafeInteger(page) || page < 1 || page > pageCount) return false;
         const moved = restoreReferenceOrigin(
@@ -352,6 +376,7 @@ export function mountPagedChrome() {
           app,
         );
         if (moved) {
+          pageSelection = { page, scrollTop: scroller.scrollTop };
           viewportChanged();
           pageInput.value = String(currentPage);
         }
@@ -361,6 +386,7 @@ export function mountPagedChrome() {
     afterViewport() {
       pageCount = app.querySelectorAll(".typst-page-inner").length;
       pageTotal.textContent = String(pageCount);
+      pageInput.style.setProperty("--page-length-digits", String(String(pageCount).length));
       pages.hidden = !pageCount;
       viewportChanged();
     },
