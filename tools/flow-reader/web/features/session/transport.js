@@ -1,3 +1,5 @@
+import { requestReaderBody } from "../../reader-common/session/activity.js";
+
 /** Bounded workers preserve result order and drain before reporting failure. */
 export async function mapConcurrent(items, concurrency, action) {
   const results = new Array(items.length);
@@ -157,25 +159,19 @@ export class ReaderTransport {
     const now = () => globalThis.performance?.now() ?? Date.now();
     const started = now();
     const controller = new AbortController();
-    const abort = () => controller.abort();
-    if (options.signal?.aborted) abort();
-    else options.signal?.addEventListener("abort", abort, { once: true });
     this.pending.add(controller);
-    const timer = setTimeout(() => controller.abort(), timeout);
     try {
-      const response = await this.request(path, {
-        ...options,
-        signal: controller.signal,
-      });
-      if (!response.ok) throw new Error(`Reader HTTP ${response.status}`);
-      const result = await response[format]();
-      if (controller.signal.aborted) throw new DOMException("Request aborted", "AbortError");
+      const result = await requestReaderBody(
+        (signal) => this.request(path, { ...options, signal }),
+        {
+          signal: options.signal, controller, timeout, format,
+          onHttpError(status) { throw new Error(`Reader HTTP ${status}`); },
+        },
+      );
       const sample = Math.max(0, now() - started);
       this.rttMs = this.rttMs === null ? sample : 0.35 * sample + 0.65 * this.rttMs;
       return result;
     } finally {
-      clearTimeout(timer);
-      options.signal?.removeEventListener("abort", abort);
       this.pending.delete(controller);
     }
   }

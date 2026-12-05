@@ -1,6 +1,7 @@
 import "../../../../reader-common/flow/flow.css";
-import { FlowDrawer, requestFlowJson, type FlowPositionIndex } from "../../../../reader-common/flow/drawer.js";
+import { FlowDrawer, type FlowPositionIndex } from "../../../../reader-common/flow/drawer.js";
 import { mountFlowView } from "../../../../reader-common/flow/view.js";
+import { requestReaderBody } from "../../../../reader-common/session/activity.js";
 import type { ReferenceOrigin } from "../navigation/reference-navigation";
 
 export interface FlowIdentity {
@@ -225,7 +226,7 @@ export class PagedFlow {
   private async fetch(connection: Connection, signal: AbortSignal): Promise<Payload | undefined> {
     const url = new URL(this.url);
     url.search = `proof=${connection.identity.proof}`;
-    const value = await requestFlowJson<Payload>(
+    const value = await requestReaderBody<Payload>(
       (signal) => fetch(url, { signal, cache: "no-store", redirect: "error" }),
       { signal, timeout: 5000, onHttpError: () => undefined },
     );

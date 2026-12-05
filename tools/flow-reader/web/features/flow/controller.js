@@ -1,4 +1,5 @@
-import { FlowDrawer, requestFlowJson } from '../../reader-common/flow/drawer.js';
+import { FlowDrawer } from '../../reader-common/flow/drawer.js';
+import { requestReaderBody } from '../../reader-common/session/activity.js';
 import { mountFlowView } from '../../reader-common/flow/view.js';
 import { overlayOpen } from '../navigation/reading-navigation.js';
 
@@ -58,7 +59,7 @@ export class FlowController extends FlowDrawer {
     const request = this.request = new AbortController();
     try {
       const path = `api/flow?revision=${encodeURIComponent(state.revision)}`;
-      const payload = await requestFlowJson(
+      const payload = await requestReaderBody(
         (signal) => this.fetchFlow(path, { signal, cache: 'no-cache' }), {
           signal: request.signal, timeout: 10000,
           onHttpError(status) {

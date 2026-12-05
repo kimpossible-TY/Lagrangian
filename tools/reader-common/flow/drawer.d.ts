@@ -26,8 +26,3 @@ export class FlowDrawer<Anchor> {
   present(payload: unknown): void;
   dispose(): void;
 }
-
-export function requestFlowJson<T>(
-  request: (signal: AbortSignal) => Promise<Response>,
-  options: { signal: AbortSignal; timeout: number; onHttpError: (status: number) => T | undefined },
-): Promise<T | undefined>;

@@ -46,3 +46,14 @@ export class ActivityNotice {
   refresh(): void;
   dispose(): void;
 }
+
+export function requestReaderBody<T>(
+  request: (signal: AbortSignal) => Promise<Response>,
+  options: {
+    signal?: AbortSignal;
+    controller?: AbortController;
+    timeout: number;
+    format?: "json" | "text";
+    onHttpError: (status: number) => T | undefined;
+  },
+): Promise<T | undefined>;
