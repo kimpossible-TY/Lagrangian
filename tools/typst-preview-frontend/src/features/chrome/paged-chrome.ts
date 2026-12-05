@@ -174,11 +174,13 @@ export function mountPagedChrome() {
     pageSelection = undefined;
     const { page_no, x, y } = destination;
     const { width, height } = dimensions(page_no);
-    return restoreReferenceOrigin(
+    const moved = restoreReferenceOrigin(
       { page: page_no - 1, x: x / width, y: y / height, viewportY: readingY() },
       scroller,
       app,
     );
+    if (moved) viewportChanged();
+    return moved;
   };
   const viewportChanged = (selectedPage?: number) => {
     if (!pageCount) return;
