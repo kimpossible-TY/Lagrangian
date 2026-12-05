@@ -21,7 +21,6 @@ MASK = (1 << 64) - 1
 
 @dataclass(frozen=True)
 class PagedInputs:
-    root: Path
     entry: str
     proof: str
     fingerprint: str
@@ -74,57 +73,64 @@ def accepted_paged_inputs(project, dependencies, source_stamp, fingerprint):
     """Project the saved bytes only after they match the compiler's evidence."""
     if not isinstance(fingerprint, str) or not re.fullmatch(r"v1:[a-f0-9]{64}", fingerprint):
         return None
-    budget = MetadataBudget(HTML_INPUT_LIMITS[0])
     try:
-        root = budget.probe(project.root.resolve, strict=True)
-        entry = budget.probe((root / project.entry).resolve, strict=True)
-        packages = budget.probe(project.packages.resolve)
-        package_cache = budget.probe(package_cache_root)
-        if not entry.is_relative_to(root):
-            return None
-        # These HTML presentation packages stay in the freshness fingerprint.
-        adapters = READER_ROOT / "packages"
-        wrapper_inputs = tuple(budget.probe(path.resolve) for path in (
-            adapters / "local/flow-reader/0.1.0",
-            adapters / "local/flow-inputs/0.1.0",
-            adapters / "preview/mannot/0.4.0",
-            package_cache / "preview/tiptoe/0.4.0",
-        ))
-        records = paged_input_records(project, dependencies, source_stamp, budget)
-        if disk_evidence_fingerprint(records) != fingerprint:
-            return None
-        files = {
-            Path(name): record for name, record in records["files"].items()
-            if Path(name).is_relative_to(root)
-            or not any(Path(name).is_relative_to(adapter) for adapter in wrapper_inputs)
-        }
-        if len(files) > MAX_INPUTS or entry not in files:
-            return None
-        body = bytearray(b"paged-flow-v1\0")
-        sources = {}
-
-        def append(value):
-            if len(value) > MAX_BYTES - len(body) - 8:
-                raise ValueError("Paged Flow proof exceeds the byte limit")
-            body.extend(struct.pack("<Q", len(value)))
-            body.extend(value)
-
-        append(str(root).encode())
-        append(str(entry).encode())
-        for path, (raw, digest) in sorted(files.items(), key=lambda item: str(item[0])):
-            if not any(path.is_relative_to(base) for base in (root, packages, package_cache)):
-                return None
-            append(str(path).encode())
-            append(raw)
-            if path.suffix == ".typ" and path.is_relative_to(root):
-                sources[path.relative_to(root).as_posix()] = digest, "v1:" + _sip128(raw)
-        return PagedInputs(root, entry.relative_to(root).as_posix(), "v1:" + _sip128(body),
-                           fingerprint, sources)
-    except (OSError, UnicodeError, ValueError, RuntimeError):
+        with MetadataBudget(HTML_INPUT_LIMITS[0]) as budget:
+            inputs = _accepted_paged_inputs(project, dependencies, source_stamp, fingerprint, budget)
+            if inputs is not None:
+                budget.recheck()
+            return inputs
+    except (OSError, UnicodeError, ValueError, RuntimeError, NotImplementedError):
         return None
 
 
-def paged_payload(inputs, token, flow, budget):
+def _accepted_paged_inputs(project, dependencies, source_stamp, fingerprint, budget):
+    root = budget.resolve(project.root)
+    entry = budget.resolve(root / project.entry)
+    packages = budget.resolve(project.packages, strict=False)
+    package_cache = budget.resolve(package_cache_root(resolve=False), strict=False)
+    if not entry.is_relative_to(root):
+        return None
+    # These HTML presentation packages stay in the freshness fingerprint.
+    adapters = READER_ROOT / "packages"
+    wrapper_inputs = tuple(budget.resolve(path, strict=False) for path in (
+        adapters / "local/flow-reader/0.1.0",
+        adapters / "local/flow-inputs/0.1.0",
+        adapters / "preview/mannot/0.4.0",
+        package_cache / "preview/tiptoe/0.4.0",
+    ))
+    records = paged_input_records(project, dependencies, source_stamp, budget)
+    if disk_evidence_fingerprint(records) != fingerprint:
+        return None
+    files = {
+        Path(name): record for name, record in records["files"].items()
+        if Path(name).is_relative_to(root)
+        or not any(Path(name).is_relative_to(adapter) for adapter in wrapper_inputs)
+    }
+    if len(files) > MAX_INPUTS or entry not in files:
+        return None
+    body = bytearray(b"paged-flow-v1\0")
+    sources = {}
+
+    def append(value):
+        if len(value) > MAX_BYTES - len(body) - 8:
+            raise ValueError("Paged Flow proof exceeds the byte limit")
+        body.extend(struct.pack("<Q", len(value)))
+        body.extend(value)
+
+    append(str(root).encode())
+    append(str(entry).encode())
+    for path, (raw, digest) in sorted(files.items(), key=lambda item: str(item[0])):
+        if not any(path.is_relative_to(base) for base in (root, packages, package_cache)):
+            return None
+        append(str(path).encode())
+        append(raw)
+        if path.suffix == ".typ" and path.is_relative_to(root):
+            sources[path.relative_to(root).as_posix()] = digest, "v1:" + _sip128(raw)
+    return PagedInputs(entry.relative_to(root).as_posix(), "v1:" + _sip128(body),
+                       fingerprint, sources)
+
+
+def paged_payload(inputs, token, flow):
     """Project extractor data onto exact file/line/label queries for the engine."""
     count = 0
 
@@ -156,8 +162,9 @@ def paged_payload(inputs, token, flow, budget):
                 or ("entry" in flow and flow["entry"] != inputs.entry)):
             return None
         for record in flow["files"]:
-            path = budget.probe((inputs.root / record["file"]).resolve)
-            file = path.relative_to(inputs.root).as_posix() if path.is_relative_to(inputs.root) else None
+            # The extractor must name a canonical relative path in the accepted
+            # graph. A live alias can never retarget an old Flow record.
+            file = record["file"]
             evidence = inputs.sources.get(file)
             if evidence is None:
                 file = None

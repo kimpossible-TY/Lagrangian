@@ -776,16 +776,17 @@ class ReaderState:
             token, flow = self.flow.token, self.flow.data
         if token is None:
             return None
-        budget = MetadataBudget(HTML_INPUT_LIMITS[0])
-        data = paged_payload(inputs, token, flow, budget)
+        data = paged_payload(inputs, token, flow)
         if data is None:
             return None
         # Validate the complete HTML inputs, including presentation packages,
         # after projection. Requests never read source bytes under either lock.
         try:
-            if not snapshot.paged_current(self, inputs.fingerprint, budget):
-                return None
-        except (OSError, ValueError, RuntimeError):
+            with MetadataBudget(HTML_INPUT_LIMITS[0]) as budget:
+                if not snapshot.paged_current(self, inputs.fingerprint, budget):
+                    return None
+                budget.recheck()
+        except (OSError, ValueError, RuntimeError, NotImplementedError):
             return None
         with self.lock, self._flow_lock:
             if (not self.closed and self.paged_inputs is inputs

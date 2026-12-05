@@ -180,6 +180,7 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
             if not path.is_absolute():
                 path = root / path
             # Map the prepared overlay back to the maintained package files.
+            compiler_path = path
             path = path.resolve()
             if path.is_relative_to(overlay_root):
                 relative = path.relative_to(overlay_root)
@@ -188,7 +189,10 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
                 path = adapter if adapter_manifest.exists() else project.packages / relative
             canonical = str(path.resolve())
             dependencies.add(canonical)
-            if capture_input_evidence:
+            # The persisted graph has canonical paths only. A later scan
+            # cannot attest to a workspace alias used by the compiler.
+            if capture_input_evidence and (
+                    not compiler_path.is_relative_to(root) or str(compiler_path) == canonical):
                 dependency_paths[filename] = canonical
         report["dependencies"] = sorted(dependencies)
         if result.returncode == 0:

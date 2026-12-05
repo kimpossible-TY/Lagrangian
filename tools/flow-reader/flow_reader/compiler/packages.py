@@ -9,17 +9,19 @@ import tempfile
 from flow_reader.resources import READER_ROOT as HERE
 
 
-def package_cache_root() -> Path:
+def package_cache_root(*, resolve=True) -> Path:
     """The CLI's cache root; only already discovered dependencies are captured."""
     if override := os.environ.get("TYPST_PACKAGE_CACHE_PATH"):
-        return Path(override).resolve()
-    if sys.platform == "darwin":
-        base = Path.home() / "Library/Caches"
-    elif sys.platform == "win32":
-        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
+        path = Path(override)
     else:
-        base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    return (base / "typst/packages").resolve()
+        if sys.platform == "darwin":
+            base = Path.home() / "Library/Caches"
+        elif sys.platform == "win32":
+            base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
+        else:
+            base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+        path = base / "typst/packages"
+    return path.resolve() if resolve else path
 
 
 def prepare_packages(original: Path, destination: Path) -> None:

@@ -25,7 +25,9 @@ from flow_reader.services.paged_flow import accepted_paged_inputs, paged_payload
 def accepted(project, dependencies):
     stamp = source_signature(project, dependencies)
     try:
-        records = paged_input_records(project, dependencies, stamp, MetadataBudget(HTML_INPUT_LIMITS[0]))
+        with MetadataBudget(HTML_INPUT_LIMITS[0]) as budget:
+            records = paged_input_records(project, dependencies, stamp, budget)
+            budget.recheck()
     except FileNotFoundError:
         return None
     return accepted_paged_inputs(project, dependencies, stamp, disk_evidence_fingerprint(records))
@@ -39,6 +41,7 @@ class AuditedFixture:
     """Fixture for the daemon's already-captured evidence and audited HTML."""
     def __init__(self, entry, font=None):
         self.entry, self.font = entry, font
+        self.dependencies = (entry,)
         self.capture = True
         self.evidence = None
 
@@ -46,12 +49,13 @@ class AuditedFixture:
         raw = self.entry.read_bytes()
         evidence = self.evidence
         if self.capture and evidence is None and request.capture_input_evidence:
-            evidence = {"files": {str(self.entry): digest_record(raw)}, "fonts": {}}
+            evidence = {"files": {str(path): digest_record(path.read_bytes())
+                                  for path in self.dependencies}, "fonts": {}}
             if self.font is not None:
                 evidence["fonts"][str(self.font)] = digest_record(self.font.read_bytes())
         html, audit = audit_compiled_html("<html><body><p>" + raw.decode() + "</p></body></html>", "")
         output.write_text(html, encoding="utf-8")
-        result = CompileResult(0, "", None, (str(self.entry),), 0.01, "resident", evidence)
+        result = CompileResult(0, "", None, tuple(map(str, self.dependencies)), 0.01, "resident", evidence)
         return result, hashlib.sha256(html.encode()).hexdigest(), audit, 0.01
 
 
@@ -134,18 +138,21 @@ class PagedFlowTests(unittest.TestCase):
             record = flow["files"][0]
 
             def targets():
-                section = json.loads(paged_payload(inputs, "token", flow, MetadataBudget(HTML_INPUT_LIMITS[0])))["files"][0]["sections"][0]
+                section = json.loads(paged_payload(inputs, "token", flow))["files"][0]["sections"][0]
                 return [section["target"], *(node["target"] for node in section["nodes"])]
 
             label_query = {"file": "main.typ", "lines": [5, 6], "label": "proof-label"}
             self.assertEqual(targets(), [None, label_query, None])
             record["file"] = "other/main.typ"
             self.assertEqual(targets(), [None, None, None])
+            entry.with_name("alias.typ").symlink_to(entry.name)
+            record["file"] = "alias.typ"
+            self.assertEqual(targets(), [None, None, None])
             record["file"] = "main.typ"
             record["source_hash"] = hashlib.sha256(original).hexdigest()
             self.assertEqual(targets(), [None, label_query, None])
             flow["entry"] = "another.typ"
-            self.assertIsNone(paged_payload(inputs, "token", flow, MetadataBudget(HTML_INPUT_LIMITS[0])))
+            self.assertIsNone(paged_payload(inputs, "token", flow))
             flow["entry"] = "main.typ"
             self.assertEqual(targets()[0]["sourceProof"], inputs.sources["main.typ"][1])
             self.assertIsNotNone(targets()[2]["sourceProof"])
@@ -160,7 +167,7 @@ class PagedFlowTests(unittest.TestCase):
             self.assertIsNone(accepted_paged_inputs(project, [], source_signature(project), original_fingerprint))
             section = record["sections"][0]
             section["nodes"] *= 128
-            self.assertIsNone(paged_payload(inputs, "token", flow, MetadataBudget(HTML_INPUT_LIMITS[0])))
+            self.assertIsNone(paged_payload(inputs, "token", flow))
 
     def test_request_checks_publication_and_availability_before_hashing(self):
         with TemporaryDirectory() as tmp:
@@ -195,7 +202,7 @@ class PagedFlowTests(unittest.TestCase):
             def read_records(project, dependencies, stamp, budget):
                 self.assertFalse(state.lock.locked())
                 self.assertFalse(state._flow_lock.locked())
-                self.assertLess(budget.remaining, HTML_INPUT_LIMITS[0])
+                self.assertEqual(budget.remaining, HTML_INPUT_LIMITS[0])
                 return paged_input_records(project, dependencies, stamp, budget)
 
             with patch(f"{owner}.paged_input_records", side_effect=read_records):
@@ -287,6 +294,55 @@ class PagedFlowTests(unittest.TestCase):
                     self.assertTrue(ok)
                     self.assertIsNone(legacy.paged_inputs)
 
+    def test_replacing_an_already_read_input_withholds_publication_and_response(self):
+        for during in ("publication", "response"):
+            with self.subTest(during=during), TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                entry, _ = self.set_up_project(root)
+                later = root / "z.typ"
+                later.write_bytes(b"Later input")
+                packages = root / "packages"
+                packages.mkdir()
+                executor = AuditedFixture(entry)
+                executor.dependencies = (entry, later)
+                project = Project(root, Path(entry.name), packages, compiler="missing", execute=executor)
+                state = ReaderState(project, root / "output", "", False, source_map_retry_delay=60)
+                try:
+                    state.paged_flow_enabled = True
+                    state.flow.path.parent.mkdir()
+                    state.flow.path.write_text(json.dumps(chapter()))
+                    if during == "response":
+                        state.compile()
+                        proof = state.paged_inputs.proof
+                        self.assertIsNotNone(state.paged_flow_payload(proof))
+
+                    scanned = []
+
+                    def replace_on_later_read(path, remaining, budget):
+                        scanned.append(path)
+                        if path == later:
+                            # Keep the accepted size and mtime. The earlier
+                            # descriptor is already closed and its digest is old.
+                            info = entry.stat()
+                            replacement = entry.with_suffix(".new")
+                            replacement.write_bytes(b"= Replaced\n")
+                            os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
+                            replacement.replace(entry)
+                        return read_bounded_input(path, remaining, budget)
+
+                    with patch("flow_reader.compiler.inputs.read_bounded_input",
+                               side_effect=replace_on_later_read):
+                        if during == "response":
+                            self.assertIsNone(state.paged_flow_payload(proof))
+                        else:
+                            state.compile()
+                            self.assertIsNone(state.paged_inputs)
+                    self.assertEqual(scanned, [entry, later])
+                    self.assertTrue(state.report["contentGatePassed"])
+                    self.assertIn(b"Original", state.document)
+                finally:
+                    state.close()
+
     def test_matching_request_bounds_metadata_and_font_enumeration_before_bytes(self):
         for scan in ("parent", "fonts"):
             with self.subTest(scan=scan), TemporaryDirectory() as tmp:
@@ -321,62 +377,64 @@ class PagedFlowTests(unittest.TestCase):
                     self.assertIsNone(ReaderState.paged_flow_payload(state, inputs.proof))
                     read.assert_not_called()
 
-    def test_font_roots_charge_resolve_and_directory_probe(self):
+    def test_nested_paths_and_symlinks_charge_each_lookup(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            first, second = root / "first.otf", root / "second.otf"
-            first.touch()
-            second.touch()
-            entry, project = self.set_up_project(root)
-            project.compiler = None
-            project.fonts = (first, second)
-            probes = []
-            probe = MetadataBudget.probe
-
-            def record(budget, operation, *args, **kwargs):
-                probes.append((operation.__name__, operation.__self__, budget.remaining))
-                return probe(budget, operation, *args, **kwargs)
-
-            # Two resolves and one root classification exhaust the shared budget.
-            with patch.object(MetadataBudget, "probe", record):
-                with self.assertRaisesRegex(ValueError, "metadata scan"):
-                    source_signature(project, [entry], budget=MetadataBudget(3), font_files=set())
-            self.assertEqual(probes, [("resolve", first, 3), ("resolve", second, 2),
-                                      ("is_dir", first, 1), ("is_dir", second, 0)])
+            nested = root / "a/b/c"
+            nested.mkdir(parents=True)
+            target = nested / "font.otf"
+            target.touch()
+            link = root / "linked.otf"
+            link.symlink_to(target.relative_to(root))
+            with MetadataBudget(1024) as budget:
+                budget.resolve(root)
+                with (patch("os.stat", wraps=os.stat) as lookup,
+                      patch("os.readlink", wraps=os.readlink) as readlink):
+                    budget.remaining = 8
+                    with self.assertRaisesRegex(ValueError, "metadata scan"):
+                        budget.resolve(link)
+                    self.assertEqual(budget.remaining, 0)
+                    self.assertEqual([call.args for call in lookup.call_args_list],
+                                     [("linked.otf",), ("a",), ("b",)])
+                    self.assertTrue(all(call.kwargs["dir_fd"] is not None
+                                        and not call.kwargs["follow_symlinks"]
+                                        for call in lookup.call_args_list))
+                    readlink.assert_called_once()
+                budget.remaining = 1024
+                self.assertEqual(budget.resolve(link), target)
+                link.unlink()
+                link.symlink_to("other.otf")
+                with self.assertRaisesRegex(ValueError, "changed during scan"):
+                    budget.recheck()
 
     def test_bounded_snapshot_fingerprint_rejects_oversized_inputs(self):
         with TemporaryDirectory() as tmp:
             entry, project = self.set_up_project(Path(tmp))
             stamp = source_signature(project, [entry])
-            with self.assertRaisesRegex(ValueError, "oversized compiler input"):
-                paged_input_records(project, [entry], stamp, MetadataBudget(1024), limits=(1, 2))
-            with self.assertRaisesRegex(ValueError, "Too many accepted compiler inputs"):
-                paged_input_records(project, [entry], stamp, MetadataBudget(1024), limits=(0, 100))
+            with MetadataBudget(1024) as budget:
+                with self.assertRaisesRegex(ValueError, "oversized compiler input"):
+                    paged_input_records(project, [entry], stamp, budget, limits=(1, 2))
+                with self.assertRaisesRegex(ValueError, "Too many accepted compiler inputs"):
+                    paged_input_records(project, [entry], stamp, budget, limits=(0, 100))
 
     def test_bounded_input_closes_descriptor_when_a_directory_is_rejected(self):
         with TemporaryDirectory() as tmp:
             descriptor = None
-            budget = MetadataBudget(4)
+            with MetadataBudget(1024) as budget:
+                path = budget.resolve(Path(tmp))
+                open_file = os.open
 
-            def probe(operation, *args):
-                nonlocal descriptor
-                result = budget.probe(operation, *args)
-                if operation is os.open:
-                    descriptor = result
-                return result
+                def record(*args, **kwargs):
+                    nonlocal descriptor
+                    descriptor = open_file(*args, **kwargs)
+                    return descriptor
 
-            try:
-                with self.assertRaisesRegex(ValueError, "Unsupported or oversized compiler input"):
-                    read_bounded_input(Path(tmp), 1024, probe)
-            finally:
+                with patch("os.open", side_effect=record):
+                    with self.assertRaisesRegex(ValueError, "Unsupported or oversized compiler input"):
+                        read_bounded_input(path, 1024, budget)
                 self.assertIsNotNone(descriptor)
-                try:
+                with self.assertRaises(OSError):
                     os.fstat(descriptor)
-                except OSError:
-                    pass
-                else:
-                    os.close(descriptor)
-                    self.fail("The rejected input descriptor was left open")
 
     def test_font_bytes_invalidate_paged_flow_with_unchanged_metadata(self):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {"TYPST_FONT_PATHS": ""}):
