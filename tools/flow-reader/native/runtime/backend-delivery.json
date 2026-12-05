@@ -7174,6 +7174,27 @@
             "sha256": "54eda0f34674b3047fcdc7f4777f054d5e2e1f7af34e27bba4ea1dc9004c5ad0"
           }
         ]
+      },
+      {
+        "revision": "141653c32c693af727a7189d24a7c85ec0870b19",
+        "baseRevision": "b229d6e6840506f01bee3daf5c7a4bd06b49e3be",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "fc9e6db6c91ec543203e7458f21babc7303634e36076088e8b1671f8ea33e0c6",
+            "sha256": "03a1de08be9f6fd0b2a447c9f1830b98317a602ec5bbc3ae1759bafd4b73e5f1"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/compiler/inputs.py",
+            "baseSHA256": "c85bf26f7a3d732367307bf97315634c641d881c95d15b5feddaf1d1565dc062",
+            "sha256": "8b9773c44f451476b79b0ca3bddf378e48523ee4618e4b8ec26aeb25f4c9df93"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_paged_flow.py",
+            "baseSHA256": "cb22cb7c0fa806e2113b72386027ff3802636f2eda8424bf1d3ffedbacca6f89",
+            "sha256": "975e60dac785784364cb5dba0500a0f08b2c9dcc27d8c40fc6edd41804adac88"
+          }
+        ]
       }
     ]
   }
