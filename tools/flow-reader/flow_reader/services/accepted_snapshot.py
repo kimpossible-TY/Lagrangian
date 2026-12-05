@@ -24,8 +24,12 @@ class AcceptedSnapshot:
         return cls(revision, state.bundle, frozenset(state.accepted_dependencies),
                    state.source_stamp, state.accepted_inputs)
 
-    def current(self, state):
-        """Keep in-flight actions bound to their original revision and sources."""
-        return (self.revision == state.revision and not state.compiling
-                and self.source_stamp == source_signature(state.project, self.dependencies)
-                and self.inputs == input_fingerprint(state.project, self.dependencies))
+    def matches_publication(self, state):
+        return self.revision == state.revision and not state.compiling
+
+    def current(self, state, *, limits=None):
+        """Check the original revision and inputs, optionally bounding on-demand work."""
+        return (self.matches_publication(state)
+                and self.source_stamp == source_signature(
+                    state.project, self.dependencies, max_entries=limits[0] if limits else None)
+                and self.inputs == input_fingerprint(state.project, self.dependencies, limits=limits))
