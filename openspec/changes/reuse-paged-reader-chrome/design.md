@@ -12,3 +12,11 @@ The registered preview proxy provides an exact loopback data-plane route. It doe
 ## Flow prerequisite
 
 Extend the accepted snapshots to compare an independently computed, versioned identity over canonical project/entry and exact relevant input bytes, with explicit unsupported inputs. The paged engine must provide a bounded, read-only resolution operation scoped to the same accepted render and correlation ID. It must return explicit unmapped or ambiguous results and verify exact labels or compiler-carried spans before projecting positions. Reverse scroll needs the same verified positions. The registered proxy must scope the reused project-local Flow backend to its exact managed peer and withhold nodes on identity drift. Existing HTML title fallbacks remain HTML behavior. The canonical FLOW-02 drawer can be reused once this data and navigation adapter is available.
+
+## PGR-S62 verification
+
+The isolated Chromium fixture in `tests/preview/paged-chrome-browser.mjs` served a three-page Typst document through the registered preview proxy using the remote engine built with the chrome implementation from `5976e828dab1529a2969dc64346ddffceac5d016`. It checked ordered and nested bookmarks, an outline jump in each theme, exact opaque toolbar and drawer colors under reduced transparency, viewport and focus restoration, narrow modal focus, and standalone theme controls. Wide light and narrow dark captures accompany `recovery-paged-browser.log`.
+
+The previous response began mid-document and the browser received no WebSocket frames. The restarted fixture served the complete frontend. `embedded-preview-hash.log` records the matching local and remote embedded asset SHA-256 (`62c73ba89d98619ebb05f2aa1fa878f830c918ea0462f5fcdc2d35b487900e95`). `recovery-served-preview.log` records the byte comparison after the engine's preview argument substitutions. The Reader bundle carries the three allow-listed shared chrome runtime assets, and native delivery binds the chrome source and fixture to their fixed Git revisions.
+
+Independent GUI and visual acceptance of the full branch, including Flow identity and target handling, remains pending.

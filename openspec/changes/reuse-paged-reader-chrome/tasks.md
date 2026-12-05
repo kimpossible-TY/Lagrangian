@@ -1,8 +1,8 @@
 ## 1. Registered paged chrome
 
-- [ ] Extract the existing toolbar presentation and outline view/controller and compose them with registered paged capabilities.
-- [ ] Deliver frame-bound compiler bookmark positions and solid page fills. Reuse paged geometry and preserve rendered content and controls.
-- [ ] Update Chromium coverage, scoped ownership, delivery asset lists and native source binding.
+- [x] Extract the existing toolbar presentation and outline view/controller and compose them with registered paged capabilities.
+- [x] Deliver frame-bound compiler bookmark positions and solid page fills. Reuse paged geometry and preserve rendered content and controls.
+- [x] Update Chromium coverage, scoped ownership, delivery asset lists and native source binding.
 
 ## 2. Verified Flow
 

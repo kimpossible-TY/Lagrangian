@@ -54,7 +54,16 @@ try {
     reducedMotion: "reduce",
   });
   const errors = [];
+  const frameTypes = [];
   page.on("pageerror", (error) => errors.push(String(error)));
+  page.on("websocket", (socket) => {
+    socket.on("framereceived", ({ payload }) => {
+      const prefix =
+        typeof payload === "string" ? payload.slice(0, 28) : payload.toString("utf8", 0, 28);
+      frameTypes.push(prefix.split(",")[0]);
+    });
+    socket.on("socketerror", (error) => errors.push(error));
+  });
   const response = await page.goto(base);
   assert.equal(response.status(), 200);
   const fill = (hex) =>
@@ -62,8 +71,40 @@ try {
       (expected) =>
         document.documentElement.style.getPropertyValue("--paged-accepted-fill") === expected,
       hex,
+      { timeout: 15000 },
     );
-  await fill("#fff4de");
+  await fill("#fff4de").catch(async (error) => {
+    const state = await page.evaluate(() => ({
+      registered: document.documentElement.hasAttribute("data-paged-reader-chrome"),
+      fill: document.documentElement.style.getPropertyValue("--paged-accepted-fill"),
+      pages: document.querySelectorAll(".typst-page-inner").length,
+      activity: document.getElementById("typst-preview-status")?.dataset.phase,
+    }));
+    throw new Error(JSON.stringify({ state, frameTypes, errors }), { cause: error });
+  });
+  await page.locator(".typst-page-inner").last().waitFor();
+  assert.equal(await page.locator(".typst-page-inner").count(), 3);
+  assert.ok(frameTypes.includes("paged-chrome"));
+
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-transparency", value: "reduce" }],
+  });
+  assert.equal(
+    await page.evaluate(() => matchMedia("(prefers-reduced-transparency: reduce)").matches),
+    true,
+  );
+  const assertAppearance = async (fill, ink) => {
+    for (const surface of [".reader-toolbar", "#reader-navigation .reader-drawer-panel"]) {
+      assert.deepEqual(
+        await page.locator(surface).evaluate((element) => {
+          const style = getComputedStyle(element);
+          return [style.backgroundColor, style.color, style.backdropFilter];
+        }),
+        [fill, ink, "none"],
+      );
+    }
+  };
   const snapshot = () =>
     page.locator("#typst-container-main").evaluate((node) => ({
       top: node.scrollTop,
@@ -90,6 +131,7 @@ try {
   const before = await snapshot();
   await page.keyboard.press("o");
   await outline.waitFor();
+  await assertAppearance("rgb(255, 244, 222)", "rgb(0, 0, 0)");
   assert.deepEqual(await outline.getByRole("link").allTextContents(), [
     "First bookmark",
     "Second bookmark",
@@ -116,13 +158,15 @@ try {
   await menu.click();
   await outline.getByRole("link", { name: "Final bookmark" }).click();
   await outline.waitFor({ state: "hidden" });
-  await page.waitForFunction(() => {
-    const rect = document
-      .querySelector('.typst-page-inner[data-page-number="2"]')
-      .getBoundingClientRect();
-    const toolbar = document.querySelector(".reader-toolbar").getBoundingClientRect();
-    return rect.top <= toolbar.bottom && rect.bottom > toolbar.bottom;
-  });
+  const waitForVisiblePage = (index) =>
+    page.waitForFunction((expected) => {
+      const rect = document
+        .querySelector(`.typst-page-inner[data-page-number="${expected}"]`)
+        .getBoundingClientRect();
+      const toolbar = document.querySelector(".reader-toolbar").getBoundingClientRect();
+      return rect.top <= toolbar.bottom && rect.bottom > toolbar.bottom;
+    }, index);
+  await waitForVisiblePage(2);
   const destination = await snapshot();
   assert.ok(destination.top > before.top);
   const theme = page.getByRole("combobox", { name: "Document theme" });
@@ -136,6 +180,7 @@ try {
   const narrow = await snapshot();
   await menu.click();
   await outline.waitFor();
+  await assertAppearance("rgb(23, 33, 47)", "rgb(255, 255, 255)");
   assert.equal(
     await page.locator("#reader-navigation").evaluate((element) => element.matches(":modal")),
     true,
@@ -151,20 +196,12 @@ try {
   await close.click();
   assert.deepEqual(await snapshot(), narrow);
   assert.equal(await menu.evaluate((element) => document.activeElement === element), true);
+  await menu.click();
+  await outline.getByRole("link", { name: "First bookmark" }).click();
+  await outline.waitFor({ state: "hidden" });
+  await waitForVisiblePage(0);
+  assert.ok((await snapshot()).top < narrow.top);
   assert.equal(await page.locator("#reader-flow-open").count(), 0);
-
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Emulation.setEmulatedMedia", {
-    features: [{ name: "prefers-reduced-transparency", value: "reduce" }],
-  });
-  assert.equal(await page.evaluate(() => matchMedia("(prefers-reduced-transparency: reduce)").matches), true);
-  assert.deepEqual(
-    await page.locator(".reader-toolbar").evaluate((element) => {
-      const style = getComputedStyle(element);
-      return [style.backgroundColor, style.color, style.backdropFilter];
-    }),
-    ["rgb(23, 33, 47)", "rgb(255, 255, 255)", "none"],
-  );
   assert.deepEqual(errors, []);
 
   await page.goto(engine.href);
@@ -172,7 +209,7 @@ try {
   assert.equal(await page.locator(".reader-toolbar").count(), 0);
   await page.getByRole("combobox", { name: "Document theme" }).waitFor();
   console.log(
-    "PASS: registered compiled preview outline, focus, exact fills, theme and position preservation, narrow modality and standalone controls",
+    "PASS: three compiled pages, light and dark outline jumps and opaque appearance, focus and position preservation, narrow modality and standalone controls",
   );
 } finally {
   await browser?.close();
