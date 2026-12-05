@@ -95,7 +95,6 @@ def accepted_input_proof(project, dependencies):
 
 def paged_payload(root, dependencies, proof, token, flow):
     """Project extractor data onto exact file/line/label queries for the engine."""
-    paths = {Path(path).resolve() for path in dependencies}
     count = 0
 
     def target(file, lines, label=None):
@@ -117,6 +116,8 @@ def paged_payload(root, dependencies, proof, token, flow):
 
     files = []
     try:
+        root = root.resolve(strict=True)
+        paths = {Path(path).resolve() for path in dependencies}
         for record in flow["files"]:
             path = (root / record["file"]).resolve()
             file = path.relative_to(root).as_posix() if path in paths and path.is_relative_to(root) else None

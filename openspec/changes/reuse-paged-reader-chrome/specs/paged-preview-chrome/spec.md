@@ -29,3 +29,16 @@ The registered Paged Reader SHALL expose the shared Flow Drawer only when its pr
 - **WHEN** the two readers cannot independently prove the same accepted inputs
 - **THEN** no Flow location is offered or treated as successfully navigated
 - **AND** the verified paged outline and toolbar remain available
+
+
+#### Scenario: Follow verified proof steps between sections
+
+- **WHEN** a registered preview accepts a frame whose versioned input proof matches its managed Web Viewer peer
+- **THEN** the shared Flow Drawer uses the accepted page fill and the existing responsive and proof expansion behavior
+- **AND** activating a proof step uses the bounded compiler position resolved for that frame and request
+- **AND** reading into another section updates the drawer from the same verified positions
+
+#### Scenario: A frame changes before a target response arrives
+
+- **WHEN** a Flow target response arrives after its accepted frame or connection was superseded
+- **THEN** that response neither moves the viewport nor changes the current Flow observation
