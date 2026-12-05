@@ -135,6 +135,10 @@ try {
   assert.equal(await readingPosition(), beforeRelease, "old frame must not jump to page 2");
   assert.equal(await section.textContent(), "First section");
   await proof("First proof step").click();
+  await page.waitForFunction(
+    (before) => document.getElementById("typst-container-main").scrollTop < before - 10,
+    beforeRelease,
+  );
   await waitActive("First proof step");
   await capture("dark");
   await scrollTo(2, 0.35);
