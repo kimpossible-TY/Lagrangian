@@ -20,7 +20,8 @@ The registered Paged Reader SHALL use the Web Viewer toolbar presentation and ou
 #### Scenario: Reconcile the open outline after a document edit
 
 - **WHEN** a new rendered frame arrives while the outline is open
-- **THEN** a surviving focused entry retains focus and the outline marks the current reading location using the accepted frame
+- **THEN** a surviving focused entry with a unique compiler bookmark identity retains focus and the outline marks the current reading location using the accepted frame
+- **AND** if the previous focused entry cannot be identified, focus moves to an available drawer control instead of reusing a title occurrence
 - **AND** if the last bookmark disappears, the outline closes and focus returns to an available toolbar control
 
 ### Requirement: Accepted page fills supply chrome appearance
@@ -59,3 +60,20 @@ The registered Paged Reader SHALL expose the shared Flow Drawer only when its pr
 
 - **WHEN** a Flow target response arrives after its accepted frame or connection was superseded
 - **THEN** that response neither moves the viewport nor changes the current Flow observation
+
+#### Scenario: Extraction predates the accepted source
+
+- **WHEN** both readers accept updated inputs while Flow still describes the earlier source
+- **THEN** an unlabeled target is available only when the extractor names the managed entry and its file digest matches the exact accepted source bytes
+- **AND** a label remains usable only when the accepted compiler resolves it uniquely in the managed input file and declared line range
+
+#### Scenario: Flow changes while a target request is pending
+
+- **WHEN** Flow metadata is replaced or deleted before the response is applied, even when the accepted frame stays the same
+- **THEN** the browser checks the current Flow token after receiving the response and discards the stale navigation
+
+#### Scenario: A request has no matching publication or Flow data
+
+- **WHEN** a Paged Flow request supplies a foreign proof or has no available accepted publication or Flow data
+- **THEN** the backend rejects it before rechecking compiler source contents
+- **AND** matching requests use bounded input checks outside the shared locks and return only while the captured publication and Flow data remain current

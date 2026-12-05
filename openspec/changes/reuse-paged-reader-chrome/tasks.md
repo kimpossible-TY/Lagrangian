@@ -9,3 +9,11 @@
 - [x] Establish exact managed project/entry and accepted source identity across renderers with a correlated exact target resolver.
 - [x] Bind the canonical FLOW-02 drawer to verified paged targets and reverse position updates.
 - [ ] Verify the exact candidate in independent GUI acceptance, including Flow mismatch and absence.
+
+## 3. Fixed-SHA code-review closeout
+
+- [x] Bind unlabeled Flow locations to the extractor's canonical entry and accepted file bytes. Retain exact compiler label resolution for eligible older records.
+- [x] Revalidate the Flow token after an asynchronous target reply. Exercise replacement and deletion on the same frame.
+- [x] Keep focus on a uniquely identified surviving bookmark and use the drawer close control when identity is unavailable.
+- [x] Reject foreign or unavailable requests before source hashing and bound freshness checks outside the shared locks.
+- [ ] Obtain final integrated independent review of the exact candidate.
