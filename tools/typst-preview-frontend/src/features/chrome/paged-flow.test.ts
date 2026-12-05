@@ -8,7 +8,8 @@ const drawer = vi.hoisted(() => ({
   navigateAnchor: vi.fn<(key: string) => Promise<boolean>>(),
 }));
 
-vi.mock("../../../../reader-common/flow/drawer.js", () => ({
+vi.mock("../../../../reader-common/flow/drawer.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../../reader-common/flow/drawer.js")>(),
   FlowDrawer: class {
     constructor(options: { navigateAnchor(key: string): Promise<boolean> }) {
       drawer.navigateAnchor.mockImplementation(options.navigateAnchor);
