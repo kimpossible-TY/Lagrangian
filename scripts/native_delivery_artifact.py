@@ -19,15 +19,21 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 import tarfile
 import tempfile
 
+import flow_engine_runs
 import reader_bundle
 
 ARCHIVE = 'native-delivery-artifact.tar'
 MANIFEST = 'native-delivery-artifact.json'
 CACHE = '.native-transport'
 CONTEXT = 'native-delivery-context.json'
+INDEX_ARTIFACT = 'flow-native-inventory'
+DELTA_ARTIFACT = 'flow-native-delta'
+BASE_RUN = 'base-run'
+DELTA = 'files.zip'
 FORMAT = 'lagrangian-native-delivery-tar-v1'
 MAX_ENTRIES = 30000
 MAX_ARCHIVE = 2 * 1024**3
@@ -358,6 +364,140 @@ def verify_transport(root):
         unpack(root, Path(tmp) / 'payload')
 
 
+def write_native_tar(archive, records, open_body):
+    with tarfile.open(archive, 'w', format=tarfile.PAX_FORMAT) as tar:
+        for record in records:
+            info = tarfile.TarInfo(record['path'])
+            info.uid = info.gid = info.mtime = 0
+            info.mode = record['mode']
+            if record['kind'] == 'directory':
+                info.type = tarfile.DIRTYPE
+                tar.addfile(info)
+            elif record['kind'] == 'symlink':
+                info.type = tarfile.SYMTYPE
+                info.linkname = record['link']
+                tar.addfile(info)
+            else:
+                info.size = record['bytes']
+                with open_body(record) as stream:
+                    tar.addfile(info, stream)
+
+
+def files_by_hash(records):
+    return {entry['sha256']: entry for entry in records if entry['kind'] == 'file'}
+
+
+def download_index(repo, record, dest, gh):
+    """Get the optional run inventory through the authenticated Actions client."""
+    try:
+        gh(['run', 'download', str(record['databaseId']), '--repo', repo,
+            '--name', INDEX_ARTIFACT, '--dir', str(dest)])
+    except (OSError, RuntimeError, subprocess.CalledProcessError):
+        return None
+    if not dest.exists():
+        return None
+    entries = {path.name for path in dest.iterdir()}
+    if entries - {MANIFEST, BASE_RUN}:
+        raise ValueError('Unexpected native inventory files')
+    checked_manifest(dest / MANIFEST, repository=repo, run_id=record['databaseId'],
+                     head=record['headSha'])
+    return dest / MANIFEST
+
+
+def write_delta(full, target, base, output):
+    missing = files_by_hash(target['inventory'])
+    for digest in files_by_hash(base['inventory']):
+        missing.pop(digest, None)
+    with tarfile.open(full / ARCHIVE, 'r:') as tar, zipfile.ZipFile(
+            output, 'x', zipfile.ZIP_DEFLATED, compresslevel=6) as delta:
+        for digest, entry in missing.items():
+            member = tar.getmember(entry['path'])
+            if not member.isfile() or member.size != entry['bytes']:
+                raise ValueError('Native delta input differs from inventory')
+            with tar.extractfile(member) as source, delta.open(digest, 'w') as out:
+                shutil.copyfileobj(source, out)
+
+
+def prepare_incremental_publication(full, index, delta, repo, branch, gh=None):
+    target, _ = checked_manifest(full / MANIFEST, repository=repo)
+    index.mkdir()
+    shutil.copyfile(full / MANIFEST, index / MANIFEST)
+    try:
+        runs = flow_engine_runs.list_successful_runs(repo, branch=branch, limit=1, runner=gh)
+        if not runs:
+            return
+        base = runs[0]
+        if int(base['databaseId']) >= int(target['runId']):
+            return
+        with tempfile.TemporaryDirectory(prefix='native-base-index-') as tmp:
+            manifest = download_index(repo, base, Path(tmp),
+                                      lambda args: flow_engine_runs.invoke_gh(args, gh))
+            if manifest is None:
+                return
+            prior, _ = checked_manifest(manifest)
+            write_delta(full, target, prior, delta)
+            (index / BASE_RUN).write_text(prior['runId'] + '\n')
+    except (OSError, RuntimeError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as error:
+        delta.unlink(missing_ok=True)
+        print(f'Optional native delta unavailable: {type(error).__name__}', file=sys.stderr)
+
+
+def reconstruct_delta(base, source, wrapper, manifest, repo, base_run):
+    prior, _ = checked_manifest(base / CACHE / MANIFEST, repository=repo, run_id=base_run)
+    available = files_by_hash(prior['inventory'])
+    target, _ = checked_manifest(manifest, repository=repo)
+    missing = files_by_hash(target['inventory']).keys() - available.keys()
+    if source.is_symlink() or not source.is_file() or source.stat().st_size > MAX_ARCHIVE:
+        raise ValueError('Invalid native delta archive')
+    with zipfile.ZipFile(source) as delta:
+        members = delta.infolist()
+        if len(members) != len(missing) or {member.filename for member in members} != missing:
+            raise ValueError('Native delta file set differs from target')
+
+        def open_body(record):
+            digest = record['sha256']
+            cached = available.get(digest)
+            if cached is None:
+                if delta.getinfo(digest).file_size != record['bytes']:
+                    raise ValueError('Native delta object size mismatch')
+                return delta.open(digest)
+            path = base / cached['path']
+            if path.resolve(strict=True) != path or not path.is_file() or path.stat().st_size != record['bytes']:
+                raise ValueError('Native delta cache entry unavailable')
+            return path.open('rb')
+
+        try:
+            write_native_tar(wrapper / ARCHIVE, target['inventory'], open_body)
+        except zlib.error as error:
+            raise ValueError('Invalid native delta compression') from error
+    shutil.copyfile(manifest, wrapper / MANIFEST)
+
+
+def fetch_incremental(repo, record, dest, incoming, scratch, gh):
+    index = scratch / 'index'
+    manifest = download_index(repo, record, index, gh)
+    marker = index / BASE_RUN
+    if manifest is None or not marker.exists():
+        return False
+    if marker.is_symlink() or not marker.is_file() or marker.stat().st_size > 32:
+        raise ValueError('Invalid native delta base run')
+    base_run = marker.read_text().strip()
+    if not re.fullmatch(r'[1-9][0-9]*', base_run) or int(base_run) >= int(record['databaseId']):
+        raise ValueError('Invalid native delta base run')
+    base = dest.parent / base_run
+    if base.resolve(strict=True) != base or not (base / CACHE / MANIFEST).is_file():
+        return False
+    material = scratch / 'delta'
+    gh(['run', 'download', str(record['databaseId']), '--repo', repo,
+        '--name', DELTA_ARTIFACT, '--dir', str(material)])
+    wrapper = scratch / 'reconstructed'
+    wrapper.mkdir()
+    reconstruct_delta(base, material / DELTA, wrapper, manifest, repo, base_run)
+    unpack(wrapper, incoming, repository=repo, run_id=record['databaseId'], head=record['headSha'])
+    return True
+
+
+
 def pack(payload, output, *, repository, run_id, head):
     """Publish a verified transport wrapper atomically; preserve prior valid output."""
     payload, output = Path(payload).absolute(), Path(output).absolute()
@@ -369,14 +509,7 @@ def pack(payload, output, *, repository, run_id, head):
         raise ValueError('Overlapping transport input/output')
     with tempfile.TemporaryDirectory(prefix='.transport-pack-', dir=output.parent) as tmp:
         candidate = Path(tmp) / 'candidate'; candidate.mkdir(); archive = candidate / ARCHIVE
-        with tarfile.open(archive, 'w', format=tarfile.PAX_FORMAT) as tar:
-            for r in records:
-                info = tarfile.TarInfo(r['path']); info.uid = info.gid = info.mtime = 0; info.mode = r['mode']
-                if r['kind'] == 'directory': info.type = tarfile.DIRTYPE; tar.addfile(info)
-                elif r['kind'] == 'symlink': info.type = tarfile.SYMTYPE; info.linkname = r['link']; tar.addfile(info)
-                else:
-                    info.size = r['bytes']
-                    with (payload / r['path']).open('rb') as stream:tar.addfile(info, stream)
+        write_native_tar(archive, records, lambda r: (payload / r['path']).open('rb'))
         m = dict(schemaVersion=1, format=FORMAT, repository=repository, runId=str(run_id), sourceRevision=head,
                  archive=ARCHIVE, archiveSHA256=reader_bundle.file_digest(archive), inventorySHA256=checksum(records), inventory=records)
         o.write(candidate / MANIFEST, m)
@@ -402,3 +535,16 @@ def reuse_payload(download, *, repository, run_id, head=None):
     if head is not None and json.loads((payload/'release.json').read_text()).get('sourceRevision') != head:
         raise ValueError('Legacy engine run head mismatch')
     yield payload
+
+
+if __name__ == '__main__':
+    import argparse
+
+    parser = argparse.ArgumentParser(description='Publish the optional native delivery inventory and delta')
+    parser.add_argument('full', type=Path)
+    parser.add_argument('index', type=Path)
+    parser.add_argument('delta', type=Path)
+    parser.add_argument('--repository', required=True)
+    parser.add_argument('--branch', required=True)
+    args = parser.parse_args()
+    prepare_incremental_publication(args.full, args.index, args.delta, args.repository, args.branch)

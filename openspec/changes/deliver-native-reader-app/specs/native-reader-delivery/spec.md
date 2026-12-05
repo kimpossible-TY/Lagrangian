@@ -138,3 +138,19 @@ The producer SHALL archive the exact current-H signed payload with ordinary mode
 - **THEN** its exact15 original/corrected Git-object hashes and ancestry are validated without rewriting historical records
 - **AND** actual8744 code is rejected with the old338-only inventory, while the clean current assembled source binds through the existing common owner
 - **AND** no pending NA15/16 revision, engine provenance, runtime/reader/app or PM receipt is invented
+
+### Requirement: Optional incremental native download
+The existing updater commands SHALL support a run-scoped native inventory and
+an optional differential transport. They SHALL verify the reconstructed full
+transport through the existing archive and inventory checks before publication
+or engine execution.
+
+#### Scenario: Matching cached base
+- **WHEN** the successful target run carries a delta and its base is cached
+- **THEN** the downloader reuses matching bytes and verifies the reconstructed transport against the target run's inventory
+- **AND** build authenticates that inventory from the target run before using the cached payload
+
+#### Scenario: Absent or invalid delta or base
+- **WHEN** the optional transport or matching base is unavailable or fails verification
+- **THEN** the downloader uses the full transport from the same target run
+- **AND** a failed full verification preserves the previously published cache
