@@ -5,11 +5,35 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from flow_reader.services.paged_flow import accepted_input_proof, paged_payload
 
 
 class PagedFlowTests(unittest.TestCase):
+    def test_html_wrapper_dependencies_do_not_change_the_common_proof(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "project"
+            root.mkdir()
+            entry = root / "main.typ"
+            entry.write_text("= Section\n")
+            packages = base / "packages"
+            project = SimpleNamespace(root=root, entry=entry.name, packages=packages)
+            reader = base / "reader"
+            adapter = reader / "packages/local/flow-reader/0.1.0/lib.typ"
+            wrapper_dep = packages / "preview/tiptoe/0.4.0/lib.typ"
+            authored_dep = packages / "preview/tiptoe/0.5.0/lib.typ"
+            for path in (adapter, wrapper_dep, authored_dep):
+                path.parent.mkdir(parents=True)
+                path.write_text("package")
+            with (patch("flow_reader.services.paged_flow.READER_ROOT", reader),
+                  patch("flow_reader.services.paged_flow.package_cache_root", return_value=packages)):
+                proof = accepted_input_proof(project, [entry])
+                self.assertIsNotNone(proof)
+                self.assertEqual(proof, accepted_input_proof(project, [entry, adapter, wrapper_dep]))
+                self.assertNotEqual(proof, accepted_input_proof(project, [entry, authored_dep]))
+
     def test_project_entry_graph_and_raw_bytes_all_participate(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

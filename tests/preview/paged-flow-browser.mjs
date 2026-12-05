@@ -113,7 +113,7 @@ try {
   await drawer.waitFor({ state: "hidden" });
   assert.deepEqual(errors, []);
 
-  for (const route of ["mismatch", "absent", "unregistered"]) {
+  for (const route of ["mismatch", "absent", "stale", "unregistered"]) {
     const rejected = await browser.newPage(options);
     const result = rejected.waitForResponse((response) =>
       response.url().includes("__reader_paged_flow__"),

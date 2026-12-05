@@ -6,6 +6,9 @@ from pathlib import Path
 import stat
 import struct
 
+from flow_reader.compiler.packages import package_cache_root
+from flow_reader.resources import READER_ROOT
+
 MAX_INPUTS = 512
 MAX_BYTES = 8 * 1024 * 1024
 MAX_TARGETS = 256
@@ -59,9 +62,24 @@ def accepted_input_proof(project, dependencies):
         root = project.root.resolve(strict=True)
         entry = (root / project.entry).resolve(strict=True)
         packages = project.packages.resolve()
+        package_cache = package_cache_root()
         if not entry.is_relative_to(root):
             return None
-        names = {Path(path).resolve(strict=True) for path in dependencies} | {entry}
+        # The HTML compiler unconditionally adds these presentation packages
+        # through apply-reader. They remain in the HTML snapshot freshness check.
+        # The paged proof still binds every package its own compiler reads.
+        adapters = READER_ROOT / "packages"
+        wrapper_inputs = tuple(path.resolve() for path in (
+            adapters / "local/flow-reader/0.1.0",
+            adapters / "local/flow-inputs/0.1.0",
+            adapters / "preview/mannot/0.4.0",
+            package_cache / "preview/tiptoe/0.4.0",
+        ))
+        names = {entry}
+        for dependency in dependencies:
+            path = Path(dependency).resolve(strict=True)
+            if path.is_relative_to(root) or not any(path.is_relative_to(adapter) for adapter in wrapper_inputs):
+                names.add(path)
         if len(names) > MAX_INPUTS:
             return None
         body = bytearray(b"paged-flow-v1\0")
@@ -73,7 +91,7 @@ def accepted_input_proof(project, dependencies):
         append(str(root).encode())
         append(str(entry).encode())
         for path in sorted(names, key=str):
-            if not (path.is_relative_to(root) or path.is_relative_to(packages)):
+            if not any(path.is_relative_to(base) for base in (root, packages, package_cache)):
                 return None
             with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
                 before = os.fstat(stream.fileno())

@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
 
 use reflexo_typst::debug_loc::DocumentPosition;
 use tinymist_preview::{FlowResolution, FlowTarget};
@@ -89,35 +88,25 @@ pub(super) fn resolve(
         return vec![];
     };
     let world = artifact.world();
-    let Some(root) = world.entry_state().workspace_root() else {
+    if world.entry_state().workspace_root().is_none() {
         return vec![];
-    };
+    }
     // Use only compiled project inputs. A request never causes path discovery
     // or a source lookup outside the set the accepted compiler already read.
-    let canonical = root.canonicalize().ok();
-    let paths: BTreeMap<PathBuf, _> = artifact
+    let paths: BTreeMap<_, _> = artifact
         .depended_files()
         .iter()
         .copied()
         .chain(world.main_id())
-        .filter_map(|id| {
-            if !matches!(id.root(), VirtualRoot::Project) {
-                return None;
-            }
-            let absolute = world
-                .path_for_id(id)
-                .ok()?
-                .to_err()
-                .ok()?
-                .canonicalize()
-                .ok()?;
-            Some((
-                absolute
-                    .strip_prefix(canonical.as_ref()?)
-                    .ok()?
-                    .to_path_buf(),
+        .filter(|id| matches!(id.root(), VirtualRoot::Project))
+        .map(|id| {
+            (
+                id.vpath()
+                    .get_with_slash()
+                    .trim_start_matches('/')
+                    .to_owned(),
                 id,
-            ))
+            )
         })
         .collect();
     let mut budget = 2_000_000usize;
@@ -131,7 +120,7 @@ pub(super) fn resolve(
         .iter()
         .map(|target| {
             let result = (|| {
-                let id = paths.get(Path::new(&target.file))?;
+                let id = paths.get(&target.file)?;
                 let source = world.source(*id).ok()?;
                 let [first, last] = target.lines;
                 let start = source.lines().line_to_byte(first.checked_sub(1)?)?;
