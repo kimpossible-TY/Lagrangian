@@ -11,83 +11,62 @@ use tinymist_std::typst::TypstDocument;
 use typst::foundations::Bytes;
 use typst::introspection::{Introspector, Tag};
 use typst::layout::{Frame, FrameItem, Point, Transform};
-use typst::syntax::{FileId, Source, Span};
-use typst::World;
+use typst::syntax::{Source, Span};
 
-use crate::world::vfs::{WorkspaceResolution, WorkspaceResolver};
+use crate::world::vfs::{ObservedFile, WorkspaceResolution, WorkspaceResolver};
 
 const MAX_INPUTS: usize = 512;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
-
-struct AcceptedInputs {
-    root: PathBuf,
-    entry: PathBuf,
-    files: BTreeMap<PathBuf, FileId>,
-}
-
-fn accepted_inputs(artifact: &LspCompiledArtifact) -> Option<AcceptedInputs> {
-    let world = artifact.world();
-    let root = world.entry_state().workspace_root()?.canonicalize().ok()?;
-    let main = world.main_id()?;
-    let entry = world
-        .path_for_id(main)
-        .ok()?
-        .to_err()
-        .ok()?
-        .canonicalize()
-        .ok()?;
-    if !entry.starts_with(&root) || artifact.depended_files().len() > MAX_INPUTS {
-        return None;
-    }
-
-    let mut files = BTreeMap::new();
-    files.insert(entry.clone(), main);
-    for id in artifact
-        .depended_files()
-        .iter()
-        .copied()
-        .filter(|&id| id != main)
-    {
-        let path = world
-            .path_for_id(id)
-            .ok()?
-            .to_err()
-            .ok()?
-            .canonicalize()
-            .ok()?;
-        if WorkspaceResolver::is_workspace_file(id) && !path.starts_with(&root) {
-            return None;
-        }
-        if files.insert(path, id).is_some_and(|prior| prior != id) {
-            return None;
-        }
-    }
-    if files.len() > MAX_INPUTS {
-        return None;
-    }
-    Some(AcceptedInputs { root, entry, files })
-}
 
 pub(super) fn prepare(artifact: &LspCompiledArtifact) -> Option<PreparedPagedFlow> {
     if !matches!(&artifact.doc, Some(TypstDocument::Paged(_))) {
         return None;
     }
-    let AcceptedInputs { root, entry, files } = accepted_inputs(artifact)?;
     let world = artifact.world();
+    // The configured root is immutable for this world. If it does not contain
+    // the observed canonical paths (for example an aliased root), withhold Flow.
+    let root = world.entry_state().workspace_root()?;
+    let main = world.main_id()?;
+    let ids = artifact.depended_files();
+    if ids.len() > MAX_INPUTS || !ids.contains(&main) {
+        return None;
+    }
+
+    let mut files = BTreeMap::new();
+    let mut entry = None;
+    for &id in ids {
+        let observed = world.vfs().observed_file(id)?;
+        if WorkspaceResolver::is_workspace_file(id) && !observed.path.starts_with(&root) {
+            return None;
+        }
+        if id == main {
+            entry = Some(observed.path.clone());
+        }
+        if files
+            .insert(observed.path.clone(), (id, observed))
+            .is_some()
+        {
+            return None;
+        }
+    }
+    let entry = entry?;
+    if !entry.starts_with(&root) {
+        return None;
+    }
     let mut body = b"paged-flow-v1\0".to_vec();
     append(&mut body, root.to_str()?.as_bytes())?;
     append(&mut body, entry.to_str()?.as_bytes())?;
     let mut paths = BTreeMap::new();
-    for (path, id) in files {
+    for (path, (id, ObservedFile { bytes, source, .. })) in files {
         append(&mut body, path.to_str()?.as_bytes())?;
-        // Parsed sources and binary reads share the compile world's VFS bytes.
-        let raw = world.vfs().read(id).ok()?;
-        append(&mut body, raw.as_slice())?;
-        if matches!(
-            WorkspaceResolver::resolve(id),
-            Ok(WorkspaceResolution::Workspace(_))
-        ) {
-            paths.insert(path.strip_prefix(&root).ok()?.to_owned(), (id, raw));
+        append(&mut body, bytes.as_slice())?;
+        if let Some(source) = source
+            && matches!(
+                WorkspaceResolver::resolve(id),
+                Ok(WorkspaceResolution::Workspace(_))
+            )
+        {
+            paths.insert(path.strip_prefix(&root).ok()?.to_owned(), (source, bytes));
         }
     }
     let artifact = artifact.clone();
@@ -99,26 +78,29 @@ pub(super) fn prepare(artifact: &LspCompiledArtifact) -> Option<PreparedPagedFlo
 #[cfg(all(test, feature = "system", unix))]
 mod tests {
     use super::*;
-    use crate::project::{CompileOnceArgs, WorldProvider};
-    use crate::world::base::{CompileSnapshot, WorldComputeGraph};
+    use crate::project::{CompileOnceArgs, LspUniverse, WorldProvider};
+    use crate::world::base::{CompileSnapshot, ShadowApi, WorldComputeGraph};
     use clap::Parser;
     use std::{fs, os::unix::fs::symlink};
 
-    fn compile(main: &Path) -> PreparedPagedFlow {
+    fn universe(main: &Path) -> LspUniverse {
         let args = CompileOnceArgs::parse_from([
             "tinymist",
             "--ignore-system-fonts",
             main.to_str().unwrap(),
         ]);
-        let verse = args.resolve().unwrap();
+        args.resolve().unwrap()
+    }
+
+    fn compile(verse: &LspUniverse) -> LspCompiledArtifact {
         let graph = WorldComputeGraph::new(CompileSnapshot::from_world(verse.snapshot()));
-        prepare(&LspCompiledArtifact::from_graph(graph, false)).expect("prepared Flow")
+        LspCompiledArtifact::from_graph(graph, false)
     }
 
     #[test]
-    fn prepared_frame_keeps_its_canonical_source_mapping() {
+    fn frame_keeps_compile_time_path_after_same_byte_alias_retarget() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
+        let root = temp.path().canonicalize().unwrap();
         let main = root.join("main.typ");
         let link = root.join("chapter.typ");
         fs::write(&main, "#include \"chapter.typ\"").unwrap();
@@ -126,9 +108,10 @@ mod tests {
             fs::write(root.join(filename), "= Chapter <chapter>").unwrap();
         }
         symlink("first.typ", &link).unwrap();
-        let prepared = compile(&main);
+        let artifact = compile(&universe(&main));
         fs::remove_file(&link).unwrap();
         symlink("second.typ", &link).unwrap();
+        let prepared = prepare(&artifact).expect("prepared Flow");
         let target = |file: &str| FlowTarget {
             file: file.into(),
             lines: [1, 1],
@@ -141,6 +124,28 @@ mod tests {
                 .as_slice(),
             [FlowResolution::Mapped(_), FlowResolution::Unmapped]
         ));
+        fs::remove_file(&link).unwrap();
+        fs::remove_file(root.join("first.typ")).unwrap();
+        assert!(matches!(
+            prepared.resolve(&[target("first.typ")]).as_slice(),
+            [FlowResolution::Mapped(_)]
+        ));
+    }
+
+    #[test]
+    fn synthetic_path_bytes_compile_without_enabling_flow() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let main = root.join("main.typ");
+        let original = "= Chapter <chapter>";
+        fs::write(&main, original).unwrap();
+        let mut verse = universe(&main);
+        verse
+            .map_shadow(&main, Bytes::from_string(original))
+            .unwrap();
+        let artifact = compile(&verse);
+        assert!(matches!(&artifact.doc, Some(TypstDocument::Paged(_))));
+        assert!(prepare(&artifact).is_none());
     }
 
     #[test]
@@ -153,7 +158,7 @@ mod tests {
         let data = b"\xff\x00\xef\xbb\xbf";
         fs::write(&main, source).unwrap();
         fs::write(&binary, data).unwrap();
-        let prepared = compile(&main);
+        let prepared = prepare(&compile(&universe(&main))).expect("prepared Flow");
 
         let mut proof = b"paged-flow-v1\0".to_vec();
         for bytes in [
@@ -168,7 +173,10 @@ mod tests {
         }
         assert_eq!(prepared.proof(), input_proof(&proof));
         fs::write(&main, &source[3..]).unwrap();
-        assert_ne!(prepared.proof(), compile(&main).proof());
+        assert_ne!(
+            prepared.proof(),
+            prepare(&compile(&universe(&main))).unwrap().proof()
+        );
     }
 }
 
@@ -196,13 +204,12 @@ fn append(body: &mut Vec<u8>, value: &[u8]) -> Option<()> {
 
 fn resolve(
     artifact: &LspCompiledArtifact,
-    paths: &BTreeMap<PathBuf, (FileId, Bytes)>,
+    paths: &BTreeMap<PathBuf, (Source, Bytes)>,
     targets: &[FlowTarget],
 ) -> Vec<FlowResolution> {
     let Some(TypstDocument::Paged(doc)) = &artifact.doc else {
         return vec![];
     };
-    let world = artifact.world();
     let mut budget = 2_000_000usize;
     let mut source_proofs = HashMap::new();
     let introspector = doc.introspector();
@@ -215,8 +222,7 @@ fn resolve(
         .iter()
         .map(|target| {
             let result = (|| {
-                let (id, raw) = paths.get(Path::new(&target.file))?;
-                let source = world.source(*id).ok()?;
+                let (source, raw) = paths.get(Path::new(&target.file))?;
                 let [first, last] = target.lines;
                 let start = source.lines().line_to_byte(first.checked_sub(1)?)?;
                 source.lines().line_to_byte(last.checked_sub(1)?)?;
@@ -245,7 +251,7 @@ fn resolve(
                 }
                 let expected = target.source_proof.as_deref()?;
                 let raw_proof = source_proofs
-                    .entry(*id)
+                    .entry(source.id())
                     .or_insert_with(|| input_proof(raw.as_slice()));
                 if raw_proof.as_str() != expected {
                     return None;
@@ -260,7 +266,7 @@ fn resolve(
                 let mut hit = FlowResolution::Unmapped;
                 for (index, page) in doc.pages().iter().enumerate() {
                     let mut scan = Scan {
-                        source: &source,
+                        source,
                         offset,
                         budget: &mut budget,
                         hit: &mut hit,
