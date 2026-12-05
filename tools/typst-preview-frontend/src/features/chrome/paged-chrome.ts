@@ -180,10 +180,15 @@ export function mountPagedChrome() {
       app,
     );
   };
-  const viewportChanged = () => {
+  const viewportChanged = (selectedPage?: number) => {
     if (!pageCount) return;
     const index = captureReferenceOrigin(scroller, app, visibleTop())?.page;
     if (index === undefined) return;
+    if (selectedPage !== undefined) {
+      pageSelection = selectedPage === index + 1
+        ? undefined
+        : { page: selectedPage, scrollTop: scroller.scrollTop };
+    }
     // Scroll bounds may leave the chosen page visible below the reading line.
     // Keep that selection until the viewport moves or the page stops being visible.
     if (pageSelection) {
@@ -376,8 +381,7 @@ export function mountPagedChrome() {
           app,
         );
         if (moved) {
-          pageSelection = { page, scrollTop: scroller.scrollTop };
-          viewportChanged();
+          viewportChanged(page);
           pageInput.value = String(currentPage);
         }
         return moved;

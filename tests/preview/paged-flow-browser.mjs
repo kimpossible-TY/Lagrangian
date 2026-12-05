@@ -188,7 +188,7 @@ try {
   assert.ok(await proof("Wrong line proof step").isDisabled());
   await page.locator("#paged-reader-pages summary").click();
   await proof("Second proof step").click();
-  assert.ok(await page.locator("#paged-reader-pages #typst-top-toolbar-end").isHidden());
+  await page.locator("#paged-reader-pages #typst-top-toolbar-end").waitFor({ state: "hidden" });
   await waitActive("Second proof step");
   const light = await assertProofVisible("Light Flow: second proof", 2);
   await capture("light");
@@ -323,6 +323,10 @@ try {
   assert.equal(await narrowInput.inputValue(), "3");
   await narrowPages.getByRole("button", { name: "Previous page" }).click();
   assert.equal(await narrowPages.locator("summary").textContent(), "2 / 3");
+  await narrow.locator("#typst-container-main").evaluate((node) => { node.scrollTop = 0; });
+  await narrow.waitForFunction(() =>
+    document.querySelector("#paged-reader-pages summary")?.textContent === "1 / 3",
+  );
   await narrow.close();
   console.log("PASS: registered document navigator shares the existing page controls, tracks jumps and scroll, and stays readable in both themes down to 320px");
   console.log(
