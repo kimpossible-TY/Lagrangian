@@ -64,6 +64,8 @@ try {
   const errors = [];
   const frameTypes = [];
   let bookmarks = [];
+  let fullFrame;
+  let chromeFrame;
   page.on("pageerror", (error) => errors.push(String(error)));
   page.on("websocket", (socket) => {
     socket.on("framereceived", ({ payload }) => {
@@ -71,8 +73,10 @@ try {
         typeof payload === "string" ? payload.slice(0, 28) : payload.toString("utf8", 0, 28);
       frameTypes.push(prefix.split(",")[0]);
       if (prefix.startsWith("paged-chrome,")) {
-        bookmarks = JSON.parse(payload.toString().slice("paged-chrome,".length)).bookmarks;
+        chromeFrame = JSON.parse(payload.toString().slice("paged-chrome,".length));
+        bookmarks = chromeFrame.bookmarks;
       }
+      if (prefix.startsWith("new,")) fullFrame = Buffer.from(payload);
     });
     socket.on("socketerror", (error) => errors.push(error));
   });
@@ -385,12 +389,97 @@ try {
   assert.ok(await page.locator("#reader-flow-open").isHidden());
   assert.deepEqual(errors, []);
 
+  // Deliver two vector messages together to the real socket listener. A
+  // controlled failure in the second WASM merge follows one successful merge.
+  assert.ok(fullFrame && chromeFrame);
+  await page.evaluate(({ full, chrome }) => {
+    const container = document.getElementById("typst-container");
+    const socket = container.typstWebsocket;
+    const impl = container.documents[0].impl;
+    const session = impl.kModule;
+    const originalMerge = session.manipulateData.bind(session);
+    const send = socket.send.bind(socket);
+    const originalRender = impl.onDidRender;
+    const record = window.fixtureRender = { merged: 0, failed: false, viewport: 0, recovery: [] };
+    session.manipulateData = (update) => {
+      if (update.action !== "merge") return originalMerge(update);
+      if (new TextDecoder().decode(update.data.subarray(0, 7)) === "fixture") {
+        record.failed = true;
+        throw new Error("fixture vector merge failure");
+      }
+      const result = originalMerge(update);
+      record.merged++;
+      return result;
+    };
+    socket.send = (message) => {
+      if (message.startsWith("current")) record.recovery.push(message);
+      else send(message);
+    };
+    impl.onDidRender = () => {
+      originalRender?.();
+      if (record.failed) record.viewport++;
+    };
+    const emit = (data) => socket.dispatchEvent(new MessageEvent("message", { data }));
+    const packet = (text) => new TextEncoder().encode(text).buffer;
+    const announce = () => emit(packet(`paged-chrome,${JSON.stringify(chrome)}`));
+    announce();
+    emit(Uint8Array.from(atob(full), (character) => character.charCodeAt(0)).buffer);
+    announce();
+    emit(packet("diff-v1,fixture"));
+  }, { full: fullFrame.toString("base64"), chrome: chromeFrame });
+  await page.waitForFunction(() => window.fixtureRender.failed);
+  assert.deepEqual(await page.evaluate(() => window.fixtureRender.recovery), ["current paged-flow-v1"]);
+  assert.equal(await page.evaluate(() => window.fixtureRender.merged), 1);
+  await page.evaluate(() => document.getElementById("typst-container").documents[0].addViewportChange());
+  await page.waitForFunction(() => window.fixtureRender.viewport > 0);
+  assert.ok(await menu.isDisabled());
+  assert.ok(await page.locator("#paged-reader-pages").isHidden());
+  assert.ok(await page.locator("#reader-flow-open").isHidden());
+
+  // The same registered tab reconnects to a legacy peer that closes on any
+  // unknown request. The captured full vector frame is real engine output.
+  const rollback = await browser.newPage({ locale: "en-US" });
+  const commands = [];
+  let closeModern;
+  await rollback.routeWebSocket("**/p/fixture/**", (socket) => {
+    const requests = [];
+    commands.push(requests);
+    const modern = commands.length === 1;
+    if (modern) closeModern = () => socket.close({ code: 1012, reason: "engine rollback" });
+    socket.onMessage((message) => {
+      requests.push(message);
+      if (message === "current") {
+        socket.send(Buffer.from("keepalive,true"));
+        if (modern) socket.send(Buffer.from("paged-flow-capability,v1"));
+        socket.send(fullFrame);
+      } else if (message === "current paged-flow-v1" && modern) {
+        socket.send(fullFrame);
+      } else if (message === "ping") {
+        socket.send(Buffer.from("pong,"));
+      } else {
+        socket.close({ code: 1002 });
+      }
+    });
+  });
+  await rollback.goto(base);
+  const rollbackPages = rollback.locator("#paged-reader-pages");
+  await rollbackPages.waitFor();
+  assert.deepEqual(commands[0].slice(0, 2), ["current", "current paged-flow-v1"]);
+  closeModern();
+  await rollbackPages.waitFor({ state: "hidden" });
+  await rollbackPages.waitFor({ state: "visible" });
+  assert.deepEqual(commands[1], ["current"]);
+  assert.equal(commands.length, 2);
+  assert.equal(await rollback.locator(".typst-page-inner").count(), 3);
+  assert.ok(await rollback.locator("#reader-flow-open").isHidden());
+  await rollback.close();
+
   await page.goto(engine.href);
   await page.locator(".typst-page-inner").first().waitFor();
   assert.equal(await page.locator(".reader-toolbar").count(), 0);
   await page.getByRole("combobox", { name: "Document theme" }).waitFor();
   console.log(
-    "PASS: three compiled pages, keyboard activation and modal isolation, mixed-fill zoom without scroll, live outline reconciliation and focus return, light and dark jumps, narrow modality and both scroll clamps, and standalone controls",
+    "PASS: compiled pages, outline focus and geometry, fill redraws, frame invalidation, legacy reconnect, and standalone controls",
   );
 } finally {
   if (fixtureEdited) await writeFile(fixture, original);

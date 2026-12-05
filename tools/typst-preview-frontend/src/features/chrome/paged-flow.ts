@@ -1,5 +1,5 @@
 import "../../../../reader-common/flow/flow.css";
-import { FlowDrawer, type FlowPositionIndex } from "../../../../reader-common/flow/drawer.js";
+import { FlowDrawer, requestFlowJson, type FlowPositionIndex } from "../../../../reader-common/flow/drawer.js";
 import { mountFlowView } from "../../../../reader-common/flow/view.js";
 import type { ReferenceOrigin } from "../navigation/reference-navigation";
 
@@ -185,18 +185,12 @@ export class PagedFlow {
   private async fetch(connection: Connection, signal: AbortSignal): Promise<Payload | undefined> {
     const url = new URL(this.url);
     url.search = `proof=${connection.identity.proof}`;
-    const response = await fetch(url, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
-      cache: "no-store",
-      redirect: "error",
-    });
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      return;
-    }
-    const value: Payload = await response.json();
+    const value = await requestFlowJson<Payload>(
+      (signal) => fetch(url, { signal, cache: "no-store", redirect: "error" }),
+      { signal, timeout: 5000, onHttpError: () => undefined },
+    );
     if (
-      value.available &&
+      value?.available &&
       value.proof === connection.identity.proof &&
       /^[a-f0-9]{16}$/.test(value.flowToken) &&
       Array.isArray(value.files)

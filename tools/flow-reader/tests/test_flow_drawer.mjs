@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
+import { getEventListeners } from 'node:events';
 import postcss from 'postcss';
 import { modalFlowOpen, overlayOpen } from '../web/features/navigation/reading-navigation.js';
 import { FlowController } from '../web/features/flow/controller.js';
@@ -528,7 +529,7 @@ if (process.argv.includes('--serve')) {
       const pending = flow.update(state), request = flow.request;
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(options.cache, 'no-cache');
-      assert.equal(flow.transport.pending.size, 1);
+      assert.equal(getEventListeners(request.signal, 'abort').length, 1);
       t.mock.timers.tick(9999);
       assert.equal(signal.aborted, false);
       t.mock.timers.tick(1);
@@ -537,14 +538,15 @@ if (process.argv.includes('--serve')) {
       assert.equal(request.signal.aborted, true);
       assert.equal(flow.request, null);
       assert.equal(flow.identity, null);
-      assert.equal(flow.transport.pending.size, 0);
+      assert.equal(getEventListeners(request.signal, 'abort').length, 0);
       assert.equal(clearTimer.mock.callCount(), 1);
-      await flow.update(state);
+      const retry = flow.update(state), completed = flow.request;
+      await retry;
       assert.equal(attempts, 2);
       assert.equal(flow.opener.hidden, false);
       assert.equal(flow.index.sections.length, 2);
       assert.equal(flow.request, null);
-      assert.equal(flow.transport.pending.size, 0);
+      assert.equal(getEventListeners(completed.signal, 'abort').length, 0);
       assert.equal(clearTimer.mock.callCount(), 2);
       t.mock.timers.tick(10000);
       assert.equal(signal.aborted, false, 'completed request has no timeout left');
@@ -563,17 +565,19 @@ if (process.argv.includes('--serve')) {
     });
     t.after(() => flow.dispose());
     for (let i = 1; i <= 3; i++) {
-      await flow.update(state);
+      const pending = flow.update(state), request = flow.request;
+      await pending;
       assert.equal(attempts, i);
       assert.equal(flow.identity, null);
       assert.equal(flow.request, null);
-      assert.equal(flow.transport.pending.size, 0);
+      assert.equal(getEventListeners(request.signal, 'abort').length, 0);
     }
-    await flow.update(state);
+    const missing = flow.update(state), request = flow.request;
+    await missing;
     await flow.update(state);
     assert.equal(attempts, 4);
     assert.equal(flow.opener.hidden, true);
-    assert.equal(flow.transport.pending.size, 0);
+    assert.equal(getEventListeners(request.signal, 'abort').length, 0);
   });
 
   for (const status of [503, 404]) {
@@ -588,7 +592,8 @@ if (process.argv.includes('--serve')) {
           start(stream) { stream.enqueue(new TextEncoder().encode('{')); },
           cancel() {
             cancelCount++;
-            assert.equal(flow.transport.pending.size, 1, 'cancel before shared cleanup');
+            assert.equal(getEventListeners(flow.request.signal, 'abort').length, 1,
+              'cancel before shared cleanup');
             // A producer that never acknowledges cancellation must not block update.
             return new Promise(() => {});
           },
@@ -596,12 +601,13 @@ if (process.argv.includes('--serve')) {
         return response;
       });
       t.after(() => flow.dispose());
-      await flow.update(state);
+      const pending = flow.update(state), request = flow.request;
+      await pending;
       assert.equal(cancelCount, 1, 'actual response stream is cancelled');
       assert.equal(response.bodyUsed, true);
       assert.deepEqual(await response.body.getReader().read(), { done: true, value: undefined });
       assert.equal(flow.request, null);
-      assert.equal(flow.transport.pending.size, 0);
+      assert.equal(getEventListeners(request.signal, 'abort').length, 0);
       assert.equal(clearTimer.mock.callCount(), 1);
       assert.equal(flow.opener.hidden, true);
       await flow.update(state);

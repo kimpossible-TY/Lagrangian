@@ -1,5 +1,30 @@
 import { buildFlowIndex, FlowExpansionState, tokenizeFlowText, formatFlowFooter } from './model.js';
 
+/** Bound a Flow request through body decoding and release its cancellation resources. */
+export async function requestFlowJson(request, { signal, timeout, onHttpError }) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal.aborted) abort();
+  else signal.addEventListener('abort', abort, { once: true });
+  const timer = setTimeout(abort, timeout);
+  try {
+    const response = await request(controller.signal);
+    let value;
+    if (response.ok) {
+      value = await response.json();
+    } else {
+      // Cancel unread bodies without waiting for the producer.
+      void response.body?.cancel().catch(() => {});
+      value = onHttpError(response.status);
+    }
+    if (controller.signal.aborted) throw new DOMException('Request aborted', 'AbortError');
+    return value;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
+  }
+}
+
 /** Shared Flow Drawer interaction and rendering. */
 export class FlowDrawer {
   constructor({ article, navigateAnchor, readingPosition, closeNavigation = () => {},

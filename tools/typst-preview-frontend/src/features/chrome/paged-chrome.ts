@@ -305,7 +305,7 @@ export function mountPagedChrome() {
     pageSummary.focus({ preventScroll: true });
   };
   const selectPage = (page: number) => {
-    if (!Number.isSafeInteger(page) || page < 1 || page > pageCount) return false;
+    if (!ready || !Number.isSafeInteger(page) || page < 1 || page > pageCount) return false;
     const moved = restoreReferenceOrigin(
       { page: page - 1, x: 0, y: 0, viewportY: visibleTop() },
       scroller,
@@ -409,6 +409,7 @@ export function mountPagedChrome() {
       select: selectPage,
     },
     afterViewport() {
+      if (!ready) return;
       pageCount = app.querySelectorAll(".typst-page-inner").length;
       pageTotal.textContent = String(pageCount);
       pageInput.style.setProperty("--page-length-digits", String(String(pageCount).length));
@@ -442,7 +443,7 @@ export function mountPagedChrome() {
           { reconcile: true },
         );
       }
-      ready = Boolean(next);
+      ready = true;
       setOutlineAvailable(Boolean(next?.bookmarks.length));
       if (drawer.target) {
         rows.markCurrent(currentBookmark());

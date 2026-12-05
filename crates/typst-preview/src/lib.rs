@@ -631,6 +631,14 @@ mod tests {
         assert!(
             matches!(capability, WsMessage::Binary(bytes) if bytes.as_ref() == b"keepalive,true")
         );
+        let flow_capability =
+            tokio::time::timeout(std::time::Duration::from_secs(2), messages.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(
+            matches!(flow_capability, WsMessage::Binary(bytes) if bytes.as_ref() == b"paged-flow-capability,v1")
+        );
         assert!(matches!(
             render_requests.recv().await.unwrap(),
             super::RenderActorRequest::RenderFullLatest

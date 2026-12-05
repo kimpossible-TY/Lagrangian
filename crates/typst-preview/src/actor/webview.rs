@@ -430,6 +430,11 @@ where
                         if !self.send_message(WsMessage::Binary("keepalive,true".into()), "WebViewActor").await {
                             break;
                         }
+                        if msg == "current" && self.flow_frames.is_some()
+                            && !self.send_message(WsMessage::Binary("paged-flow-capability,v1".into()), "WebViewActor").await
+                        {
+                            break;
+                        }
                         self.render_sender.send(RenderActorRequest::RenderFullLatest).log_error("WebViewActor");
                     } else if msg == "ping" {
                         if !self.send_message(WsMessage::Binary("pong,".into()), "WebViewActor").await {

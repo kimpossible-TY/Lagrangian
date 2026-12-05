@@ -1,6 +1,5 @@
-import { FlowDrawer } from '../../reader-common/flow/drawer.js';
+import { FlowDrawer, requestFlowJson } from '../../reader-common/flow/drawer.js';
 import { mountFlowView } from '../../reader-common/flow/view.js';
-import { ReaderTransport } from '../session/transport.js';
 import { overlayOpen } from '../navigation/reading-navigation.js';
 
 const headingSelector = 'h1[id],h2[id],h3[id],h4[id],h5[id],h6[id],[role="heading"][id]';
@@ -39,20 +38,9 @@ export class FlowController extends FlowDrawer {
       const appearance = doc.querySelector('.reader-appearance');
       mountFlowView(doc, appearance.parentElement, appearance);
     }
-    const transport = new ReaderTransport(async (url, options) => {
-      const response = await this.fetchFlow(url, options);
-      if (!response.ok) {
-        // Stop unread error bodies before ReaderTransport releases its abort listener.
-        // Cancellation may wait on the producer; do not delay absence/error handling.
-        void response.body?.cancel().catch(() => {});
-      }
-      // Graceful absence still passes through the shared timeout/cleanup owner.
-      return response.status === 404 ? { ok: true, json: async () => ({ available: false }) } : response;
-    });
     super({ ...options, article, doc, view, otherOverlayOpen: overlayOpen,
       observe: (index) => observeHTML(article, view, doc, index),
     });
-    this.transport = transport;
     this.fetchFlow = fetchFlow ?? ((url, options) => view.fetch(url, options));
   }
 
@@ -69,8 +57,15 @@ export class FlowController extends FlowDrawer {
     if (!state.flowToken || state.offline || !state.revision) return;
     const request = this.request = new AbortController();
     try {
-      const payload = await this.transport.fetch(`api/flow?revision=${encodeURIComponent(state.revision)}`,
-        { signal: request.signal, cache: 'no-cache' }, 10000, 'json');
+      const path = `api/flow?revision=${encodeURIComponent(state.revision)}`;
+      const payload = await requestFlowJson(
+        (signal) => this.fetchFlow(path, { signal, cache: 'no-cache' }), {
+          signal: request.signal, timeout: 10000,
+          onHttpError(status) {
+            if (status === 404) return { available: false };
+            throw new Error(`Reader HTTP ${status}`);
+          },
+        });
       if (this.disposed || request.signal.aborted || this.identity !== identity) return;
       if (payload.available === false) { this.clear(); return; }
       if (payload.available !== true || payload.revision !== state.revision ||
@@ -93,6 +88,5 @@ export class FlowController extends FlowDrawer {
   dispose() {
     this.request?.abort();
     super.dispose();
-    this.transport.dispose();
   }
 }

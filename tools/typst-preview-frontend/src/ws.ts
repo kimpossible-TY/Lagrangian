@@ -104,10 +104,16 @@ export async function wsMain({
   let pendingFocusDocument: string | undefined;
   let queuedFocusRevision: string | undefined;
   let queuedFocusDocument: string | undefined;
-  const chromeFrames = new WeakMap<object, PagedChromeFrame | undefined>();
   let pendingChrome: PagedChromeFrame | undefined;
-  let mergedChrome: PagedChromeFrame | undefined;
-  let chromeNeedsPublication = false;
+  let queuedChrome: { message: object; frame: PagedChromeFrame | undefined } | undefined;
+  let mergedChrome: typeof queuedChrome;
+  let flowProtocol = false;
+  let recoveringRender = false;
+  const clearFrameChrome = () => {
+    pendingChrome = queuedChrome = mergedChrome = undefined;
+    chrome?.suspend();
+  };
+  const requestCurrent = () => sendInteractive(flowProtocol ? "current paged-flow-v1" : "current");
   let focusStatus: HTMLDivElement | undefined;
   let focusEnabled = false;
   let selectionActions: SelectionActions | undefined;
@@ -216,10 +222,9 @@ export async function wsMain({
     svgDoc.impl.onBeforeDocumentReset = () => recovery.beforeReset();
     if (chrome) {
       svgDoc.impl.onDidMergeDocument = (frame) => {
-        if (chromeFrames.has(frame)) {
-          mergedChrome = chromeFrames.get(frame);
-          chromeFrames.delete(frame);
-          chromeNeedsPublication = true;
+        if (queuedChrome?.message === frame) {
+          mergedChrome = queuedChrome;
+          queuedChrome = undefined;
         }
       };
     }
@@ -228,6 +233,7 @@ export async function wsMain({
       // Viewport callbacks before the first document (or during reconnect) do
       // not consume initial restoration or hints waiting for that document.
       if (!svgDoc.impl.moduleInitialized || awaitingFullFrame) return;
+      recoveringRender = false;
       updateActivity(() => activity.state.didRender());
       // A viewport render must not adopt a hint before its document frame arrives.
       focusRevision =
@@ -247,9 +253,9 @@ export async function wsMain({
         resizeTarget.scrollTo({ top: state.top, left: state.left, behavior: "instant" });
         svgDoc.addViewportChange();
       }
-      if (chromeNeedsPublication && !svgDoc.impl.patchQueue.length) {
-        chromeNeedsPublication = false;
-        chrome?.accept(mergedChrome, sendInteractive);
+      if (mergedChrome && !queuedChrome) {
+        chrome?.accept(mergedChrome.frame, sendInteractive);
+        mergedChrome = undefined;
       }
       chrome?.afterViewport();
       // Capture eligibility follows both rendering and initial navigation.
@@ -259,6 +265,13 @@ export async function wsMain({
       updateActivity(() => activity.state.renderActivity(phase));
     svgDoc.impl.onRenderError = () => {
       updateActivity(() => activity.state.renderError());
+      if (!chrome) return;
+      awaitingFullFrame = true;
+      clearFrameChrome();
+      if (!recoveringRender && windowElem.typstWebsocket?.readyState === WebSocket.OPEN) {
+        recoveringRender = true;
+        requestCurrent();
+      }
     };
     svgDoc.impl.disposeList.push(() => {
       windowElem.onPreviewFocus = undefined;
@@ -517,6 +530,7 @@ export async function wsMain({
       opened: (sock) => {
         if (disposed) return;
         awaitingFullFrame = true;
+        flowProtocol = recoveringRender = false;
         updateActivity(() => activity.state.opened());
         console.log("WebSocket connection opened", sock);
         windowElem.typstWebsocket = sock as any;
@@ -525,10 +539,10 @@ export async function wsMain({
         pendingFocusDocument = undefined;
         queuedFocusRevision = queuedFocusDocument = undefined;
         focusEnabled = false;
-        pendingChrome = undefined;
+        clearFrameChrome();
         selectionActions?.setEnabled(false);
         windowElem.onPreviewFocus = undefined;
-        sendInteractive(chrome ? "current paged-flow-v1" : "current");
+        requestCurrent();
       },
       message: (data, socket) => batchMessageChannel.next({ data, socket }),
       disconnected: () => {
@@ -538,9 +552,7 @@ export async function wsMain({
         focusRevision = pendingFocusRevision = undefined;
         focusEnabled = false;
         awaitingFullFrame = true;
-        pendingChrome = undefined;
-        chromeNeedsPublication = false;
-        chrome?.suspend();
+        clearFrameChrome();
         selectionActions?.connectionLost();
         if (focusStatus)
           showFocusStatus(
@@ -607,6 +619,13 @@ export async function wsMain({
         return;
       }
       if (message[0] === "pong") return;
+      if (message[0] === "paged-flow-capability") {
+        if (chrome && !flowProtocol && dec.decode(message[1]) === "v1") {
+          flowProtocol = true;
+          requestCurrent();
+        }
+        return;
+      }
       if (message[0] === "paged-chrome") {
         if (chrome) pendingChrome = readPagedChromeFrame(dec.decode(message[1]));
         return;
@@ -830,7 +849,8 @@ export async function wsMain({
         }
         if (chrome) {
           chrome.pauseNavigation();
-          chromeFrames.set(message, pendingChrome);
+          queuedChrome = { message, frame: pendingChrome };
+          mergedChrome = undefined;
           pendingChrome = undefined;
         }
         awaitingFullFrame = false;
