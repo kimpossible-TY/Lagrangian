@@ -33,7 +33,8 @@ def flow_map(source):
         targets = [proof]
         if prefix == "second":
             targets.extend([node("Ambiguous proof step", "duplicate-proof"),
-                            node("Unmapped proof step", "missing-proof", at=start + 1)])
+                            node("Unmapped proof step", "missing-proof", at=start + 1),
+                            node("Wrong line proof step", f"{prefix}-proof", at=start + 1)])
         sections.append({"section_id": prefix, "subsection_id": prefix, "title": f"{title} section",
                          "summary": "", "lines": [start, start + 4],
                          "nodes": [node(f"{title} proof group", f"{prefix}-section",

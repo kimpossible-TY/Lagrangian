@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
 
 use reflexo_typst::debug_loc::DocumentPosition;
 use tinymist_preview::{FlowResolution, FlowTarget};
@@ -9,13 +10,21 @@ use tinymist_project::{EntryReader, LspCompiledArtifact};
 use tinymist_std::typst::TypstDocument;
 use typst::introspection::{Introspector, Tag};
 use typst::layout::{Frame, FrameItem, Point, Transform};
-use typst::syntax::{Source, Span, VirtualRoot};
+use typst::syntax::{FileId, Source, Span};
 use typst::World;
+
+use crate::world::vfs::{WorkspaceResolution, WorkspaceResolver};
 
 const MAX_INPUTS: usize = 512;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
-pub(super) fn accepted_input_proof(artifact: &LspCompiledArtifact) -> Option<String> {
+struct AcceptedInputs {
+    root: PathBuf,
+    entry: PathBuf,
+    files: BTreeMap<PathBuf, FileId>,
+}
+
+fn accepted_inputs(artifact: &LspCompiledArtifact) -> Option<AcceptedInputs> {
     let world = artifact.world();
     let root = world.entry_state().workspace_root()?.canonicalize().ok()?;
     let main = world.main_id()?;
@@ -39,13 +48,19 @@ pub(super) fn accepted_input_proof(artifact: &LspCompiledArtifact) -> Option<Str
             .ok()?
             .canonicalize()
             .ok()?;
-        if matches!(id.root(), VirtualRoot::Project) && !path.starts_with(&root) {
+        if WorkspaceResolver::is_workspace_file(id) && !path.starts_with(&root) {
             return None;
         }
         if files.insert(path, id).is_some_and(|prior| prior != id) {
             return None;
         }
     }
+    Some(AcceptedInputs { root, entry, files })
+}
+
+pub(super) fn accepted_input_proof(artifact: &LspCompiledArtifact) -> Option<String> {
+    let AcceptedInputs { root, entry, files } = accepted_inputs(artifact)?;
+    let world = artifact.world();
     let mut body = b"paged-flow-v1\0".to_vec();
     append(&mut body, root.to_str()?.as_bytes())?;
     append(&mut body, entry.to_str()?.as_bytes())?;
@@ -87,26 +102,23 @@ pub(super) fn resolve(
     let Some(TypstDocument::Paged(doc)) = &artifact.doc else {
         return vec![];
     };
-    let world = artifact.world();
-    if world.entry_state().workspace_root().is_none() {
+    let Some(inputs) = accepted_inputs(artifact) else {
         return vec![];
-    }
-    // Use only compiled project inputs. A request never causes path discovery
-    // or a source lookup outside the set the accepted compiler already read.
-    let paths: BTreeMap<_, _> = artifact
-        .depended_files()
+    };
+    let world = artifact.world();
+    // Tinymist represents rooted workspace files as internal package IDs.
+    // Use the same canonical paths as the proof and the Reader target payload.
+    let paths: BTreeMap<_, _> = inputs
+        .files
         .iter()
-        .copied()
-        .chain(world.main_id())
-        .filter(|id| matches!(id.root(), VirtualRoot::Project))
-        .map(|id| {
-            (
-                id.vpath()
-                    .get_with_slash()
-                    .trim_start_matches('/')
-                    .to_owned(),
-                id,
-            )
+        .filter_map(|(path, &id)| {
+            if !matches!(
+                WorkspaceResolver::resolve(id),
+                Ok(WorkspaceResolution::Workspace(_))
+            ) {
+                return None;
+            }
+            Some((path.strip_prefix(&inputs.root).ok()?, id))
         })
         .collect();
     let mut budget = 2_000_000usize;
@@ -120,7 +132,7 @@ pub(super) fn resolve(
         .iter()
         .map(|target| {
             let result = (|| {
-                let id = paths.get(&target.file)?;
+                let id = paths.get(Path::new(&target.file))?;
                 let source = world.source(*id).ok()?;
                 let [first, last] = target.lines;
                 let start = source.lines().line_to_byte(first.checked_sub(1)?)?;

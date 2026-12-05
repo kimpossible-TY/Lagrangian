@@ -1,6 +1,8 @@
 // Run against paged-flow-fixture.py with the exact engine and Reader source.
 import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { resolve } from "node:path";
 
 const origin = new URL(process.env.PAGED_FLOW_ORIGIN);
 assert.equal(origin.protocol, "http:");
@@ -19,16 +21,25 @@ try {
   const page = await browser.newPage(options);
   const errors = [];
   const replies = [];
+  let connection;
+  let disconnected = false;
   let holdReply = false;
   let releaseReply;
+  page.setDefaultTimeout(15000);
   page.on("pageerror", (error) => errors.push(String(error)));
   await page.routeWebSocket("**/*", (socket) => {
+    if (disconnected) {
+      socket.close();
+      return;
+    }
+    connection = socket;
     const engine = socket.connectToServer();
     engine.onMessage((message) => {
       const text = typeof message === "string" ? message : message.toString("utf8");
       if (text.startsWith("paged-flow,")) {
         const reply = JSON.parse(text.slice("paged-flow,".length));
         replies.push(reply);
+        if (replies.length > 20) replies.shift();
         if (holdReply && reply.results?.length === 1) {
           holdReply = false;
           releaseReply = () => socket.send(message);
@@ -67,6 +78,14 @@ try {
     await section.click();
     await page.locator("#reader-flow-section-menu").getByRole("button", { name: title }).click();
   };
+  const evidence = process.env.PAGED_FLOW_SCREENSHOTS;
+  if (evidence) await mkdir(evidence, { recursive: true });
+  const capture = (theme) =>
+    evidence && page.screenshot({ path: resolve(evidence, `paged-${theme}-flow.png`) });
+  const showProof = async () => {
+    const toggle = drawer.locator(".reader-flow-proof-toggle");
+    if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+  };
 
   await page.goto(new URL("/p/fixture/", origin).href);
   await point(3).waitFor();
@@ -77,11 +96,13 @@ try {
   await open.click();
   assert.equal(await drawer.getAttribute("data-mode"), "docked");
   await choose("Second section");
-  await drawer.locator(".reader-flow-proof-toggle").click();
+  await showProof();
   assert.ok(await proof("Ambiguous proof step").isDisabled());
   assert.ok(await proof("Unmapped proof step").isDisabled());
+  assert.ok(await proof("Wrong line proof step").isDisabled());
   await proof("Second proof step").click();
   await waitActive("Second proof step");
+  await capture("light");
   assert.ok(
     replies.some((reply) => reply.results?.some((result) => result.status === "ambiguous")),
   );
@@ -93,7 +114,7 @@ try {
   await waitActive("First proof step");
   assert.equal(await section.textContent(), "First section");
   await choose("Second section");
-  await drawer.locator(".reader-flow-proof-toggle").click();
+  await showProof();
   holdReply = true;
   await proof("Second proof step").click();
   await expectReply();
@@ -105,16 +126,30 @@ try {
     (await point(1).boundingBox()).y > -500,
     "delayed old-frame reply must not jump to page 2",
   );
+  if (!(await drawer.isVisible())) await open.click();
+  await choose("Second section");
+  await showProof();
+  await proof("Second proof step").click();
+  await waitActive("Second proof step");
+  await capture("dark");
+  await choose("First section");
+  await showProof();
+  await proof("First proof step").click();
+  await waitActive("First proof step");
 
   await page.setViewportSize({ width: 760, height: 800 });
   if (!(await drawer.isVisible())) await open.click();
   await page.waitForFunction(() => document.querySelector("#reader-flow").dataset.mode === "modal");
   await page.keyboard.press("Escape");
   await drawer.waitFor({ state: "hidden" });
+  disconnected = true;
+  await connection.close();
+  await open.waitFor({ state: "hidden" });
   assert.deepEqual(errors, []);
 
   for (const route of ["mismatch", "absent", "stale", "unregistered"]) {
     const rejected = await browser.newPage(options);
+    rejected.setDefaultTimeout(15000);
     const result = rejected.waitForResponse((response) =>
       response.url().includes("__reader_paged_flow__"),
     );
@@ -125,7 +160,7 @@ try {
     await rejected.close();
   }
   console.log(
-    "PASS: shared Flow drawer in both themes, exact proof jumps and reverse observation across two sections, delayed frame rejection, ambiguous and unmapped targets, and registered identity rejection",
+    "PASS: shared Flow drawer in both themes, exact proof jumps and scroll tracking across two sections, stale frame and disconnect, ambiguous and unmapped targets, and registered identity rejection",
   );
 
   async function expectReply() {
