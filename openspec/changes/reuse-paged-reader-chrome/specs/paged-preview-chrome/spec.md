@@ -9,9 +9,15 @@ The registered Paged Reader SHALL use the Web Viewer toolbar presentation and ou
 - **WHEN** a registered document preview renders multiple PDF pages
 - **THEN** its top toolbar reports the current and total page count and expands to show the existing page input and previous and next controls, including when Flow is available
 - **AND** valid selections use the existing paged scroller and the indicator follows the visible page after a selection, scroll or viewport redraw
+- **AND** the page field follows the visible page while focused until the user edits it, and an edited value remains available until commit or dismissal
 - **AND** at a scroll limit an explicitly selected visible page remains current until the viewport scrolls, the page ceases to be visible, or a verified outline or Flow jump supersedes the selection
 - **AND** the navigator supports keyboard opening and dismissal and does not reflow the PDF when expanded
 - **AND** the controls remain readable at narrow widths and use the active Reader chrome tokens in both themes
+
+#### Scenario: Read to the end of a registered PDF
+
+- **WHEN** the registered document scroller reaches its lower limit
+- **THEN** the scrollport fits below the toolbar within the viewport, and the end of the document is readable without scrolling the outer browser page
 
 #### Scenario: Navigate a bookmark
 
@@ -65,6 +71,11 @@ The registered Paged Reader SHALL expose the shared Flow Drawer only when its pr
 - **THEN** no Flow location is offered or treated as successfully navigated
 - **AND** the verified paged outline and toolbar remain available
 
+#### Scenario: HTML source bytes change at publication
+
+- **WHEN** compiler inputs change after the HTML compile verifies them, including a replacement with the same file size and modification time
+- **THEN** the HTML publication cannot acquire a paged proof from the replacement bytes
+- **AND** a restored HTML cache without a compile-bound fingerprint remains readable and withholds paged Flow
 
 #### Scenario: Follow verified proof steps between sections
 
@@ -72,6 +83,12 @@ The registered Paged Reader SHALL expose the shared Flow Drawer only when its pr
 - **THEN** the shared Flow Drawer uses the accepted page fill and the existing responsive and proof expansion behavior
 - **AND** activating a proof step uses the bounded compiler position resolved for that frame and request
 - **AND** reading into another section updates the drawer from the same verified positions
+
+#### Scenario: Use keyboard controls while Flow is modal
+
+- **WHEN** the narrow Flow drawer is open and the user presses O
+- **THEN** the outline stays closed and focus remains inside Flow
+- **AND** Escape dismisses Flow and returns focus to its opener once the drawer's section menu is closed
 
 #### Scenario: Keep a Flow destination visible at different document scales
 
@@ -100,4 +117,5 @@ The registered Paged Reader SHALL expose the shared Flow Drawer only when its pr
 
 - **WHEN** a Paged Flow request supplies a foreign proof or has no available accepted publication or Flow data
 - **THEN** the backend rejects it before rechecking compiler source contents
-- **AND** matching requests use bounded input checks outside the shared locks and return only while the captured publication and Flow data remain current
+- **AND** matching requests use the shared accepted-snapshot validator outside the publication and Flow locks, limiting metadata reads, directory and configured font enumeration, and compiler input reads
+- **AND** budget exhaustion withholds paged Flow and successful requests return only while the captured publication and Flow data remain current
