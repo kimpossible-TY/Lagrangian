@@ -43,7 +43,7 @@ pub(super) fn prepare(artifact: &LspCompiledArtifact) -> Option<PreparedPagedFlo
             entry = Some(observed.path.clone());
         }
         if files
-            .insert(observed.path.clone(), (id, observed))
+            .insert(observed.path.to_str()?.to_owned(), (id, observed))
             .is_some()
         {
             return None;
@@ -57,16 +57,28 @@ pub(super) fn prepare(artifact: &LspCompiledArtifact) -> Option<PreparedPagedFlo
     append(&mut body, root.to_str()?.as_bytes())?;
     append(&mut body, entry.to_str()?.as_bytes())?;
     let mut paths = BTreeMap::new();
-    for (path, (id, ObservedFile { bytes, source, .. })) in files {
-        append(&mut body, path.to_str()?.as_bytes())?;
+    for (
+        path_key,
+        (
+            id,
+            ObservedFile {
+                path,
+                bytes,
+                source,
+                ..
+            },
+        ),
+    ) in files
+    {
+        append(&mut body, path_key.as_bytes())?;
         append(&mut body, bytes.as_slice())?;
-        if let Some(source) = source
-            && matches!(
+        if let Some(source) = source {
+            if matches!(
                 WorkspaceResolver::resolve(id),
                 Ok(WorkspaceResolution::Workspace(_))
-            )
-        {
-            paths.insert(path.strip_prefix(&root).ok()?.to_owned(), (source, bytes));
+            ) {
+                paths.insert(path.strip_prefix(&root).ok()?.to_owned(), (source, bytes));
+            }
         }
     }
     let artifact = artifact.clone();
@@ -80,7 +92,7 @@ mod tests {
     use super::*;
     use crate::project::{CompileOnceArgs, LspUniverse, WorldProvider};
     use crate::world::base::{CompileSnapshot, ShadowApi, WorldComputeGraph};
-    use crate::world::vfs::{FileChangeSet, PathAccessModel, system::SystemAccessModel};
+    use crate::world::vfs::{system::SystemAccessModel, FileChangeSet, PathAccessModel};
     use clap::Parser;
     use std::{fs, os::unix::fs::symlink};
 
@@ -212,6 +224,110 @@ mod tests {
         assert_ne!(
             prepared.proof(),
             prepare(&compile(&universe(&main))).unwrap().proof()
+        );
+    }
+
+    #[test]
+    fn proof_orders_sibling_prefix_paths_in_ascending_utf8_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let main = root.join("main.typ");
+        let ch1 = root.join("ch1.typ");
+        let ch1_dir = root.join("ch1");
+        let ch1_fig = ch1_dir.join("fig.typ");
+        fs::create_dir(&ch1_dir).unwrap();
+        let main_bytes = b"#include \"ch1/fig.typ\"\n#include \"ch1.typ\"\n";
+        let ch1_bytes = b"= Chapter 1 <ch1>\n";
+        let fig_bytes = b"= Figure <fig>\n";
+        fs::write(&main, main_bytes).unwrap();
+        fs::write(&ch1, ch1_bytes).unwrap();
+        fs::write(&ch1_fig, fig_bytes).unwrap();
+        assert!(ch1_fig.as_path() < ch1.as_path());
+        assert!(ch1.to_str().unwrap() < ch1_fig.to_str().unwrap());
+
+        let prepared = prepare(&compile(&universe(&main))).expect("prepared Flow");
+        let mut utf8_order = b"paged-flow-v1\0".to_vec();
+        for bytes in [
+            root.to_str().unwrap().as_bytes(),
+            main.to_str().unwrap().as_bytes(),
+            ch1.to_str().unwrap().as_bytes(),
+            ch1_bytes.as_slice(),
+            ch1_fig.to_str().unwrap().as_bytes(),
+            fig_bytes.as_slice(),
+            main.to_str().unwrap().as_bytes(),
+            main_bytes.as_slice(),
+        ] {
+            append(&mut utf8_order, bytes).unwrap();
+        }
+        assert_eq!(prepared.proof(), input_proof(&utf8_order));
+
+        let mut path_cmp_order = b"paged-flow-v1\0".to_vec();
+        for bytes in [
+            root.to_str().unwrap().as_bytes(),
+            main.to_str().unwrap().as_bytes(),
+            ch1_fig.to_str().unwrap().as_bytes(),
+            fig_bytes.as_slice(),
+            ch1.to_str().unwrap().as_bytes(),
+            ch1_bytes.as_slice(),
+            main.to_str().unwrap().as_bytes(),
+            main_bytes.as_slice(),
+        ] {
+            append(&mut path_cmp_order, bytes).unwrap();
+        }
+        assert_ne!(prepared.proof(), input_proof(&path_cmp_order));
+
+        let target = |file: &str, label: &str| FlowTarget {
+            file: file.into(),
+            lines: [1, 1],
+            label: Some(label.into()),
+            source_proof: None,
+        };
+        assert!(matches!(
+            prepared
+                .resolve(&[target("ch1.typ", "ch1"), target("ch1/fig.typ", "fig")])
+                .as_slice(),
+            [FlowResolution::Mapped(_), FlowResolution::Mapped(_)]
+        ));
+
+        // Shared golden vector matching tools/flow-reader/tests/test_paged_flow.py.
+        let golden_files = [
+            (
+                "/workspace/main.typ",
+                b"#include \"ch1/fig.typ\"\n#include \"ch1.typ\"\n".as_slice(),
+            ),
+            ("/workspace/ch1/fig.typ", b"= Figure\n".as_slice()),
+            ("/workspace/ch1.typ", b"= Chapter 1\n".as_slice()),
+        ];
+        let by_utf8: BTreeMap<String, &[u8]> = golden_files
+            .iter()
+            .map(|(path, bytes)| ((*path).to_owned(), *bytes))
+            .collect();
+        let mut golden_body = b"paged-flow-v1\0".to_vec();
+        append(&mut golden_body, b"/workspace").unwrap();
+        append(&mut golden_body, b"/workspace/main.typ").unwrap();
+        for (path, bytes) in by_utf8 {
+            append(&mut golden_body, path.as_bytes()).unwrap();
+            append(&mut golden_body, bytes).unwrap();
+        }
+        assert_eq!(
+            input_proof(&golden_body),
+            "v1:bcb3f253c93cfb84b1560d58fd56a6f9"
+        );
+
+        let by_path: BTreeMap<&Path, &[u8]> = golden_files
+            .iter()
+            .map(|(path, bytes)| (Path::new(path), *bytes))
+            .collect();
+        let mut path_golden_body = b"paged-flow-v1\0".to_vec();
+        append(&mut path_golden_body, b"/workspace").unwrap();
+        append(&mut path_golden_body, b"/workspace/main.typ").unwrap();
+        for (path, bytes) in by_path {
+            append(&mut path_golden_body, path.to_str().unwrap().as_bytes()).unwrap();
+            append(&mut path_golden_body, bytes).unwrap();
+        }
+        assert_eq!(
+            input_proof(&path_golden_body),
+            "v1:67dcc35f454b5da4c7a73aad90fae8a7"
         );
     }
 }

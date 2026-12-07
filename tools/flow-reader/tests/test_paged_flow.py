@@ -510,3 +510,91 @@ class PagedFlowTests(unittest.TestCase):
                 self.assertIsNone(state.paged_inputs)
                 self.assertNotIn("pagedInputFingerprint", json.loads(
                     (state.output / "snapshot-meta.json").read_bytes()))
+
+    def test_sibling_prefix_paths_match_rust_utf8_proof_and_golden_vector(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            entry = root / "main.typ"
+            ch1 = root / "ch1.typ"
+            ch1_fig = root / "ch1/fig.typ"
+            ch1_fig.parent.mkdir()
+            entry_bytes = b'#include "ch1/fig.typ"\n#include "ch1.typ"\n'
+            ch1_bytes = b"= Chapter 1 <ch1>\n"
+            fig_bytes = b"= Figure <fig>\n"
+            entry.write_bytes(entry_bytes)
+            ch1.write_bytes(ch1_bytes)
+            ch1_fig.write_bytes(fig_bytes)
+            self.assertLess(ch1_fig.parts, ch1.parts)
+            self.assertLess(str(ch1), str(ch1_fig))
+
+            project = SimpleNamespace(
+                root=root, entry=entry.name, packages=root / "packages", compiler=None, fonts=(),
+            )
+            inputs = accepted(project, [ch1_fig, ch1, entry])
+            self.assertIsNotNone(inputs)
+            self.assertEqual(inputs.proof, accepted_input_proof(project, [entry, ch1, ch1_fig]))
+            self.assertEqual(sorted(inputs.sources), ["ch1.typ", "ch1/fig.typ", "main.typ"])
+
+            def build_proof(ordered):
+                body = bytearray(b"paged-flow-v1\0")
+                for item in [str(root).encode(), str(entry).encode(), *ordered]:
+                    body.extend(len(item).to_bytes(8, "little"))
+                    body.extend(item)
+                from flow_reader.services.paged_flow import _sip128
+                return "v1:" + _sip128(body)
+
+            utf8_proof = build_proof([
+                str(ch1).encode(), ch1_bytes,
+                str(ch1_fig).encode(), fig_bytes,
+                str(entry).encode(), entry_bytes,
+            ])
+            path_component_proof = build_proof([
+                str(ch1_fig).encode(), fig_bytes,
+                str(ch1).encode(), ch1_bytes,
+                str(entry).encode(), entry_bytes,
+            ])
+            self.assertEqual(inputs.proof, utf8_proof)
+            self.assertNotEqual(inputs.proof, path_component_proof)
+
+        # Shared golden vector matching crates/tinymist/src/tool/preview/flow.rs.
+        golden_root = Path("/workspace")
+        golden_project = SimpleNamespace(
+            root=golden_root, entry="main.typ", packages=golden_root / "packages",
+            compiler=None, fonts=(),
+        )
+        golden_records = {
+            "files": {
+                name: (raw, hashlib.sha256(raw).hexdigest())
+                for name, raw in (
+                    ("/workspace/main.typ", b'#include "ch1/fig.typ"\n#include "ch1.typ"\n'),
+                    ("/workspace/ch1/fig.typ", b"= Figure\n"),
+                    ("/workspace/ch1.typ", b"= Chapter 1\n"),
+                )
+            },
+            "fonts": {},
+        }
+
+        class FakeBudget:
+            def __init__(self, _limit):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+            def resolve(self, path, strict=True):
+                return Path(path)
+
+            def recheck(self):
+                pass
+
+        with (patch("flow_reader.services.paged_flow.MetadataBudget", FakeBudget),
+              patch("flow_reader.services.paged_flow.paged_input_records", return_value=golden_records)):
+            golden = accepted_paged_inputs(
+                golden_project, (), "stamp", disk_evidence_fingerprint(golden_records),
+            )
+        self.assertIsNotNone(golden)
+        self.assertEqual(golden.proof, "v1:bcb3f253c93cfb84b1560d58fd56a6f9")
+        self.assertNotEqual(golden.proof, "v1:67dcc35f454b5da4c7a73aad90fae8a7")
