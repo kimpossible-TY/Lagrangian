@@ -52,5 +52,6 @@ builder and browser results, input equivalence and remaining review gates.
 - [x] Bind compiler bytes to observed path identity and add same-byte alias and unproven-input regressions.
 - [x] Split requests by serialized UTF-8 length and exercise delayed replies after newer scroll, page, outline and PDF navigation.
 - [x] Reuse request cleanup in Flow and Web Viewer transport and validate both historical and current source digests.
+- [x] Key `crates/tinymist/src/tool/preview/flow.rs` proof inputs by UTF-8 string with edition-2021 nested `if let` matching, and verify sibling-prefix ordering against the shared Python/Rust golden vector.
 - [x] Bind the product, regression and OpenSpec sources in native delivery.
 - [ ] Obtain independent testing and review of the final candidate and external GUI acceptance.

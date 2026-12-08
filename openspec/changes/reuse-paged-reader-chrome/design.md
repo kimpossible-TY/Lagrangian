@@ -35,7 +35,7 @@ producer, consumer and delivery changes before its exit checks.
 | 5. Document navigator | Mount the existing controls and connect page selection and redraw to the document scroller. Keep the toolbar and scrollport sized together. | Exercise the invalid and pristine Enter paths, draft retention and Escape, arrows, redraw, viewport and no-scroll cases, with Flow docked and absent. Keep modal, slide and standalone coverage. |
 | 6. Compiler-evidence audit | Land the resident evidence producer, capability-negotiated client, bounded publication and freshness checks, and page navigator Escape priority together. | Run the isolated Rust resident test, Python publication/freshness regressions, frontend tests, registered browser fixtures, strict OpenSpec and native binding. Bind all product, test and spec blobs before the final independent review, isolated testing and external GUI gate. |
 | 7. Frame proof review corrections | Prepare the resolver with the frame's raw-byte proof, recheck bounded HTML input identities, and recover the registered stream after failed rendering or engine rollback. | Exercise canonical mapping, BOM and binary inputs, multi-input replacement, nested paths and links, failed canvas merge and old-peer reconnect. Bind the tested source and OpenSpec in the final native source commit. |
-| 8. Committed review follow-up | Capture canonical ownership while reading the compiler bytes. Batch Flow requests and connect pending jumps to the current reading action. Share HTTP request cleanup and preserve historical delivery hashes. | Exercise same-byte alias retargeting before frame preparation, watcher-supplied bytes, unavailable ownership, a UTF-8 envelope over the WebSocket limit, and delayed replies after newer document movement. Bind product, regression and OpenSpec blobs in native delivery. |
+| 8. Committed review follow-up | Capture canonical ownership while reading the compiler bytes, order proof keys as UTF-8 strings with edition-2021 nested `if let` matching, batch Flow requests and connect pending jumps to the current reading action. Share HTTP request cleanup and preserve historical delivery hashes. | Exercise same-byte alias retargeting before frame preparation, watcher-supplied bytes, unavailable ownership, sibling-prefix UTF-8 proof ordering against a shared golden vector, a UTF-8 envelope over the WebSocket limit, and delayed replies after newer document movement. Bind product, regression and OpenSpec blobs in native delivery. |
 
 ## Paged stream and request lifetime
 
@@ -149,8 +149,11 @@ reads of `.typ` or other inputs. On Unix the system reader compares the
 canonical path's device and inode to the open regular file and retains that
 path evidence with the actual byte allocation. Compiler and watcher caches keep
 the evidence with their bytes. Frame preparation uses only this evidence and
-the configured workspace root, then retains the accepted parsed sources for
-line and span locations. Unproven inputs, including synthetic snapshots and
+the configured workspace root, keys the `BTreeMap` by `observed.path.to_str()`
+UTF-8 strings rather than `PathBuf` component order, uses edition-2021 nested
+`if let` matching (verified across Rust and Python with sibling-prefix paths and
+the shared `v1:bcb3f253c93cfb84b1560d58fd56a6f9` golden vector), and retains the
+accepted parsed sources for line and span locations. Unproven inputs, including synthetic snapshots and
 aliased roots that do not contain the observed paths, withhold Paged Flow
 while compilation and other navigation continue. The HTML publication stores
 a `v2:` input fingerprint for path-attested evidence. Legacy fingerprints
