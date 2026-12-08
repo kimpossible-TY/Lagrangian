@@ -7478,6 +7478,54 @@
             "sha256": "06615fabbb5338b7f0acdeadd99530e124a70597639efd9159e016aa19aba425"
           }
         ]
+      },
+      {
+        "baseRevision": "85518064c707ce8943ab09fa357210642799d37c",
+        "revision": "564ae57643b4b0bbbd09c4e187589e398d19c096",
+        "files": [
+          {
+            "path": "crates/tinymist/src/tool/preview/flow.rs",
+            "baseSHA256": "683db54f246473e3698e997958e1299120187b9b12d49fafdd27e54a1010f604",
+            "sha256": "8494eb53ee4bc60aac69b690f4db320f85288fe832c3c40c1b23dc9b661c0962"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_paged_flow.py",
+            "baseSHA256": "d78b5f28d17f537d80d10c3c116b4a4e189eaed09a4be1cfafaef60d2574a6ac",
+            "sha256": "be188e45062cdba50532e17130022021b5b5af8c46ba4c047270af4e78925523"
+          }
+        ]
+      },
+      {
+        "baseRevision": "564ae57643b4b0bbbd09c4e187589e398d19c096",
+        "revision": "a853534f85d83c332e0a57fc3cce10fbb35173b7",
+        "files": [
+          {
+            "path": "docs/tinymist/dev/reader-architecture.md",
+            "baseSHA256": "2274a6f361d597b233697db02764cbbb532518e70f9de0c0b62e3b86f8230e40",
+            "sha256": "f89505b8aa152a947a490ecb7c89820f3b7bc2db17825b7919de1c343654adbd"
+          },
+          {
+            "path": "docs/tinymist/dev/reader-architecture.typ",
+            "baseSHA256": "74319456ba79f7e509e2d7b2caa5c6aa912f2fe4e2887e7b47da6bcc450fb426",
+            "sha256": "3ebc2532bc0485b332e1a3065fb8bdc491cf2ed04c97f7d405a339077daaf77f"
+          }
+        ]
+      },
+      {
+        "baseRevision": "a853534f85d83c332e0a57fc3cce10fbb35173b7",
+        "revision": "db6626cdeb71c7c4b609de341f74b80b27d6dd40",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "2f2f9db31d35b253990ff3c6483a5025bf339047114e1c2ee6b18be129a60b8a",
+            "sha256": "f6624a92f516529b53fa95e655e6a9e0da154073c5fa6191276d1b3bf948257b"
+          },
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/tasks.md",
+            "baseSHA256": "a88fba3f7434c923dbf1c52317f5eb8d2f8895cce94d7749ab20f3c74f744f4c",
+            "sha256": "342a4266e007833a615436681d8fe1e86fd9b103b2667b99b1e0b9a9f6cf5632"
+          }
+        ]
       }
     ]
   }
