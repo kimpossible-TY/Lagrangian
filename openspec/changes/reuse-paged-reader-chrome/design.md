@@ -188,11 +188,10 @@ producer, consumer and delivery changes before its exit checks.
 | 7. Frame proof review corrections | Prepare the resolver with the frame's raw-byte proof, recheck bounded HTML input identities, and recover the registered stream after failed rendering or engine rollback. | Exercise canonical mapping, BOM and binary inputs, multi-input replacement, nested paths and links, failed canvas merge and old-peer reconnect. Bind the tested source and OpenSpec in the native source commit. |
 | 8. Committed review follow-up | Capture canonical ownership while reading the compiler bytes, order proof keys as UTF-8 strings with edition-2021 nested `if let` matching, batch Flow requests and connect pending jumps to the current reading action. Share HTTP request cleanup and preserve historical delivery hashes. | Exercise same-byte alias retargeting before frame preparation, watcher-supplied bytes, unavailable ownership, sibling-prefix UTF-8 proof ordering against a shared golden vector, a UTF-8 envelope over the WebSocket limit, and delayed replies after newer document movement. Update `docs/tinymist/dev/reader-architecture.typ` for the revised Flow proof and request-cleanup ownership, regenerate `docs/tinymist/dev/reader-architecture.md` with `node scripts/link-docs.mjs`, and gate the generated Markdown with `node scripts/link-docs.mjs --check`. Bind product, regression and OpenSpec blobs in native delivery. |
 
-Run these focused verification commands from the repository root after staging the
-candidate frontend assets and selecting the fixture engine described below:
+Run these focused verification commands from the repository root:
 
 ```sh
-python3 -B -m unittest tools/flow-reader/tests/test_paged_flow.py -v
+PYTHONPATH=tools/flow-reader python3 -B -m unittest tools/flow-reader/tests/test_paged_flow.py -v
 node --test tools/reader-common/tests/*.mjs tools/flow-reader/tests/test_*.mjs
 yarn vitest run --root tools/typst-preview-frontend
 yarn vitest run --root tools/typst-dom
@@ -492,11 +491,13 @@ Use the [Seoul builder guide](../../../docs/dev-guide.md#remote-rust-builds)
 and the [Linux workflow](../../../.github/workflows/linux-rust-check.yml).
 The fixture is two-host: the Seoul builder runs the Linux engine, the Python
 Reader fixture and the seeded Typst package cache, while the Mac runs
-Chromium/Playwright. Stage frontend assets from the candidate on the builder
-with `node scripts/stage-tinymist-assets.mjs`, then build the Linux engine with
+Chromium/Playwright. Sync the candidate to the builder with
+`lagrangian-builder sync <worktree>`, stage frontend assets in the synced
+remote workspace on the builder with `node scripts/stage-tinymist-assets.mjs`,
+then build the Linux engine with
 `lagrangian-builder cargo <worktree> -- build --locked --bin tinymist`.
-`$engine` is the resulting Linux x86-64 `tinymist` binary copied back from the
-builder's shared `CARGO_TARGET_DIR` (`/opt/lagrangian-target/debug/tinymist`),
+`$engine` is the resulting Linux x86-64 `tinymist` binary on the builder
+(`/opt/lagrangian-target/debug/tinymist` or an isolated snapshot on the builder),
 not a local macOS build. Reuse a cached engine only when the Linux input digest
 from `scripts/engine-input-hash.py` matches and the binary, embedded frontend
 and Reader runtime are verified against the candidate. Record full source and
@@ -572,15 +573,17 @@ results before PR integration.
   the corresponding viewports. The native binding for that packet is recorded
   in the manifest history.
 - The historical Phase 6 pre-fix builder and Chromium checkpoint ran in
-  `run-20261205-pgr-proof-0db255e8` at
-  `0db255e86075d064a4c38322d0ec004942ed0ef5`, before the descriptor-close
+  `run-20261205-pgr-proof-0db255e8` at the pre-commit Phase 6 checkpoint matching
+  the tracked inputs committed in `6547485dd656d4be637ae712e13a92128e90d191` and
+  `6a47bddb59e1be84e8d66981f6c99d3f3bacc447` and bound at
+  `b229d6e6840506f01bee3daf5c7a4bd06b49e3be`, before the descriptor-close
   commit. The 2,102 tracked engine inputs matched that checkpoint by Git blob
   and mode. The Linux x86-64 input digest was
   `569eb4a42755f203bbf6aede646be4f1b98b2f62562891590bc5e6974194fe2d`
   on both checkouts. The 754 additional tracked Reader runtime and fixture
   files matched at that checkpoint. Ten paged Flow Python tests passed at the
   checkpoint, and the compiler and embedded frontend inputs matched the builder
-  for that commit. The engine SHA-256 was
+  for that Phase 6 pre-fix checkpoint. The engine SHA-256 was
   `657b30689688ef1b751d5ea426a9324af1251a34b2488ab981e60b79bdbc5038`
   and the embedded HTML SHA-256 was
   `c2bb1e6425f41cba4817e7c6fc1b774b859db9a8cf4d4c6c3b6a5ba4faad28d1`.
@@ -595,7 +598,7 @@ results before PR integration.
   `flow_reader/compiler/inputs.py` and added the directory-input regression to
   `tools/flow-reader/tests/test_paged_flow.py`. All 11 paged Flow Python tests
   passed after that commit. Builder-input parity was established for the Phase 6
-  pre-fix commit only and was not re-established for the descriptor-close
+  pre-fix checkpoint only and was not re-established for the descriptor-close
   commit.
 - The EGM audit of `0db255e86075d064a4c38322d0ec004942ed0ef5` reported two
   blockers on evidence attribution and file scope, eight major findings and
