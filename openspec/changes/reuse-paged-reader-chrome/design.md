@@ -44,18 +44,23 @@ artifacts and evidence.
   that resolves editor and source-change jumps. A reference jump follows an
   editor reference; a deferred change jump waits behind the explicit change
   button while the reader is interacting.
-- **Active page fill** — the fill color of the page under the toolbar edge.
-  The paged adapter samples the fill of the page at the reading line and maps
-  it to the chrome color tokens.
+- **Active page fill** — the fill color of the page under the toolbar edge
+  (`visibleTop()`). The paged adapter samples the fill of the page at that
+  toolbar edge and maps it to the chrome color tokens.
 
 **Flow**
 
 - **Flow** — source-to-page navigation from the optional project-local
   extractor to exact positions in the accepted paged document.
-- **FLOW-01 backend** — the Reader host Flow service
-  (`tools/flow-reader/flow_reader/services/paged_flow.py`) that validates the
-  project proof, projects extractor records onto the accepted graph and serves
-  the scoped Flow metadata route.
+- **FLOW-01 backend** — the Reader host's chapter Flow store and HTML Flow
+  service: `ChapterFlowStore` in
+  `tools/flow-reader/flow_reader/services/chapter_flow.py`, served as
+  `GET /api/flow` by `server/state.py` and `server/http.py`.
+- **Paged Flow proof and projection** — the registered paged adapter's Flow
+  service (`tools/flow-reader/flow_reader/services/paged_flow.py`) that
+  validates the project proof and projects extractor records onto the accepted
+  graph, plus its route handling in `server/routing.py` and `server/state.py`
+  for `/p/<preview-id>/__reader_paged_flow__`.
 - **FLOW-02 model** — Reader Common's shared drawer model, markup, styles and
   controller in `tools/reader-common/flow/`; the Web Viewer and the paged
   adapter both mount it.
@@ -555,10 +560,11 @@ The reader opens Flow, selects its section and expands the Flow proof group. A
 step with a compiler-resolved position can jump to its exact location. The
 adapter moves the existing scroller to the compiler anchor, using the live
 toolbar bottom relative to the scroller top and adding 24 CSS pixels of reading
-clearance. The scroll range clamps the requested offset. The same reading line
-feeds reverse tracking. When the reader scrolls back across the previous Flow
-proof step, the drawer selects that section and marks the last verified step at
-that line as current. Page fills continue to sample the toolbar edge.
+clearance. The scroll range clamps the requested offset. The same reading
+offset (`readingY()`) feeds reverse tracking. When the reader scrolls back
+across the previous Flow proof step, the drawer selects that section and marks
+the last verified step at that offset as current. Page fills continue to sample
+the toolbar edge.
 
 For a labeled query, the compiler requires a unique introspected occurrence
 with a source span in the specified accepted file, starting within the declared
@@ -602,16 +608,17 @@ indicator before docked Flow can handle Escape, including when focus moved from
 the field into the PDF. Modal Flow and the outline retain their existing
 keyboard scopes.
 
-When a clamp or a non-scrollable viewport prevents alignment with the reading
-line, an explicitly selected page remains current while that page's
-nonzero-height box overlaps the unobscured scrollport vertically and the scroll
-offset holds. Manual movement, a verified outline or Flow jump, and a redraw
-that hides or removes that page return the indicator to the live reading
-position. A redraw leaves an edited open navigator draft available for
-correction. A pristine field displays the updated page. Opening the controls
-overlays the scrollport.
-The scroller fills the viewport below the measured toolbar and the last page
-is reachable without scrolling the outer document.
+When a clamp or a non-scrollable viewport prevents alignment with the toolbar
+edge (`visibleTop()`), an explicitly selected page remains current while that
+page's nonzero-height box overlaps the unobscured scrollport vertically and the
+scroll offset holds. Page-navigator clamping therefore aligns to the toolbar
+edge; `readingY() = visibleTop() + 24` stays reserved for Flow and outline jumps
+and the reverse tracking they feed. Manual movement, a verified outline or Flow
+jump, and a redraw that hides or removes that page return the indicator to the
+live reading position. A redraw leaves an edited open navigator draft available
+for correction. A pristine field displays the updated page. Opening the controls
+overlays the scrollport. The scroller fills the viewport below the measured
+toolbar and the last page is reachable without scrolling the outer document.
 
 ## Fixture setup and acceptance
 
@@ -622,9 +629,9 @@ Reader fixture and the seeded Typst package cache, while the Mac runs
 Chromium/Playwright and reaches the builder through loopback SSH port
 forwarding. `lagrangian-builder ssh` opens a shell on the builder.
 `lagrangian-builder sync <worktree>` prints the per-worktree remote workspace
-`/opt/lagrangian-workspaces/<first-12-hex-of-sha256>`. The sync excludes
-`node_modules/`, `dist/`, build output and staged assets, so run
-`yarn install --frozen-lockfile` and then
+`/opt/lagrangian-workspaces/<first-12-hex-of-sha256>`, which is not a Git
+checkout. The sync excludes `.git/`, `node_modules/`, `dist/`, build output and
+staged assets, so run `yarn install --frozen-lockfile` and then
 `node scripts/stage-tinymist-assets.mjs` in that remote workspace before
 building. Build the Linux engine there with
 `lagrangian-builder cargo <worktree> -- build --locked --bin tinymist`.
@@ -632,12 +639,19 @@ building. Build the Linux engine there with
 `$engine` is the Linux x86-64 `tinymist` binary produced by that builder build
 (`/opt/lagrangian-target/debug/tinymist` or a copied isolated snapshot on the
 builder), never a local macOS build. Reuse a cached engine only when the Linux
-input digest from `scripts/engine-input-hash.py` matches. Verify the binding on
-the builder with `git rev-parse HEAD`, `test -s` on
+input digest matches. Compute it locally with
+`python3 scripts/engine-input-hash.py --os Linux --arch x86_64`, and on the
+Linux builder with `python3 scripts/engine-input-hash.py`, whose native target
+is already Linux x86-64; the two digests must agree.
+
+Cross-host parity checks run on both sides: `git rev-parse HEAD` from the local
+Git worktree (the synced builder directory has no `.git/`), the matched Linux
+input digest, and the identical `locales/tinymist-rt.toml`. Builder-only
+artifact verification checks the produced and staged bytes with `test -s` and
+records `sha256sum` for `$engine`,
 `crates/tinymist-assets/src/typst-preview.html` and
-`crates/tinymist-assets/src/tinymist-rt.toml`, and `sha256sum` over `$engine`
-and those two staged files; compare the digests with the local worktree and
-record them with the source revision and fixture results.
+`crates/tinymist-assets/src/tinymist-rt.toml`; record those digests with the
+source revision and fixture results.
 
 The fixture also needs the offline Typst package `preview/tiptoe/0.4.0`.
 `TYPST_PACKAGE_CACHE_PATH` is the package cache root and defaults to
