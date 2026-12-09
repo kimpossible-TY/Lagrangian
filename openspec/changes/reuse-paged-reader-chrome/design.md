@@ -92,19 +92,23 @@ The `v2:` fingerprint has one exact form, owned by
 `flow_reader/compiler/inputs.py` (`HTML_INPUT_FINGERPRINT_PREFIX = "v2:"`):
 
 ```text
-'v2:' + sha256(json.dumps({'files': …, 'fonts': …}, sort_keys=True, separators=(',', ':')))
+'v2:' + sha256(json.dumps({'files': ..., 'fonts': ...}, sort_keys=True, separators=(',', ':')))
 ```
 
 `files` and `fonts` map a canonical absolute path string to the record
 `[byteLength, sha256Hex]`; file keys are first remapped through the
 compiler-observed canonical dependency paths, so the persisted graph and the
 freshness scan hash the same names. `evidence_fingerprint` returns `None` —
-withholding the fingerprint and therefore Flow — for evidence whose keys are not
-exactly `{files, fonts}`, a non-string or non-absolute path longer than 4,096
-UTF-8 bytes, a size that is not an `int` within the shared 1,024-file and 32 MiB
-budget, a digest that is not `[a-f0-9]{64}`, a file key set that disagrees with
-the observed dependency map, or two records that disagree for one canonical
-name. The compiler records an observed dependency only when
+withholding the fingerprint and therefore Flow — when the top-level keys are not
+exactly `{files, fonts}`, when either record map is not a dict or the two maps
+exceed the shared 1,024-entry and 32 MiB budget, or when any single entry is
+rejected on its own: a name that is not a `str`, a name that is not an absolute
+path, a name longer than 4,096 UTF-8 bytes, a value that is not a two-element
+list or tuple, a size that is not an `int` in `0..=remaining`, or a digest that
+is not `[a-f0-9]{64}`. It also returns `None` when a file key set disagrees with
+the observed dependency map, or when two records disagree for one canonical
+name. The compiler records an observed dependency only when evidence capture is
+on, the compiler reported that exact path as observed, and
 `not compiler_path.is_relative_to(root) or str(compiler_path) == canonical`
 (`flow_reader/compiler/build.py`). A compiler path inside the workspace root
 that differs from `canonical` is withheld: it is a workspace alias, and because
@@ -362,7 +366,11 @@ remain readable as HTML snapshots and require a fresh compile for Paged Flow.
 
 That provenance is allocation-backed. `crates/tinymist-vfs/src/system.rs`
 registers `READ_PATHS`, a process-wide map from a read buffer's data pointer to
-`{requested, canonical}`, under `#[cfg(unix)]`; the access model is Unix-only.
+`{requested, canonical}`, under `#[cfg(unix)]`. The allocation-backed
+provenance is Unix-only, not the access model: `SystemAccessModel` is
+`#[cfg(feature = "system")]` and still opens and reads files on other platforms,
+returning plain `Bytes::new(buf)` with no registered path, and
+`SystemAccessModel::observed_path` returns `None` there. On Unix,
 `SystemAccessModel::content` opens the requested path, canonicalizes it,
 requires the open file's device and inode to equal the resolved path's, calls
 `buf.reserve(1)` so even a zero-length read owns a unique backing allocation,
@@ -373,7 +381,8 @@ and watcher make. `SystemAccessModel::observed_path` returns the canonical path
 only when the recorded `requested` path equals the current request.
 `Vfs::observed_file` (`crates/tinymist-vfs/src/lib.rs`) reads that evidence out
 of the cached VFS entry without another filesystem lookup and returns
-`ObservedFile { requested, path, bytes, source }`; off Unix it returns `None`.
+`ObservedFile { requested, path, bytes, source }`; it withholds (`None`) when
+the `system` feature is absent or the platform is not Unix.
 Frame preparation (`crates/tinymist/src/tool/preview/flow.rs`) requires
 `observed_file` for every depended file, withholds Flow when a workspace file's
 observed path does not start with the configured workspace root, and withholds
