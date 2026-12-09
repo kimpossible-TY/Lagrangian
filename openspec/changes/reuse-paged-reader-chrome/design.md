@@ -50,8 +50,10 @@ Each term is listed with the component that owns it, not with a generic role.
 - **flowToken** — the accepted Flow token, the first 16 lowercase hex digits
   of the loaded Flow file's SHA-256 and the exact `^[a-f0-9]{16}$` form the
   browser requires before activating a jump.
-- **sourceProof** — the tagged per-file `v1:` SipHash-1-3-128 the host supplies
-  so the engine can verify an unlabeled target against its retained raw bytes.
+- **sourceProof** — the per-file digest the host supplies so the engine can
+  verify an unlabeled target against its retained raw bytes: zero-key
+  SipHash-1-3-128 over the file's raw bytes alone, with no `paged-flow-v1`
+  stream header, whose rendered output string alone carries the `v1:` prefix.
 - **Publication-before-Flow lock order** — freshness scans run outside both
   locks; the host then checks publication identity and the current Flow token
   under the publication lock before the Flow lock.
@@ -85,6 +87,29 @@ common proof because they are compiler-injected presentation packages the
 paged engine does not consume. They remain bound by the `v2:` fingerprint, so
 the exclusion narrows the shared proof without weakening HTML freshness.
 Project-local paths and other HTML dependencies still participate.
+
+The `v2:` fingerprint has one exact form, owned by
+`flow_reader/compiler/inputs.py` (`HTML_INPUT_FINGERPRINT_PREFIX = "v2:"`):
+
+```text
+'v2:' + sha256(json.dumps({'files': …, 'fonts': …}, sort_keys=True, separators=(',', ':')))
+```
+
+`files` and `fonts` map a canonical absolute path string to the record
+`[byteLength, sha256Hex]`; file keys are first remapped through the
+compiler-observed canonical dependency paths, so the persisted graph and the
+freshness scan hash the same names. `evidence_fingerprint` returns `None` —
+withholding the fingerprint and therefore Flow — for evidence whose keys are not
+exactly `{files, fonts}`, a non-string or non-absolute path longer than 4,096
+UTF-8 bytes, a size that is not an `int` within the shared 1,024-file and 32 MiB
+budget, a digest that is not `[a-f0-9]{64}`, a file key set that disagrees with
+the observed dependency map, or two records that disagree for one canonical
+name. The compiler records an observed dependency only when
+`not compiler_path.is_relative_to(root) or str(compiler_path) == canonical`
+(`flow_reader/compiler/build.py`). A compiler path inside the workspace root
+that differs from `canonical` is withheld: it is a workspace alias, and because
+the persisted graph holds canonical paths only, a later scan cannot attest to
+the alias.
 
 ## Browser and engine ownership
 
@@ -335,6 +360,27 @@ while compilation and other navigation continue. The HTML publication stores
 a `v2:` input fingerprint for path-attested evidence. Legacy fingerprints
 remain readable as HTML snapshots and require a fresh compile for Paged Flow.
 
+That provenance is allocation-backed. `crates/tinymist-vfs/src/system.rs`
+registers `READ_PATHS`, a process-wide map from a read buffer's data pointer to
+`{requested, canonical}`, under `#[cfg(unix)]`; the access model is Unix-only.
+`SystemAccessModel::content` opens the requested path, canonicalizes it,
+requires the open file's device and inode to equal the resolved path's, calls
+`buf.reserve(1)` so even a zero-length read owns a unique backing allocation,
+and returns `Bytes::new(ObservedBytes(buf))`. `ObservedBytes` wraps that
+`Vec<u8>`, and its `Drop` removes the `READ_PATHS` entry, so provenance lives
+exactly as long as the bytes and survives the clones the dynamic access model
+and watcher make. `SystemAccessModel::observed_path` returns the canonical path
+only when the recorded `requested` path equals the current request.
+`Vfs::observed_file` (`crates/tinymist-vfs/src/lib.rs`) reads that evidence out
+of the cached VFS entry without another filesystem lookup and returns
+`ObservedFile { requested, path, bytes, source }`; off Unix it returns `None`.
+Frame preparation (`crates/tinymist/src/tool/preview/flow.rs`) requires
+`observed_file` for every depended file, withholds Flow when a workspace file's
+observed path does not start with the configured workspace root, and withholds
+Flow when two observed files produce the same canonical UTF-8 key: the
+`BTreeMap` is keyed by `observed.path.to_str()`, and an insert that replaces an
+existing entry returns `None` instead of silently aliasing one file's evidence.
+
 The four HTML wrapper exclusions from this common stream are the version
 directories `packages/local/flow-reader/0.1.0`,
 `packages/local/flow-inputs/0.1.0`, and `packages/preview/mannot/0.4.0`
@@ -371,9 +417,17 @@ with a source span in the specified accepted file, starting within the
 declared line range. An older extractor can supply eligible labels without a
 file hash. An explicit wrong extractor entry rejects the projection. For an
 unlabeled query, the extractor's entry and per-file `source_hash` (SHA-256 of
-raw saved bytes) must match the accepted bytes. The host supplies
-`sourceProof`, a tagged SipHash-1-3-128 of just that file. The compiler verifies
-it against the retained raw bytes and scans parsed locations for a carrier at the exact first
+raw saved bytes) must match the accepted bytes. The host supplies `sourceProof`
+as `'v1:' + sip128(raw)` over that file's raw bytes alone: zero-key
+SipHash-1-3-128 with no `paged-flow-v1` stream header, and the `v1:` prefix is
+added only to the rendered output string (`_sip128` and the `"v1:"` emission in
+`flow_reader/services/paged_flow.py`). The engine hashes the retained raw bytes
+the same way (`input_proof` in
+`crates/tinymist/src/tool/preview/flow.rs`) and accepts an unlabeled target only
+when the two values are equal; the request's `v1:`-prefixed 32-hex-digit form is
+what `FlowTarget::valid` enforces
+(`crates/typst-preview/src/paged_flow.rs`). It then scans parsed locations for a
+carrier at the exact first
 non-whitespace authored byte of the inclusive range. Section targets use
 only their first line. Eligible transformed frame items include start tags,
 glyphs with their source offsets, shapes and images. Groups compose their
