@@ -212,6 +212,8 @@ test.
 - M `crates/tinymist-vfs/src/lib.rs`
 - M `crates/tinymist-vfs/src/system.rs`
 - M `crates/tinymist/src/tool/preview/flow.rs`
+- M `docs/tinymist/dev/reader-architecture.md`
+- M `docs/tinymist/dev/reader-architecture.typ`
 - M `openspec/changes/reuse-paged-reader-chrome/design.md`
 - M `openspec/changes/reuse-paged-reader-chrome/proposal.md`
 - M `openspec/changes/reuse-paged-reader-chrome/scope.md`

@@ -1,3 +1,91 @@
+## Architecture overview and glossary
+
+The terms below name the actors and artifacts used by the rest of this design.
+Each term is listed with the component that owns it, not with a generic role.
+
+- **Reader host** — the `flow_reader` Python server
+  (`tools/flow-reader/flow_reader/server/`) that owns accepted document state,
+  the registered proxy, HTTP/WebSocket delivery and reader-scoped assets.
+- **Web Viewer** — the HTML reader served at `/d/<reader-id>/`; it adapts
+  accepted HTML to Reader Common policy.
+- **Reader Common** — the renderer-independent policy and assets in
+  `tools/reader-common/`, shared by the Web Viewer and the paged adapter.
+- **Registered proxy** — the Reader host route that forwards one preview shell
+  and its WebSocket upgrade to an engine data plane on loopback.
+- **Registered document** — the paged preview named by that preview ID and
+  served through the registered proxy.
+- **Preview bridge** — `preview-proxy.js`, injected by the registered proxy,
+  which scopes the engine's root/theme WebSocket URLs to the preview origin.
+- **Direct preview shell** — the engine-served shell reached at its own
+  loopback origin, outside the Reader host's chrome and Flow routes.
+- **Standalone, slide and editor-embedded previews** — the other engine entry
+  points; they keep their existing shells and controls.
+- **Flow and the FLOW-02 model** — Flow is source-to-page navigation; the
+  FLOW-02 model is Reader Common's shared drawer model, markup, styles and
+  controller in `tools/reader-common/flow/`. The FLOW-01 backend supplies its
+  data.
+- **Accepted HTML, world and graph** — accepted HTML is the content-gated
+  artifact published from a verified compile. The accepted world is the paged
+  preview engine's compiled Typst world backing the rendered paged artifact;
+  its `v1:` proof and resolver are matched against the accepted HTML peer. The
+  accepted graph is the canonical relative file set projected from the accepted
+  HTML and its evidence.
+- **Semantic anchors** — DOM positions keyed by accepted block/section
+  identity instead of page coordinates.
+- **Revision guards** — checks of a request's document revision and Flow token
+  against current state before acting, so stale replies have no effect.
+- **Extractor, older extractor and projected files** — the extractor is the
+  optional `.lagrangian/chapter-flow.json` producer that names files, sections,
+  labels and line ranges. An older extractor lacks per-file source hashes and
+  may supply labels only. Projected files are its records narrowed to paths in
+  the accepted graph, each with a resolved or withheld target.
+- **Carrier, start tags and proven heading** — a carrier is a compiled frame
+  item that traces to authored bytes; start tags are opening transformed-frame
+  items, and glyphs, shapes and images are other eligible carriers. A proven
+  heading is an unlabeled heading or section target whose `sourceProof` matches
+  retained raw bytes; the resolver scans frame carriers at the exact first
+  authored byte, maps their page position, and collapses duplicate carriers
+  sharing that page and coordinates. Labeled targets instead resolve through a
+  unique introspected label.
+- **flowToken** — the accepted Flow token, the first 16 lowercase hex digits
+  of the loaded Flow file's SHA-256 and the exact `^[a-f0-9]{16}$` form the
+  browser requires before activating a jump.
+- **sourceProof** — the tagged per-file `v1:` SipHash-1-3-128 the host supplies
+  so the engine can verify an unlabeled target against its retained raw bytes.
+- **Publication-before-Flow lock order** — freshness scans run outside both
+  locks; the host then checks publication identity and the current Flow token
+  under the publication lock before the Flow lock.
+- **Native binding, manifest history and verify-push gate** — a native binding
+  is the delivery manifest record tying source, engine, reader runtime and
+  test/spec blobs to a revision. Manifest history retains earlier bindings and
+  their hashes as evidence. The verify-push gate is the managed runner check
+  that requires independent review, isolated testing, documentation audit and
+  external GUI acceptance for the exact candidate before PR integration.
+- **PDF** — shorthand for the paged SVG vector preview the engine renders; it
+  never means an embedded PDF document.
+
+The dual-hash trust chain links two digests. `pagedInputFingerprint` is the
+`v2:` HTML input fingerprint: SHA-256 over the canonical file and configured
+font size/digest records, including the four wrapper packages, stored in
+snapshot metadata only after publication establishes the proof. The `v1:`
+common project proof is SipHash-1-3-128 over the managed workspace and entry
+plus the shared authored inputs, ordered by ascending UTF-8 path. The `v2:`
+fingerprint proves that the accepted HTML bytes are the ones the compiler read;
+the `v1:` proof proves the subset that both compilers share, and Flow is
+exposed only when that proof matches the accepted HTML peer selected by the
+`v2:` snapshot. Labeled targets may resolve without a per-file digest,
+including from an older extractor; unlabeled targets additionally require the
+extractor's per-file digest. The response's `flowToken` binds the loaded Flow
+file, and the drawer rechecks that it is still current before activating a
+jump. The four HTML wrapper directories,
+`packages/local/flow-reader/0.1.0`, `packages/local/flow-inputs/0.1.0` and
+`packages/preview/mannot/0.4.0` under the Reader runtime, plus
+`preview/tiptoe/0.4.0` under the Typst package cache, are excluded from the
+common proof because they are compiler-injected presentation packages the
+paged engine does not consume. They remain bound by the `v2:` fingerprint, so
+the exclusion narrows the shared proof without weakening HTML freshness.
+Project-local paths and other HTML dependencies still participate.
+
 ## Browser and engine ownership
 
 The Reader host serves the Web Viewer at `/d/<reader-id>/`. Its registered
@@ -145,7 +233,8 @@ and byte value with its little-endian unsigned 64-bit byte length. The full
 stream is limited to 8 MiB and 512 files. Hash with zero-key SipHash-1-3-128 and
 render as `v1:` followed by 32 lowercase hex digits, high half first. Both
 compilers use cached raw VFS bytes, including BOMs, line endings and binary
-reads of `.typ` or other inputs. On Unix the system reader compares the
+reads of `.typ` or other inputs. On Unix, `tinymist-vfs`'s system access model
+(`SystemAccessModel` in `crates/tinymist-vfs/src/system.rs`) compares the
 canonical path's device and inode to the open regular file and retains that
 path evidence with the actual byte allocation. Compiler and watcher caches keep
 the evidence with their bytes. Frame preparation uses only this evidence and
@@ -312,9 +401,10 @@ results before PR integration.
   digest was `569eb4a42755f203bbf6aede646be4f1b98b2f62562891590bc5e6974194fe2d`
   on both checkouts. The 754 additional tracked Reader runtime and fixture
   files matched at that checkpoint. The subsequent descriptor-close fix
-  affects the Python input reader and adds a regression for rejecting directory
-  inputs. All 11 paged Flow Python tests passed after that fix. The compiler
-  and embedded frontend inputs still match the builder. The engine SHA-256 was
+  affects `read_bounded_input` in `flow_reader/compiler/inputs.py` and adds a
+  regression for rejecting directory inputs. All 11 paged Flow Python tests
+  passed after that fix. The compiler and embedded frontend inputs still match
+  the builder. The engine SHA-256 was
   `657b30689688ef1b751d5ea426a9324af1251a34b2488ab981e60b79bdbc5038`
   and the embedded HTML SHA-256 was
   `c2bb1e6425f41cba4817e7c6fc1b774b859db9a8cf4d4c6c3b6a5ba4faad28d1`.
