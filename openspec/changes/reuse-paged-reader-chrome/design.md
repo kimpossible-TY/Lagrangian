@@ -101,12 +101,46 @@ and the FLOW-02 model, proof expansion and responsive drawer. The Web Viewer
 adapter supplies accepted HTML sections, semantic anchors, revision guards
 and HTTP transport. The registered document adapter supplies SVG page geometry,
 the existing scroller, active page fill, and the frame-bound WebSocket and
-HTTP clients. The shared session request helper covers caller abort, timeout
-through body decoding, unread error-body cancellation and cleanup for Flow
+HTTP clients. The shared session request helper (see [Shared reader request
+lifetime](#shared-reader-request-lifetime)) covers caller abort, timeout through
+body decoding, unread error-body cancellation and cleanup for Flow
 and the Web Viewer transport. Adapters retain
 URL, cache, redirect and HTTP status policy. Registered document mode gets the toolbar, outline and
 page navigator, plus Flow when verified. Standalone, slide and editor-embedded
 previews keep their existing shells and controls.
+
+## Shared reader request lifetime
+
+`tools/reader-common/session/activity.js`, with its declaration in
+`activity.d.ts`, owns the single bounded request helper used by Flow and the Web
+Viewer transport:
+`requestReaderBody(request, { signal, timeout, format = "json", controller = new AbortController(), onHttpError })`.
+`request(signal)` performs the transport call with the helper's controller
+signal and returns a `Response`. A caller `signal` aborts that controller: an
+already-aborted signal aborts before the request starts, and a later abort is
+observed once and removed in `finally`. `timeout` is required and arms a timer
+that aborts the same controller, so the bound covers the transport call and body
+decoding rather than only the response headers. `format` selects `json` or
+`text`, and the helper returns the decoded value or the `onHttpError(status)`
+result. On a non-OK response, or an abort already observed when the response
+arrives, it releases any unread body with
+`void response.body?.cancel().catch(() => {})` and never decodes it, then throws
+`new DOMException("Request aborted", "AbortError")` when the controller aborted.
+The abort check repeats after decoding, so a timeout during body decoding
+surfaces as the same `AbortError`. `finally` clears the timer and removes the
+abort listener; the caller keeps controller ownership of pending work, as
+`ReaderTransport` does for `dispose()`.
+
+The former private helper in `tools/reader-common/flow/drawer.js` is removed.
+The drawer keeps presentation, observation and activation policy, and every
+adapter that needs a bounded body request imports the shared helper. Each
+adapter retains its own URL, cache, redirect and HTTP status policy:
+
+| Adapter | Request and policy | Timeout | HTTP error |
+| --- | --- | --- | --- |
+| `PagedFlow` (`paged-flow.ts`) | scoped `__reader_paged_flow__?proof=…` GET with `cache: "no-store"` and `redirect: "error"` | 5000ms | `onHttpError: () => undefined`; the payload is absent and the drawer is cleared |
+| `FlowController` (`controller.js`) | `api/flow?revision=…` with `cache: "no-cache"` | 10000ms | 404 returns `{available: false}` and clears the drawer; any other status throws `Error("Reader HTTP <status>")`, which the adapter treats as transient and retries at the next state poll |
+| `ReaderTransport` (`transport.js`) | `cache: "no-store"` GET, decoded as the requested `format` | 10000ms `get` default | any status throws `Error("Reader HTTP <status>")` after the error body is released; RTT is sampled only from completed requests |
 
 ## Implementation sequence and exit gates
 
@@ -175,6 +209,59 @@ the combined ordered results only after all batches finish and the Flow token
 is confirmed. Newer scrolling, page selection, outline selection or PDF
 navigation cancels an in-flight Flow activation. The final activation check
 also detects a changed viewport before its scroll event is delivered.
+
+## PagedFlow browser operational bounds
+
+`paged-chrome.ts` scopes one `PagedFlow` to the registered bridge origin and the
+live scroller. Its browser bounds are exact contract values, not tuning hints:
+a delayed reply, an unresolved target set and a stale compile all disable
+navigation rather than move the viewport.
+
+- **Batch reply timeout.** A text `paged-flow` request batch must be answered
+  within 4000ms. The timer, the connection or jump abort, a `send` failure,
+  malformed JSON and a matching reply whose `results` is not an array or holds
+  the wrong entry count all finish the batch unresolved and publish nothing. A
+  reply whose `request`, `frame` or `proof` does not echo the batch is ignored
+  and leaves the batch pending until that timer or an abort fires. The combined
+  result is used only when every batch returns one entry per target; an entry is
+  a mapped position or `undefined` for an unmapped, ambiguous or invalid one.
+- **Refresh poll.** A refresh attempt schedules the next one 2000ms later and
+  only while the connection is not aborted. `suspend()` clears the pending poll
+  along with the connection, targets and token.
+- **Token form.** A payload is usable only when `available` is truthy, its
+  `proof` echoes the connection identity, `files` is an array and `flowToken`
+  matches `^[a-f0-9]{16}$`. The token is rechecked in a second fetch before an
+  activation commits.
+- **Empty resolution.** The adapter keeps only targets whose batch reply mapped
+  to an in-page position. When none remain it clears the drawer instead of
+  presenting an empty tree; the drawer's `clear()` also suspends it, empties the
+  section and node lists and hides the opener.
+- **Compile suspension.** The socket calls `suspendFlow()` for every
+  `compile-status` other than `success`, including `compiling`. Suspension
+  aborts the connection, cancels a pending jump, clears the poll, targets and
+  token, and hides the drawer.
+
+Pending jumps are cancelled by the current reading action, not only by a later
+reply or a timeout:
+
+- `paged-flow.ts` owns the jump controller. `cancelNavigation()` aborts it, and
+  `activate()` captures `scrollTop` and `scrollLeft` when the jump starts and
+  rechecks their equality together with connection and token identity after
+  each awaited step and immediately before `navigate(position)` commits the
+  scroll.
+- `paged-chrome.ts` calls `cancelNavigation()` from the passive `wheel`,
+  `touchmove` and `pointerdown` listeners on the scroller, from the `scroll`
+  listener before its paint frame is scheduled, from an explicit page selection
+  and from an outline/bookmark click.
+- `ws.ts` passes `chrome.cancelFlowNavigation` as `onNavigate` into the change
+  navigator, calls it before the `j`/`k`/`h`/`l` scroll hotkeys and before an
+  incoming `jump` or `viewport` message calls `handleTypstLocation`, and calls
+  `chrome.suspendFlow()` on a non-`success` compile status.
+- `change-navigation.ts` calls `onNavigate()` for reference jumps and from
+  `jumpToChange`, so a reference or deferred change jump cancels the Flow
+  activation. Its `pointerdown`, `touchmove`, `wheel` and `keydown` handlers
+  mark the user gesture that keeps an automatic change jump deferred behind the
+  explicit button instead of moving the viewport.
 
 ## HTML evidence and cross-language proof
 
