@@ -20,7 +20,9 @@ artifacts and evidence.
   HTTP clients (`tools/typst-preview-frontend/src/features/chrome/`). Bare "the
   adapter" below means this paged adapter; the Web Viewer adapter is always
   named in full.
-- **Preview ID and preview origin** — the preview ID is the registered
+- **Reader profile** — a managed document configuration binding one workspace
+  root, entry file, compiler settings and Reader/preview routes.
+- **Preview ID and preview origin** — the preview ID is a registered Reader
   profile's opaque identifier; the preview origin is its `/p/<preview-id>/`
   route on the Reader host.
 - **Registered proxy** — the Reader host route that forwards one preview shell
@@ -47,8 +49,8 @@ artifacts and evidence.
   editor reference; a deferred change jump waits behind the explicit change
   button while the reader is interacting.
 - **Active page fill** — the fill color of the page under the toolbar edge
-  (`visibleTop()`). The paged adapter samples the fill of the page at that
-  toolbar edge and maps it to the chrome color tokens.
+  (`visibleTop()`), which the paged adapter samples and maps to the chrome
+  color tokens.
 
 **Flow**
 
@@ -84,7 +86,7 @@ artifacts and evidence.
   identity instead of page coordinates.
 - **Outline row identity and focus recovery** — a bookmark row keeps its
   authored label `identity` across redraws only while that label is unique in
-  the new manifest. Anonymous rows have no identity and are rebuilt on each
+  the new bookmark list. Anonymous rows have no identity and are rebuilt on each
   redraw, so focus cannot follow them. Focus recovery returns focus to a retained
   row; when the focused row becomes anonymous or disappears, focus moves to the
   drawer's close control.
@@ -125,7 +127,9 @@ artifacts and evidence.
   result. The optional `compile-and-audit-input-evidence` capability may add
   `inputEvidence` to that response.
 - **Input evidence** — the `{files, fonts, observedPaths}` record of the VFS
-  bytes and configured fonts a compile read.
+  bytes and configured fonts a compile read. `compile_project` consumes
+  `observedPaths` to validate and remap canonical dependency paths, then strips
+  `observedPaths` before calling `evidence_fingerprint` on `{files, fonts}`.
 - **Temporary shadows** — overlay files mapped into the resident VFS for one
   compile and removed when it finishes.
 - **Dynamic access model and watcher** — the dynamic access model is the VFS
@@ -189,9 +193,10 @@ the workspace input files and configured fonts match what the HTML compiler read
 to produce the accepted HTML. It does not hash the accepted HTML bytes; the
 content gate binds those bytes. The `v1:` common project proof is
 SipHash-1-3-128 over the managed workspace and entry plus the shared authored
-inputs, ordered by ascending UTF-8 path. The `v1:` proof proves the subset that
-both compilers share, and Flow is exposed only when that proof matches the
-accepted HTML peer selected by the `v2:` snapshot. Labeled targets may resolve
+inputs, ordered by ascending UTF-8 path. The `v1:` digest covers the input
+subset that both compilers share, and Flow is exposed only when that proof
+matches the accepted HTML peer selected by preview ID in the managed registry
+and validated against its `v2:` snapshot. Labeled targets may resolve
 without a per-file digest, including from an older extractor; unlabeled targets
 additionally require the extractor's per-file digest. The response's
 `flowToken` binds the loaded Flow file, and the drawer rechecks that it is still
@@ -215,18 +220,23 @@ The `v2:` fingerprint has one exact form, owned by
 ```
 
 `files` and `fonts` map a canonical absolute path string to the record
-`[byteLength, sha256Hex]`; file keys are first remapped through the
-compiler-observed canonical dependency paths, so the persisted graph and the
-freshness scan hash the same names. `evidence_fingerprint` returns `None`,
-withholding the fingerprint and therefore Flow, under any of these conditions:
+`[byteLength, sha256Hex]`; `compile_project`
+(`tools/flow-reader/flow_reader/compiler/build.py`) first consumes
+`observedPaths` from the resident `inputEvidence` response to validate and
+remap file keys through compiler-observed canonical dependency paths, then
+strips `observedPaths` before passing `{files, fonts}` to
+`evidence_fingerprint`, so the persisted graph and the freshness scan hash the
+same names. `evidence_fingerprint` returns `None`, withholding the fingerprint
+and therefore Flow, under any of these conditions:
 
-- the top-level keys are not exactly `{files, fonts}`;
+- the top-level keys passed to `evidence_fingerprint` are not exactly
+  `{files, fonts}`;
 - either record map is not a dict, or the two maps exceed the shared
   1,024-entry and 32 MiB budget;
 - an entry has a name that is not a `str`, a name that is not an absolute path,
   a name longer than 4,096 UTF-8 bytes, a value that is not a two-element list
-  or tuple, a size that is not an `int` in `0..=remaining`, or a digest that is
-  not `[a-f0-9]{64}`;
+  or tuple, a size that is not a non-negative `int` within the remaining 32 MiB
+  aggregate budget, or a digest that is not `[a-f0-9]{64}`;
 - a file key set disagrees with the observed dependency map; or
 - two records disagree for one canonical name.
 
@@ -323,14 +333,13 @@ and documentation commands run locally. The OpenSpec CLI must be on `PATH`.
 PYTHONPATH=tools/flow-reader python3 -B -m unittest tools/flow-reader/tests/test_paged_flow.py -v
 PYTHONPATH=tools/flow-reader python3 -B -m unittest tools/flow-reader/tests/test_resident_compiler.py -v
 
-# Node, TypeScript and Vitest
+# Node, TypeScript and Vitest (`tools/reader-common/tests/*.mjs` includes `architecture.mjs`)
 node --test tools/reader-common/tests/*.mjs tools/flow-reader/tests/test_*.mjs
 yarn vitest run --root tools/typst-preview-frontend
 yarn vitest run --root tools/typst-dom
 yarn tsc --noEmit -p tools/typst-preview-frontend/tsconfig.json
 yarn tsc --noEmit -p tools/typst-dom/tsconfig.json
 npm run lint:readers
-node tools/reader-common/tests/architecture.mjs
 
 # Rust resident evidence on the remote Linux builder
 lagrangian-builder cargo <worktree> -- test --locked -p tinymist --lib --no-default-features --features system,preview,no-content-hint preview::flow::tests
@@ -338,6 +347,8 @@ lagrangian-builder cargo <worktree> -- test --locked -p tinymist-cli --bin tinym
 lagrangian-builder cargo <worktree> -- test --locked -p tinymist-preview --lib
 lagrangian-builder cargo <worktree> -- test --locked -p tinymist-vfs --lib
 lagrangian-builder cargo <worktree> -- test --locked -p tinymist-vfs --lib --features system
+
+# Browser WASM compiler target (`tinymist-web-compiler`, checks non-system/WASM VFS paths)
 lagrangian-builder wasm-build <worktree>
 
 # Warning-free Rust policy
@@ -355,32 +366,68 @@ python3 -B -m unittest tests/flow-app/test_native_source_binding.py -v
 
 ### Native delivery re-binding
 
-`tests/flow-app/test_native_source_binding.py` reads
-`tools/flow-reader/native/runtime/backend-delivery.json` and requires every
-`sourceProvenance.ownerCorrections` record `{revision, baseRevision, files}`
-to satisfy four rules: `revision` is unique, differs from `baseRevision`, and
-both are ancestors of the checked-out commit with `baseRevision` first; `files`
-equals
-`git diff --no-renames --name-only <baseRevision> <revision>` minus the
-delivery-owned paths (`backend-delivery.json` and the test itself); and each
-`files` entry carries `baseSHA256` (the blob digest at `baseRevision`, or `null`
-for a path added by that revision) and `sha256` (the blob digest at `revision`).
-Every listed path must differ between the two revisions; a delivery-owned path
-is never listed.
+`tests/flow-app/test_native_source_binding.py` invokes `integrated_sources()` in
+`scripts/stage-native-reader-delivery.py`, which requires a clean checkout, reads
+`tools/flow-reader/native/runtime/backend-delivery.json`, and enforces these
+exact rules on every `sourceProvenance.ownerCorrections` record
+`{revision, baseRevision, files}`:
 
-`3a77fa4ae` bound `564ae5764`, `a853534f8` and `db6626cde`, but the later
-OpenSpec-only commits `56a848fb7`, `69ba2d058`, `a2ea8a85e`, `53dc40a15`,
-`c63d7b520`, `42233f948`, `7dec39e08`, `df04a516d`, `99f84c9b6`, `6d72954e0`
-and the commit that carries this calibration are not bound. Re-bind them as one
-collapsed documentation correction: set `baseRevision` to `db6626cde` and
-`revision` to the newest of those commits, list each changed
-`openspec/changes/reuse-paged-reader-chrome/` path once with its pre-chain and
-post-chain digests, and leave the existing per-product-commit records untouched.
-Collapse is allowed only for commits whose sole changed paths are that OpenSpec
-change; a commit that also changes deliverable sources needs its own record so
-the exact per-revision evidence stays reproducible. Then append the collapsed
-revision to the expected revision list and the trailing-revision assertion in
-`tests/flow-app/test_native_source_binding.py`, and run the command above.
+- **Full 40-character commit SHAs.** Both `revision` and `baseRevision` must be
+  full 40-character lowercase hex commit SHAs (`[0-9a-f]{40}`); short prefixes
+  and symbolic refs such as `HEAD` are rejected.
+- **Uniqueness and ancestry chain.** `revision` must be unique across
+  `ownerCorrections` and differ from `baseRevision`. Each record must satisfy
+  `baselineRevision` -> `baseRevision` -> `revision` -> `HEAD` ancestry and
+  chain from the preceding record via `ancestor(previous, baseRevision)` (with
+  `previous` starting at `baselineRevision` before `FIXED_APPLICATION_SOURCES`
+  and at `FIXED_APPLICATION_SOURCES['revision']` after it).
+- **Exact `files` inventory excluding `DELIVERY_SOURCE_PATHS`.** For
+  post-`FIXED_APPLICATION_SOURCES` records (`split_delivery=True`), `files` must
+  be non-empty and its set of `path` entries must equal
+  `git diff --no-renames --name-only <baseRevision> <revision>` minus the 27
+  explicit delivery-owned paths in `DELIVERY_SOURCE_PATHS`
+  (`scripts/stage-native-reader-delivery.py`, which lists `backend-delivery.json`,
+  `tests/flow-app/test_native_source_binding.py`, `.github/workflows/flow-engine.yml`,
+  `AGENTS.md`, `apps/macos/sources.json`, the delivery docs and OpenSpec files,
+  and the delivery scripts and tests). A delivery-owned path is never listed in
+  `ownerCorrections`; it is bound directly against `HEAD`.
+- **Per-file digest schema.** Each `files` item must have exact keys
+  `{path, baseSHA256, sha256}` with unique `path`, where `baseSHA256` is the
+  blob SHA-256 at `baseRevision` (or `null` when added) and `sha256` is the blob
+  SHA-256 at `revision` (or `null` when deleted), and `baseSHA256 != sha256`.
+
+`3a77fa4ae82021dffb5d0998f65dbd3a769a0266` bound
+`564ae57643b4b0bbbd09c4e187589e398d19c096`,
+`a853534f85d83c332e0a57fc3cce10fbb35173b7` and
+`db6626cdeb71c7c4b609de341f74b80b27d6dd40`. All subsequent OpenSpec-only commits
+in `git log --oneline 3a77fa4ae82021dffb5d0998f65dbd3a769a0266..HEAD` are not
+yet bound. Re-bind them in a two-step commit sequence:
+
+1. Commit all pending `openspec/changes/reuse-paged-reader-chrome/` edits first
+   so the final OpenSpec commit has a fixed 40-character lowercase hex SHA
+   (`<head_openspec_sha>`) that will be a strict ancestor of the binding commit.
+2. Edit `tools/flow-reader/native/runtime/backend-delivery.json` manually
+   (leaving all fields outside `sourceProvenance.ownerCorrections` and all
+   existing records untouched) to append one collapsed documentation correction:
+   set `baseRevision` to `"db6626cdeb71c7c4b609de341f74b80b27d6dd40"` and
+   `revision` to `"<head_openspec_sha>"`, and list one
+   `{path, baseSHA256, sha256}` object for every path in
+   `git diff --no-renames --name-only db6626cdeb71c7c4b609de341f74b80b27d6dd40 <head_openspec_sha>`
+   (with `null` for `baseSHA256` on additions or `sha256` on deletions).
+   Collapsing is allowed only when every commit in the range changes paths
+   solely under `openspec/changes/reuse-paged-reader-chrome/` (excluding
+   `DELIVERY_SOURCE_PATHS`); any commit that also changes deliverable sources
+   needs its own record so exact per-revision evidence stays reproducible. In
+   the same binding commit, update `tests/flow-app/test_native_source_binding.py`:
+   add a full 40-character lowercase hex constant next to
+   `PAGED_FLOW_UTF8_OPENSPEC`, append that constant to the expected revision
+   list in `test_fixed_owner_and_historical_bytes_are_distinct`, and replace
+   `PAGED_FLOW_UTF8_OPENSPEC` in the trailing-revision assertion
+   `self.assertEqual(m['ownerCorrections'][-1]['revision'], ...)` inside
+   `test_explicit_delivery_edit_keeps_fixed_owner_bytes`. Commit both
+   delivery-owned files (`backend-delivery.json` and
+   `tests/flow-app/test_native_source_binding.py`) and run
+   `python3 -B -m unittest tests/flow-app/test_native_source_binding.py -v`.
 
 ## Paged stream and request lifetime
 
@@ -411,8 +458,11 @@ of at most 20 digits, and `proof` is the 35-character project proof. The engine
 accepts at most 256 targets and 256 KiB of request JSON. A target carries a
 project-relative slash-delimited `file` of at most 512 UTF-8 bytes, an inclusive
 one-based `lines` pair as `[first, last]` up to 10,000,000, and either a `label`
-up to 256 UTF-8 bytes or a `sourceProof`. Empty, dot and parent components are
-rejected.
+up to 256 UTF-8 bytes or a `sourceProof` (with no target-kind discriminator on
+the wire; `paged_payload` in `tools/flow-reader/flow_reader/services/paged_flow.py`
+collapses section targets to `[first, first]` during projection so the engine
+resolves every target uniformly from its received `lines` range). Empty, dot
+and parent components are rejected.
 
 The engine replies with binary `paged-flow,<JSON>` containing the same
 `request`, `frame` and `proof`, and `results` in request order.
@@ -514,15 +564,19 @@ to the audited response. The producer reads the VFS byte entries used by
 parsed sources and binary reads while temporary shadows are still mapped.
 Resident cached bytes therefore remain visible in the evidence even when a
 package on disk changed with the same size and mtime. The generated resident
-entry wrapper is excluded. Configured font evidence comes from loaded resolver
-faces whose metadata agrees with the indexed face; unobserved faces outside the
-compile's required set stay unloaded. Here `font_roots` are the configured
-external font directories and files, and an uninitialized resolver slot is a
-slot registered for a face under `font_roots` whose bytes were not initialized.
-The evidence collector fails closed: when `font_roots` is non-empty and either
-`resolver.len() > 1024` or any face under a font root has an uninitialized slot,
-`collect_input_evidence` returns `None` and withholds the entire
-`inputEvidence` payload (`crates/tinymist-cli/src/cmd/reader_compile.rs`). Source and font evidence
+entry wrapper is excluded. Font evidence never triggers a lazy post-compile font
+read (`slot.get_uninitialized()`), because loading an unused face after
+compilation would only attest to post-compile disk bytes. Embedded fonts and
+system fonts outside `font_roots` (the configured external font directories and
+files) are skipped without being loaded. For every indexed filesystem face under
+`font_roots`, the collector requires its resolver slot to already have been
+loaded during compilation and its loaded `font.info()` metadata to match the
+indexed face metadata. The evidence collector fails closed: when `font_roots` is
+non-empty and either `resolver.len() > 1024`, any indexed face under `font_roots`
+still has an uninitialized slot (or failed to load), or its loaded metadata
+disagrees with the indexed face, `collect_input_evidence` returns `None` and
+withholds the entire `inputEvidence` payload
+(`crates/tinymist-cli/src/cmd/reader_compile.rs`). Source and font evidence
 share a 1,024-file and 32 MiB budget. Paths are limited to 4,096 UTF-8 bytes
 each and 1 MiB total on this optional wire response.
 
@@ -533,8 +587,8 @@ from the persisted canonical graph. It requires evidence for the entire graph
 and entry, then folds sorted, typed file and font digest records into the
 versioned HTML input fingerprint. Bounded publication and endpoint freshness
 scans derive that fingerprint through the same owner. The content gate binds
-the accepted HTML artifact; `pagedInputFingerprint` records the verified input
-fingerprint in snapshot metadata only after publication establishes the proof.
+the accepted HTML artifact, and publication stores the verified `v2:`
+`pagedInputFingerprint` in snapshot metadata only after that proof succeeds.
 A legacy snapshot without this fingerprint, or with the earlier disk-only form,
 can still restore HTML, but a fresh evidence-bearing compile is required to
 regain Flow. Older engines use ordinary fused HTML compilation. CLI and staged
@@ -575,11 +629,13 @@ render as `v1:` followed by 32 lowercase hex digits, high half first: the first
 16 digits are the second finalization lane (the most significant half of the
 `u128`), the last 16 are the first lane, each zero-padded to 16 digits with no
 byte swap. Both compilers use cached raw VFS bytes, including BOMs, line endings
-and binary reads of `.typ` or other inputs. The shared sibling-prefix vector is
-workspace `/workspace` with entry `/workspace/main.typ` and inputs
-`/workspace/ch1/fig.typ` and `/workspace/ch1.typ`: ascending UTF-8 keys give
-`v1:bcb3f253c93cfb84b1560d58fd56a6f9`, while `PathBuf` component order (which
-compares `ch1` before `ch1.typ`) gives `v1:67dcc35f454b5da4c7a73aad90fae8a7`.
+and binary reads of `.typ` or other inputs. The shared sibling-prefix vector uses
+workspace `/workspace`, entry `/workspace/main.typ` with UTF-8 bytes
+`#include "ch1/fig.typ"\n#include "ch1.typ"\n`, `/workspace/ch1/fig.typ` with
+`= Figure\n`, and `/workspace/ch1.typ` with `= Chapter 1\n`: ascending UTF-8
+keys give `v1:bcb3f253c93cfb84b1560d58fd56a6f9`, while `PathBuf` component order
+(which compares `ch1` before `ch1.typ`) gives
+`v1:67dcc35f454b5da4c7a73aad90fae8a7`.
 
 `SystemAccessModel` (`crates/tinymist-vfs/src/system.rs`,
 `#[cfg(feature = "system")]`) opens and reads files on all platforms.
@@ -592,7 +648,12 @@ equal the resolved path's, calls `buf.reserve(1)` so even a zero-length read
 owns a unique backing allocation, and returns `Bytes::new(ObservedBytes(buf))`.
 `ObservedBytes` wraps that `Vec<u8>`, and its `Drop` removes the `READ_PATHS`
 entry, so provenance lives exactly as long as the bytes and survives the clones
-the dynamic access model and watcher make.
+the dynamic access model and watcher make. Because canonical identity is bound
+to the read buffer at read time rather than re-resolved on disk later, this
+defeats the same-byte alias retargeting race before frame preparation (where a
+symlink such as `chapter.typ -> first.typ` is retargeted to a same-byte
+`second.typ` after compilation reads it, yet frame preparation still binds the
+compiled frame to `first.typ` and leaves `second.typ` unmapped).
 `SystemAccessModel::observed_path` returns the canonical path only when the
 recorded `requested` path equals the current request, and returns `None` outside
 `#[cfg(unix)]`; the `system` feature gates the module itself.
@@ -603,39 +664,47 @@ of the cached VFS entry without another filesystem lookup and returns
 or a non-Unix platform also yields `None`.
 
 Frame preparation (`crates/tinymist/src/tool/preview/flow.rs`) requires
-`observed_file` for every depended file, uses only this evidence and the
-configured workspace root, retains the accepted parsed sources for line and
-span locations, and keys the `BTreeMap` by `observed.path.to_str()` UTF-8
-strings rather than `PathBuf` component order. It withholds Flow when a
-workspace file's observed path does not start with the configured workspace
-root, and when two observed files produce the same canonical UTF-8 key: an
-insert that replaces an existing entry returns `None` instead of silently
-aliasing one file's evidence. The proof-key ordering and its shared golden
-vector are cross-language contracts; the commit and run-status ledger in
-[Evidence by revision](#evidence-by-revision) records command outcomes but not
-per-command test execution output. `crates/tinymist` targets Rust edition 2021,
-which has no let-chains, so the proof-key loop writes its source-mapping branch
-as nested `if let` statements. Unproven inputs, including synthetic
-snapshots and aliased roots that do not contain the observed paths, withhold
-Paged Flow while compilation and other navigation continue.
-
-All four HTML wrapper exclusions from this common stream, and configured font
-bytes, remain bound by the `v2:` fingerprint described above.
+`observed_file` for every depended file (both workspace files and external
+Typst package files, so external packages still participate in the `v1:` common
+proof), uses only this evidence and the configured workspace root, and keys the
+`BTreeMap` by `observed.path.to_str()` UTF-8 strings rather than `PathBuf`
+component order. It distinguishes workspace files from external package files
+via `WorkspaceResolver` (`crates/tinymist-vfs/src/path_mapper.rs`): workspace
+files carry the `"ws"` virtual-root namespace
+(`WorkspaceResolver::is_workspace_file(id)`), whereas external package files
+carry another package namespace (`WorkspaceResolution::Package`). Frame
+preparation withholds Flow when a workspace file's observed path does not start
+with the configured workspace root, and when two observed files produce the
+same canonical UTF-8 key: an insert that replaces an existing entry returns
+`None` instead of silently aliasing one file's evidence. Only parsed sources
+resolving to `WorkspaceResolution::Workspace(_)` are retained in the
+workspace-relative resolver map for line and span lookups. The proof-key
+ordering and its shared golden vector are cross-language contracts verified in
+`crates/tinymist/src/tool/preview/flow.rs` and
+`tools/flow-reader/tests/test_paged_flow.py`. `crates/tinymist` targets Rust
+edition 2021, which has no let-chains, so the proof-key loop writes its
+source-mapping branch as nested `if let` statements. Unproven inputs, including
+synthetic snapshots and aliased roots that do not contain the observed paths,
+withhold Paged Flow while compilation and other navigation continue.
 
 The proof route is
 `GET /p/<preview-id>/__reader_paged_flow__?proof=v1:<32 lowercase hex>`.
 `PreviewProxy.serve` (`tools/flow-reader/flow_reader/server/preview_proxy.py`)
-owns it. Before matching the exact `proof=v1:[a-f0-9]{32}` query it rejects a
-WebSocket upgrade, a method other than `GET` or `HEAD`, a repeated or foreign
-`Origin` (or an upgrade without one), any `Transfer-Encoding` or non-zero
-`Content-Length` body, and an exhausted concurrency slot, answering 404, 405,
-403, 400 or 503 respectively. `server/routing.py` resolves the preview route,
-computes the unique or ambiguous mounted peer, and delegates
-`/p/<preview-id>/*` to the proxy. The managed registry must
-associate that preview ID with exactly one mounted HTML peer. Missing peers,
-ambiguous registration, unavailable or foreign proofs, and invalid queries
-return 404; a matching response is gzip-compressed JSON with
-`Cache-Control: no-store`. Matching requests look up canonical
+owns it. After validating the preview ID and path (404) and rejecting forbidden
+internal prefixes (`/_editor`, `/api/home`, `/auth/`, 403), `PreviewProxy.serve`
+enforces, in order: method other than `GET` or `HEAD` (405); repeated or foreign
+`Origin`, or a WebSocket upgrade without `Origin` (403); any `Transfer-Encoding`
+or non-zero `Content-Length` body (400); and an exhausted concurrency slot or
+closed proxy (503). Only then does the `/__reader_paged_flow__` branch run,
+rejecting a missing or ambiguous `flow_peer`, a WebSocket upgrade, an invalid
+`proof=v1:[a-f0-9]{32}` query, or an unavailable/foreign proof with 404.
+`server/routing.py` resolves the preview route, computes the unique or ambiguous
+mounted peer, and delegates `/p/<preview-id>/*` to the proxy. The managed
+registry must associate that preview ID with exactly one mounted HTML peer. A
+matching response is JSON (`Content-Type: application/json; charset=utf-8`) with
+`Vary: Accept-Encoding` and `Cache-Control: no-store`, gzip-compressed
+conditionally when `Accept-Encoding` accepts gzip
+(`PreviewProxy.reply(..., compress=True)`). Matching requests look up canonical
 relative extractor paths directly in the accepted graph, then check HTML
 freshness outside the publication
 and Flow locks. Before returning, the host checks publication identity and
@@ -674,8 +743,10 @@ retained raw bytes the same way (`input_proof` in
 when the two values are equal; the request's `v1:`-prefixed 32-hex-digit form
 is what `FlowTarget::valid` enforces
 (`crates/typst-preview/src/paged_flow.rs`). It then scans parsed locations for a
-carrier at the exact first non-whitespace authored byte of the inclusive range.
-Section targets use only their first line. Eligible transformed frame items
+carrier at the exact first non-whitespace authored byte of the inclusive range
+received in `lines` (for section targets, `paged_payload` in `paged_flow.py`
+collapses `lines` to `[first, first]` before sending the request). Eligible
+transformed frame items
 include start tags, glyphs with their source offsets, shapes and images.
 Transformed-frame groups compose their translations and transforms. The
 resolver shares two million item/glyph visits across a request and caps group
@@ -721,17 +792,23 @@ Use the [Seoul builder guide](../../../docs/dev-guide.md#remote-rust-builds)
 and the [Linux workflow](../../../.github/workflows/linux-rust-check.yml).
 The fixture is two-host: the Seoul Linux builder runs the engine, the Python
 Reader fixture and the seeded Typst package cache, while the Mac runs
-Chromium/Playwright and reaches the builder through loopback SSH port
-forwarding. `lagrangian-builder ssh` opens a shell on the builder.
+Chromium/Playwright (and, for the chrome fixture, a local `python3` proxy
+subprocess) and reaches the builder through loopback SSH port forwarding.
+`lagrangian-builder ssh` opens a shell on the builder.
 `lagrangian-builder sync <worktree>` prints the per-worktree remote workspace
 `/opt/lagrangian-workspaces/<first-12-hex-of-sha256>`, which is not a Git
 checkout. The sync excludes `.git/`, `node_modules/`, `dist/`, build output and
 staged assets, so run `yarn install --frozen-lockfile` and then
 `node scripts/stage-tinymist-assets.mjs` in that remote workspace before
-building. Build the Linux engine with
-`lagrangian-builder cargo <worktree> -- build --locked --bin tinymist` invoked
-from the local macOS worktree: the CLI syncs and runs Cargo on the builder, so it
-cannot be run inside the remote workspace.
+building: `stage-tinymist-assets.mjs` runs `node scripts/build.mjs build:preview`
+(`npx tsc` and `npx vite build` inside `tools/typst-preview-frontend/`) to stage
+`crates/tinymist-assets/src/typst-preview.html` and copies
+`locales/tinymist-rt.toml` to `crates/tinymist-assets/src/tinymist-rt.toml`, so
+no separate frontend or WASM pre-build is needed (`lagrangian-builder wasm-build`
+builds the separate `tinymist-web-compiler` WASM target). Build the Linux engine
+with `lagrangian-builder cargo <worktree> -- build --locked --bin tinymist`
+invoked from the local macOS worktree: the CLI syncs and runs Cargo on the
+builder, so it cannot be run inside the remote workspace.
 
 `$engine` is the Linux x86-64 `tinymist` binary produced by that builder build
 (`/opt/lagrangian-target/debug/tinymist` or a copied isolated snapshot on the
@@ -741,14 +818,17 @@ input digest matches. Compute it locally with
 Linux builder with `python3 scripts/engine-input-hash.py`, whose native target
 is already Linux x86-64; the two digests must agree.
 
-Cross-host parity checks run on both sides: `git rev-parse HEAD` from the local
-Git worktree (the synced builder directory has no `.git/`), the matched Linux
-input digest, and the identical `locales/tinymist-rt.toml`. Builder-only
-artifact verification checks the produced and staged bytes with `test -s` and
-records `sha256sum` for `$engine`,
+Record local source identity with `git rev-parse HEAD` in the local Git
+worktree, and verify cross-host source parity by confirming the local and
+builder Linux input digests match (which already include tracked
+`locales/tinymist-rt.toml`). Because `engine-input-hash.py` excludes the
+gitignored staged outputs under `crates/tinymist-assets/src/`, builder-only
+artifact verification checks that `crates/tinymist-assets/src/tinymist-rt.toml`
+matches `locales/tinymist-rt.toml`, checks `$engine` and both staged files with
+`test -s`, and records `sha256sum` for `$engine`,
 `crates/tinymist-assets/src/typst-preview.html` and
-`crates/tinymist-assets/src/tinymist-rt.toml`; record those digests with the
-source revision and fixture results.
+`crates/tinymist-assets/src/tinymist-rt.toml` alongside the source revision and
+fixture results.
 
 The fixture also needs the offline Typst package `preview/tiptoe/0.4.0`.
 `TYPST_PACKAGE_CACHE_PATH` is the package cache root and defaults to
@@ -763,35 +843,57 @@ running offline.
 
 Run the Flow backend on the engine host, from the remote workspace, with
 `TYPST_PACKAGE_CACHE_PATH="$TYPST_PACKAGE_CACHE_PATH" PYTHONPATH=tools/flow-reader python3 -B tests/preview/paged-flow-fixture.py "$engine"`.
-It creates independent temporary projects and reports the Reader and direct
-engine ports on its first output line. Forward those ports to the Mac on the
-same loopback ports, for example
-`ssh -N -L <reader>:127.0.0.1:<reader> -L <engine>:127.0.0.1:<engine> builder@<builder>`,
+It creates independent temporary projects and prints JSON
+`{"port": <reader>, "enginePort": <engine>}` on its first output line. Forward
+the Reader host port `<reader>` to loopback on the Mac, for example
+`ssh -N -L <reader>:127.0.0.1:<reader> builder@<builder>` (`paged-flow-browser.mjs`
+connects solely to the proxied Reader origin and does not use `enginePort`,
+which is printed only for optional direct-engine inspection on the builder),
 then run
 `PAGED_FLOW_ORIGIN=http://127.0.0.1:<reader> node tests/preview/paged-flow-browser.mjs`
-on the Mac. Check two-section jumps and reverse tracking, stale replies over
-theme change and disconnect, and Flow withholding for `/p/mismatch/`,
-`/p/absent/`, `/p/stale/`, `/p/recompiled/` and `/p/unregistered/`.
+on the Mac. This fixture covers docked and modal Flow: two-section jumps and
+reverse tracking, page-navigator interaction (including Escape with Flow docked
+and narrow/non-scrollable viewports), stale replies over theme change and
+disconnect, full Flow withholding (HTTP 404 on `/__reader_paged_flow__` with
+`#reader-flow-open` hidden) for `/p/mismatch/`, `/p/absent/`, `/p/stale/` and
+`/p/unregistered/`, and selective unlabeled-target withholding on
+`/p/recompiled/` (HTTP 200 with `#reader-flow-open` openable, retaining the
+uniquely labeled `first-section` target while disabling stale unlabeled targets
+such as `"Old unlabeled target"` with `target: null`).
 
 For chrome, copy `tests/preview/fixtures/paged-chrome.typ` to a temporary
 project on the engine host and start
 `"$engine" preview paged-chrome.typ --root "$fixture_dir" --no-open
 --follow-system-theme --data-plane-host=127.0.0.1:0
 --control-plane-host=127.0.0.1:0` from that directory. Forward the printed data
-plane port to the Mac and set `PAGED_CHROME_ENGINE_ORIGIN` to the forwarded
-loopback origin. `tests/preview/paged-chrome-browser.mjs` serves the registered
-shell itself: it starts a `PreviewProxy` plus `handler_for_reader` from
-`flow_reader.server` in-process, registers that engine port as preview
-`fixture`, and drives `/p/fixture/`, so the chrome fixture exercises registered
-chrome and docked Flow rather than the direct preview shell alone. Expose the
-writable fixture copy at a local path, for example with an SSHFS mount of the
-builder fixture directory, and set `PAGED_CHROME_FIXTURE_PATH` to that path so
-the locally running driver can edit the watched file and verify outline focus
-recovery. Then run `node tests/preview/paged-chrome-browser.mjs` on the Mac.
-Both scripts accept `PLAYWRIGHT_MODULE` and `CHROME_BIN`; the chrome script also
-accepts optional `PAGED_CHROME_READER_ROOT` to select the Reader tree that
-supplies `flow_reader`, and they can capture both themes with their
-`PAGED_FLOW_SCREENSHOTS` or `PAGED_CHROME_SCREENSHOTS` setting.
+plane port to a loopback port on the Mac and set `PAGED_CHROME_ENGINE_ORIGIN`
+to that forwarded loopback origin (`http://127.0.0.1:<port>`).
+`tests/preview/paged-chrome-browser.mjs` spawns a local `python3 -B -c ...`
+child subprocess (requiring local `python3` on the Mac) that starts
+`PreviewProxy` with `handler_for_reader({}, None, None, capability="fixture", previews=proxy)`
+from `flow_reader.server` (empty document states `{}` and no mounted HTML peer,
+so `flow_peer` is `None`), registers the forwarded engine port as preview
+`fixture`, drives `/p/fixture/` for registered chrome (toolbar, outline, focus
+recovery, fill redraws, frame invalidation and legacy-peer reconnect) while
+explicitly asserting `#reader-flow-open` remains hidden, and also navigates
+directly to `PAGED_CHROME_ENGINE_ORIGIN` to verify the direct preview shell
+retains its standalone controls without `.reader-toolbar`. Expose the writable
+fixture copy at a local path, for example with an SSHFS mount of the builder
+fixture directory, and set `PAGED_CHROME_FIXTURE_PATH` to that path (which must
+differ from `tests/preview/fixtures/paged-chrome.typ`) so the locally running
+driver can edit the watched file and verify outline focus recovery. Then run
+`node tests/preview/paged-chrome-browser.mjs` on the Mac.
+
+On the Mac, Playwright must be installed either as a resolvable `playwright`
+Node package or via optional `PLAYWRIGHT_MODULE` (an importable module path or
+package specifier); optional `CHROME_BIN` sets an explicit absolute path to a
+local Chromium/Chrome executable (when unset, Playwright launches its own
+bundled Chromium). Optional `PAGED_FLOW_SCREENSHOTS` and
+`PAGED_CHROME_SCREENSHOTS` each take a directory path (created if absent) for
+saving theme and state PNG screenshots. `paged-chrome-browser.mjs` also accepts
+optional `PAGED_CHROME_READER_ROOT`, a directory path defaulting to
+`tools/flow-reader` that supplies `cwd` and `PYTHONPATH` for its local
+`python3` proxy subprocess.
 
 External GUI acceptance is a manual reviewer checklist or an external harness
 run against the bound revision; it is not part of the automated fixture. The
@@ -809,8 +911,11 @@ the manual half of the verify-push gate for the exact candidate.
 
 ## Evidence by revision
 
-The `/tmp/...` paths in this section were ephemeral run directories and may no
-longer exist.
+This section is a commit and run-status ledger rather than a raw execution log:
+Phase 8 entries record commits, verification scope, and opaque terminal runner
+status (`DONE`), and do not capture per-command test execution output,
+individual command outcomes, or skip counts. The `/tmp/...` paths in this
+section were ephemeral run directories and may no longer exist.
 
 - The historical toolbar-clearance replay used engine source
   `ebb0923f7820c927d725188d180d8f67b66dcb45` and the fixture sources recorded
@@ -875,8 +980,9 @@ longer exist.
   three nits. Phase 6 edits targeted those findings with revision-specific evidence,
   the scope inventory, and the protocol, implementation and fixture details
   above; a fresh EGM audit remains open.
-- The two accepted checkpoint reviews independently checked
-  `885ca13b7d620b517f8b80d0cf7c681f6251c424`. Their findings covered path
+- Two pre-Phase-7 checkpoint reviews (external review artifacts outside the
+  repository) independently checked `885ca13b7d620b517f8b80d0cf7c681f6251c424`.
+  Their findings covered path
   attribution, raw byte proof, scan races and metadata bounds, failed render
   recovery, old peers and Flow request cleanup. Implementation and regression
   sources for those corrections were fixed at
@@ -906,12 +1012,15 @@ longer exist.
     gates](#implementation-sequence-and-exit-gates) define the expected
     verification scope, but the record exposed only terminal status, not
     per-command output or skip counts. It did not cover the later `a853534f8`
-    documentation commit, the `db6626cde` OpenSpec commit or the `3a77fa4ae`
-    delivery commit, and it was not independent review or external GUI evidence.
+    documentation commit, the `db6626cdeb71c7c4b609de341f74b80b27d6dd40`
+    OpenSpec commit, the `3a77fa4ae` delivery commit, or subsequent
+    post-`3a77fa4ae` OpenSpec edits, and it was not independent review or
+    external GUI evidence.
 - The earlier Linux and Chromium runs above were invalidated for the current
   candidate by Phase 7 and Phase 8 edits; they remained historical evidence
   only for the commits and inputs they named.
-- The remaining open gates for the current candidate are native delivery
-  re-binding (before running `test_native_source_binding.py`), a fresh
-  integrated review and EGM audit, isolated acceptance testing and final GUI
-  acceptance. They remain open.
+- The Phase 8 open gates listed in
+  [Implementation sequence and exit gates](#implementation-sequence-and-exit-gates)—starting
+  with native delivery re-binding before running
+  `test_native_source_binding.py`—are active and remain open for the current
+  candidate.
