@@ -17,8 +17,9 @@ artifacts and evidence.
   `tools/reader-common/`, shared by the Web Viewer and the paged adapter.
 - **Paged adapter** — the registered document adapter that supplies SVG page
   geometry, the existing scroller, page fills, and the frame-bound WebSocket and
-  HTTP clients (`tools/typst-preview-frontend/src/features/chrome/`). The
-  phrases "the adapter" and "the paged adapter" below mean this adapter.
+  HTTP clients (`tools/typst-preview-frontend/src/features/chrome/`). Bare "the
+  adapter" below means this paged adapter; the Web Viewer adapter is always
+  named in full.
 - **Preview ID and preview origin** — the preview ID is the registered
   profile's opaque identifier; the preview origin is its `/p/<preview-id>/`
   route on the Reader host.
@@ -34,11 +35,12 @@ artifacts and evidence.
 - **Standalone, slide and editor-embedded previews** — the other engine entry
   points; they keep their existing shells and controls.
 - **Engine data plane** — the browser-facing preview WebSocket that carries
-  vector frames, `paged-chrome` metadata, compile status and Flow queries and
-  replies.
+  vector frames, `paged-chrome` metadata, compile status, Flow queries and
+  replies, and the relayed `jump` and `viewport` navigation frames.
 - **Engine control plane** — the editor-facing channel used for source-location
-  and outline synchronization. The registered proxy exposes only the data
-  plane.
+  and outline synchronization. The registered proxy forwards only the data-plane
+  WebSocket; the engine multiplexes editor navigation from the control plane onto
+  that socket as `jump` and `viewport` frames.
 - **Change navigator** — the existing paged navigation controller
   (`tools/typst-preview-frontend/src/features/navigation/change-navigation.ts`)
   that resolves editor and source-change jumps. A reference jump follows an
@@ -59,11 +61,15 @@ artifacts and evidence.
 - **Paged Flow proof and projection** — the registered paged adapter's Flow
   service (`tools/flow-reader/flow_reader/services/paged_flow.py`) that
   validates the project proof and projects extractor records onto the accepted
-  graph, plus its route handling in `server/routing.py` and `server/state.py`
-  for `/p/<preview-id>/__reader_paged_flow__`.
+  graph. `server/routing.py` selects the unique mounted peer and delegates
+  `/p/<preview-id>/*` to `PreviewProxy.serve`; `server/preview_proxy.py` owns the
+  `/__reader_paged_flow__` route, its proof query validation and its HTTP
+  guards.
 - **FLOW-02 model** — Reader Common's shared drawer model, markup, styles and
   controller in `tools/reader-common/flow/`; the Web Viewer and the paged
-  adapter both mount it.
+  adapter both mount it. The drawer is docked when it occupies the side panel
+  beside the paged preview and modal when it overlays the preview with a
+  focus trap.
 - **Flow proof group and Flow proof step** — the FLOW-02 drawer's collapsible
   group of consecutive `proof_step` nodes and one such step. These UI terms are
   unrelated to the hash proofs below; unqualified "proof" in this design means
@@ -76,6 +82,12 @@ artifacts and evidence.
   HTML and its evidence.
 - **Semantic anchors** — DOM positions keyed by accepted block/section
   identity instead of page coordinates.
+- **Outline row identity and focus recovery** — a bookmark row keeps its
+  authored label `identity` across redraws only while that label is unique in
+  the new manifest. Anonymous rows have no identity and are rebuilt on each
+  redraw, so focus cannot follow them. Focus recovery returns focus to a retained
+  row; when the focused row becomes anonymous or disappears, focus moves to the
+  drawer's close control.
 - **Revision guards** — checks of a request's document revision and Flow token
   against current state before acting, so stale replies have no effect.
 - **Extractor, older extractor and projected files** — the extractor is the
@@ -84,14 +96,14 @@ artifacts and evidence.
   lacks per-file source hashes and may supply labels only. Projected files are
   its records narrowed to paths in the accepted graph, each with a resolved or
   withheld target.
-- **Carrier, start tags and proven heading** — a carrier is a compiled frame
-  item that traces to authored bytes; start tags are opening transformed-frame
-  items, and glyphs, shapes and images are other eligible carriers. A proven
-  heading is an unlabeled heading or section target whose `sourceProof` matches
-  retained raw bytes; the resolver scans frame carriers at the exact first
-  authored byte, maps their page position, and collapses duplicate carriers
-  sharing that page and coordinates. Labeled targets instead resolve through a
-  unique introspected label.
+- **Carrier and start tags** — a carrier is a compiled frame item that traces to
+  authored bytes; start tags are opening transformed-frame items, and glyphs,
+  shapes and images are other eligible carriers. An unlabeled heading or section
+  target resolves when its `sourceProof` matches retained raw bytes; the resolver
+  scans frame carriers at the exact first non-whitespace authored byte, maps
+  their page position, and collapses duplicate carriers sharing that page and
+  coordinates. Labeled targets instead resolve through a unique introspected
+  label.
 - **flowToken** — the accepted Flow token, the first 16 lowercase hex digits
   of the loaded Flow file's SHA-256 and the exact `^[a-f0-9]{16}$` form the
   browser requires before activating a jump.
@@ -116,6 +128,10 @@ artifacts and evidence.
   bytes and configured fonts a compile read.
 - **Temporary shadows** — overlay files mapped into the resident VFS for one
   compile and removed when it finishes.
+- **Dynamic access model and watcher** — the dynamic access model is the VFS
+  access layer that serves reads from cache and overlays, and the watcher is the
+  file-change subscription that swaps changed entries into the VFS. Both pass
+  `Bytes` clones through unchanged, so `ObservedBytes` provenance survives them.
 - **Generated resident entry wrapper** — the synthetic entry file the resident
   compiler generates for a request; it is excluded from input evidence.
 - **Resolver face and indexed face** — a resolver face is a font face already
@@ -127,8 +143,10 @@ artifacts and evidence.
   exposed in the accepted graph and evidence.
 - **Content gate** — the HTML audit that accepts compiled bytes and binds the
   accepted artifact to its input fingerprint.
-- **Ordinary fused HTML compilation** — the one-shot `compile-and-audit` path
-  used when no resident input-evidence capability is available.
+- **Ordinary fused HTML compilation** — the resident `reader-compile-v1`
+  `compile-and-audit` operation without the optional `inputEvidence` payload.
+  The separate one-shot `flow-engine reader-html` audit is the non-resident HTML
+  route, not this operation.
 - **CLI and staged highlight publications** — non-resident HTML publications
   from the CLI compiler or a staged source-highlight compile; they may lack
   authoritative input evidence.
@@ -162,15 +180,13 @@ artifacts and evidence.
   EGM audit is an external evidence-gate review of a fixed revision's evidence
   attribution, scope and documentation; its findings are review inputs, not
   test results.
-- **PDF** — shorthand for the paged SVG vector preview the engine renders; it
-  never means an embedded PDF document.
 
 The dual-hash trust chain links two digests. `pagedInputFingerprint` is the
 `v2:` HTML input fingerprint: SHA-256 over the canonical file and configured
 font size/digest records, including the four wrapper packages, stored in
 snapshot metadata only after publication establishes the proof. It proves that
-the workspace input files and configured fonts match what the compiler read to
-produce the accepted HTML. It does not hash the accepted HTML bytes; the
+the workspace input files and configured fonts match what the HTML compiler read
+to produce the accepted HTML. It does not hash the accepted HTML bytes; the
 content gate binds those bytes. The `v1:` common project proof is
 SipHash-1-3-128 over the managed workspace and entry plus the shared authored
 inputs, ordered by ascending UTF-8 path. The `v1:` proof proves the subset that
@@ -188,8 +204,7 @@ are compiler-injected presentation packages the paged engine does not consume:
 `preview/tiptoe/0.4.0` under the Typst package cache. They remain bound by the
 `v2:` fingerprint, so the exclusion narrows the shared proof without weakening
 HTML freshness. Project-local paths and other HTML dependencies still
-participate. This is the only statement of the exclusion set; later sections
-refer back to it.
+participate.
 
 The `v2:` fingerprint has one exact form, owned by
 `tools/flow-reader/flow_reader/compiler/inputs.py`
@@ -215,8 +230,8 @@ withholding the fingerprint and therefore Flow, under any of these conditions:
 - a file key set disagrees with the observed dependency map; or
 - two records disagree for one canonical name.
 
-The compiler records an observed dependency only when evidence capture is on,
-the compiler reported that exact path as observed, and
+The Python compiler records an observed dependency only when evidence capture
+is on, the resident Rust compiler reported that exact path as observed, and
 `not compiler_path.is_relative_to(root) or str(compiler_path) == canonical`
 (`tools/flow-reader/flow_reader/compiler/build.py`). A compiler path inside the
 workspace root that differs from `canonical` is withheld: it is a workspace
@@ -236,15 +251,12 @@ page fills and Flow positions come from the same theme-specific document.
 Reader Common owns toolbar presentation, outline rows and drawer interaction,
 plus the FLOW-02 model, Flow proof group expansion and the responsive drawer.
 The Web Viewer adapter supplies accepted HTML sections, semantic anchors,
-revision guards and HTTP transport. The paged adapter supplies SVG page
-geometry, the existing scroller, the active page fill, and the frame-bound
-WebSocket and HTTP clients. The shared session request helper (see [Shared
+revision guards and HTTP transport; the paged adapter supplies the paged
+operations defined above. The shared session request helper (see [Shared
 reader request lifetime](#shared-reader-request-lifetime)) covers caller abort,
 timeout through body decoding, unread error-body cancellation and cleanup for
-Flow and the Web Viewer transport. Each adapter retains its own URL, cache,
-redirect and HTTP status policy. Registered document mode gets the toolbar,
-outline, page navigator and, when verified, Flow. Standalone, slide and
-editor-embedded previews keep their existing shells and controls.
+Flow and the Web Viewer transport. Registered document mode gets the toolbar,
+outline, page navigator and, when verified, Flow.
 
 ## Shared reader request lifetime
 
@@ -276,7 +288,7 @@ adapter retains its own URL, cache, redirect and HTTP status policy:
 | Adapter | Request and policy | Timeout | HTTP error |
 | --- | --- | --- | --- |
 | `PagedFlow` (`tools/typst-preview-frontend/src/features/chrome/paged-flow.ts`) | scoped `__reader_paged_flow__?proof=…` GET with `cache: "no-store"` and `redirect: "error"` | 5000ms | `onHttpError: () => undefined`; the payload is absent and the drawer is cleared |
-| `FlowController` (`tools/flow-reader/web/features/flow/controller.js`) | `api/flow?revision=…` with `cache: "no-cache"` | 10000ms | 404 returns `{available: false}` and clears the drawer; any other status throws `Error("Reader HTTP <status>")`, which the adapter treats as transient and retries at the next state poll |
+| `FlowController` (`tools/flow-reader/web/features/flow/controller.js`) | `api/flow?revision=…` with `cache: "no-cache"` | 10000ms | 404 returns `{available: false}` and clears the drawer; any other status throws `Error("Reader HTTP <status>")`, which `FlowController` treats as transient and retries at the next state poll |
 | `ReaderTransport` GET (`tools/flow-reader/web/features/session/transport.js`) | `cache: "no-store"` GET, decoded as the requested `format` | 10000ms `get` default | any status throws `Error("Reader HTTP <status>")` after the error body is released; RTT is sampled only from completed requests |
 | `ReaderTransport` POST (`tools/flow-reader/web/features/session/transport.js`) | `post(path, body, timeout)` sends JSON with `Content-Type: application/json`, decodes as `json`, and does not set `cache: "no-store"` | caller-supplied | same `Error("Reader HTTP <status>")` path and RTT sampling as GET |
 
@@ -289,45 +301,86 @@ producer, consumer and delivery changes before its exit checks.
 | Phase | Integrate before testing | Exit criteria |
 | --- | --- | --- |
 | 1. Registered chrome | Shared toolbar and outline assets with the Web Viewer and Paged Reader adapters. Ship the compiler bookmark/fill producer and the frame-bound browser consumer together. | Build the embedded preview and verify both registered themes, nested bookmarks, modal focus, the direct preview shell and shared asset delivery. |
-| 2. Verified Flow | Land the engine’s accepted-world proof and resolver with the unique managed peer route and the browser Flow adapter. Deliver the shared drawer assets with both adapters. | Run the isolated matched fixture across two sections and both themes. Verify exact jumps, reverse tracking, mismatched/absent metadata and unregistered routes. External GUI sign-off remains open. |
-| 3. Integrated review corrections | Update the extractor-to-target projection, exact authored carrier resolver and response token checks together. Update outline identity recovery with its browser fixture. | Exercise labeled and unlabeled targets, duplicate and missing positions, stale requests and live metadata replacement, and outline focus recovery for labeled and anonymous rows. Independent integrated sign-off remains open. |
-| 4. Jump clearance | Apply the toolbar measurement at the existing navigation geometry boundary and check rendered glyphs in the browser. | Verify heading and context clearance in both themes and at zoom, start and end clamps, with focus and reading position checks. Historical outcomes are recorded below. |
-| 5. Document navigator | Mount the existing controls and connect page selection and redraw to the document scroller. Keep the toolbar and scrollport sized together. | Exercise the invalid and pristine Enter paths, draft retention and Escape, arrows, redraw, viewport and no-scroll cases, with Flow docked and absent. Keep modal, slide and standalone coverage. |
+| 2. Verified Flow | Land the engine’s accepted-world proof and resolver with the unique managed peer route and the browser Flow adapter. Deliver the shared drawer assets with both adapters. | Run the isolated matched fixture across two sections and both themes. Verify exact jumps, reverse tracking, mismatched/absent metadata and unregistered routes. |
+| 3. Integrated review corrections | Update the extractor-to-target projection, exact authored carrier resolver and response token checks together. Update outline identity recovery with its browser fixture. | Exercise labeled and unlabeled targets, duplicate and missing positions, stale requests and live metadata replacement, and outline focus recovery for labeled and anonymous rows. |
+| 4. Jump clearance | Apply the toolbar measurement at the existing navigation geometry boundary and check rendered glyphs in the browser. | Verify heading and context clearance in both themes and at zoom, start and end clamps, with focus and reading position checks. Historical outcomes are in [Evidence by revision](#evidence-by-revision). |
+| 5. Page navigator | Mount the existing controls and connect page selection and redraw to the document scroller. Keep the toolbar and scrollport sized together. | Exercise the invalid and pristine Enter paths, draft retention and Escape, the existing previous and next page controls, redraw, viewport and no-scroll cases, with Flow docked and absent. Keep modal, slide and standalone coverage. |
 | 6. Compiler-evidence audit | Land the resident evidence producer, capability-negotiated client, bounded publication and freshness checks, and page navigator Escape priority together. | Run the isolated Rust resident test, Python publication/freshness regressions, frontend tests, registered browser fixtures, strict OpenSpec and native binding. Bind all product, test and spec blobs before independent review, isolated testing and external GUI acceptance. |
-| 7. Frame proof review corrections | Prepare the resolver with the frame's raw-byte proof, recheck bounded HTML input identities, and recover the registered stream after failed rendering or engine rollback. | Exercise canonical mapping, BOM and binary inputs, multi-input replacement, nested paths and links, failed canvas merge and old-peer reconnect. Bind the tested source and OpenSpec in the native source commit. Phase 8 supersedes this candidate. |
-| 8. Committed review follow-up | Capture canonical ownership while reading the compiler bytes, order proof keys as UTF-8 strings with edition-2021 nested `if let` matching, batch Flow requests and connect pending jumps to the current reading action. Share HTTP request cleanup and preserve historical delivery hashes. | Exercise same-byte alias retargeting before frame preparation, watcher-supplied bytes, unavailable ownership, sibling-prefix UTF-8 proof ordering against a shared golden vector, a UTF-8 envelope over the WebSocket limit, and delayed replies after newer document movement. Update `docs/tinymist/dev/reader-architecture.typ` for the revised Flow proof and request-cleanup ownership, regenerate `docs/tinymist/dev/reader-architecture.md` with `node scripts/link-docs.mjs`, and gate the generated Markdown with `node scripts/link-docs.mjs --check`. Bind product, regression and OpenSpec blobs in native delivery. Phase 8 is the current candidate. |
+| 7. Frame proof review corrections | Prepare the resolver with the frame's raw-byte proof, recheck bounded HTML input identities, and recover the registered stream after failed rendering or engine rollback. | Exercise canonical mapping, BOM and binary inputs, multi-input replacement, nested paths and links, failed merged-frame render and old-peer reconnect. Bind the tested source and OpenSpec in the native source commit. Phase 8 supersedes this candidate. |
+| 8. Committed review follow-up | Capture canonical ownership while reading the compiler bytes, order proof keys as UTF-8 strings with edition-2021 nested `if let` matching, batch Flow requests and connect pending jumps to the current reading action. Share HTTP request cleanup and preserve historical delivery hashes. | Exercise same-byte alias retargeting before frame preparation, watcher-supplied bytes, unavailable ownership, sibling-prefix UTF-8 proof ordering against a shared golden vector, a UTF-8 envelope over the WebSocket limit, and delayed replies after newer document movement. Phase 8 is the current candidate. Its open gates are native delivery re-binding after post-`3a77fa4ae` OpenSpec edits ([Native delivery re-binding](#native-delivery-re-binding)), a fresh integrated review and EGM audit, isolated acceptance testing and final GUI acceptance. |
 
 Run these focused verification commands from the repository root. The Rust
 commands run on the Seoul builder (where `<worktree>` is the local Git worktree
 path; see [remote Rust builds](../../../docs/dev-guide.md#remote-rust-builds)
 and [Fixture setup and acceptance](#fixture-setup-and-acceptance) for
 `lagrangian-builder sync`, `yarn install --frozen-lockfile`, and
-`node scripts/stage-tinymist-assets.mjs`); the Python, Node, OpenSpec and
-documentation commands run locally. The OpenSpec CLI must be on `PATH`; on this
-workstation it is installed at `/opt/homebrew/bin/openspec`.
+`node scripts/stage-tinymist-assets.mjs`); the Python, Node, TypeScript, OpenSpec
+and documentation commands run locally. The OpenSpec CLI must be on `PATH`.
+`lagrangian-builder cargo` already exports `RUSTFLAGS=-Dwarnings`.
 
 ```sh
-# Python Reader and native delivery
+# Python Reader
 PYTHONPATH=tools/flow-reader python3 -B -m unittest tools/flow-reader/tests/test_paged_flow.py -v
 PYTHONPATH=tools/flow-reader python3 -B -m unittest tools/flow-reader/tests/test_resident_compiler.py -v
-python3 -B -m unittest tests/flow-app/test_native_source_binding.py -v
 
-# Node and Vitest
+# Node, TypeScript and Vitest
 node --test tools/reader-common/tests/*.mjs tools/flow-reader/tests/test_*.mjs
 yarn vitest run --root tools/typst-preview-frontend
 yarn vitest run --root tools/typst-dom
+yarn tsc --noEmit -p tools/typst-preview-frontend/tsconfig.json
+yarn tsc --noEmit -p tools/typst-dom/tsconfig.json
 npm run lint:readers
+node tools/reader-common/tests/architecture.mjs
 
 # Rust resident evidence on the remote Linux builder
 lagrangian-builder cargo <worktree> -- test --locked -p tinymist --lib --no-default-features --features system,preview,no-content-hint preview::flow::tests
 lagrangian-builder cargo <worktree> -- test --locked -p tinymist-cli --bin tinymist reader_compile
 lagrangian-builder cargo <worktree> -- test --locked -p tinymist-preview --lib
+lagrangian-builder cargo <worktree> -- test --locked -p tinymist-vfs --lib
+lagrangian-builder cargo <worktree> -- test --locked -p tinymist-vfs --lib --features system
+lagrangian-builder wasm-build <worktree>
+
+# Warning-free Rust policy
+lagrangian-builder cargo <worktree> -- fmt --check --all
+lagrangian-builder cargo <worktree> -- clippy --locked -p tinymist -p tinymist-cli -p tinymist-preview -p tinymist-vfs -- -D warnings
 
 # OpenSpec and generated documentation
-PATH=/opt/homebrew/bin:$PATH openspec validate reuse-paged-reader-chrome --strict
+openspec validate reuse-paged-reader-chrome --strict
 node scripts/link-docs.mjs --check
 git diff --check
+
+# Native delivery binding; re-bind first (see below)
+python3 -B -m unittest tests/flow-app/test_native_source_binding.py -v
 ```
+
+### Native delivery re-binding
+
+`tests/flow-app/test_native_source_binding.py` reads
+`tools/flow-reader/native/runtime/backend-delivery.json` and requires every
+`sourceProvenance.ownerCorrections` record `{revision, baseRevision, files}`
+to satisfy four rules: `revision` is unique, differs from `baseRevision`, and
+both are ancestors of the checked-out commit with `baseRevision` first; `files`
+equals
+`git diff --no-renames --name-only <baseRevision> <revision>` minus the
+delivery-owned paths (`backend-delivery.json` and the test itself); and each
+`files` entry carries `baseSHA256` (the blob digest at `baseRevision`, or `null`
+for a path added by that revision) and `sha256` (the blob digest at `revision`).
+Every listed path must differ between the two revisions; a delivery-owned path
+is never listed.
+
+`3a77fa4ae` bound `564ae5764`, `a853534f8` and `db6626cde`, but the later
+OpenSpec-only commits `56a848fb7`, `69ba2d058`, `a2ea8a85e`, `53dc40a15`,
+`c63d7b520`, `42233f948`, `7dec39e08`, `df04a516d`, `99f84c9b6`, `6d72954e0`
+and the commit that carries this calibration are not bound. Re-bind them as one
+collapsed documentation correction: set `baseRevision` to `db6626cde` and
+`revision` to the newest of those commits, list each changed
+`openspec/changes/reuse-paged-reader-chrome/` path once with its pre-chain and
+post-chain digests, and leave the existing per-product-commit records untouched.
+Collapse is allowed only for commits whose sole changed paths are that OpenSpec
+change; a commit that also changes deliverable sources needs its own record so
+the exact per-revision evidence stays reproducible. Then append the collapsed
+revision to the expected revision list and the trailing-revision assertion in
+`tests/flow-app/test_native_source_binding.py`, and run the command above.
 
 ## Paged stream and request lifetime
 
@@ -343,13 +396,15 @@ are `{page_no, x, y}`, with one-based pages and Typst points measured from the
 page origin. The browser converts them through the live rendered page box.
 
 Every connection initially sends the base `current` command, which requests a
-full current vector frame and leaves frame-bound Flow identities disabled. On a
-Flow-capable engine, the server answers with
-`paged-flow-capability,v1` in addition to the existing keepalive reply. The
-registered browser then sends `current paged-flow-v1` on that socket, which
-requests the same full frame and enables the `flow` identity on subsequent
-frames. Older peers that only understand `current` can still render the PDF and
-use the page navigator on the rendered document. The Flow request is a text frame
+full current vector frame and leaves frame-bound Flow identities disabled. The
+engine answers every `current` and `current paged-flow-v1` with the existing
+`keepalive,true` frame: the binary ping-support flag the browser already handles
+by enabling its heartbeat. On a Flow-capable engine, the `current` reply
+additionally sends `paged-flow-capability,v1`. The registered browser then sends
+`current paged-flow-v1` on that socket, which requests the same full frame and
+enables the `flow` identity on subsequent frames. Older peers that only
+understand `current` can still render the paged preview and use the page
+navigator on the rendered document. The Flow request is a text frame
 `paged-flow {"request":42,"frame":"7","proof":"v1:…","targets":[…]}`.
 `request` is an unsigned 32-bit correlation ID, `frame` is a decimal string
 of at most 20 digits, and `proof` is the 35-character project proof. The engine
@@ -374,18 +429,13 @@ Render failure discards queued and merged chrome, disables page and bookmark
 navigation and suspends Flow. The browser requests one full frame during that
 failure episode, using the current socket's negotiated command. A viewport
 redraw cannot recover navigation. Reconnect clears pending packets and
-capability and requires a full frame. Any `compile-status` other than `success`,
-including `compiling`, suspends Flow (see [Compile
-suspension](#pagedflow-browser-operational-bounds)). The drawer ignores replies
-from older frame, proof, request or connection state and rechecks the HTTP Flow
-token before moving the viewport. The browser sends target batches
+capability and requires a full frame. The browser sends target batches
 sequentially within the 256-target and 256 KiB limits, measuring the serialized
-UTF-8 JSON after the command prefix. Each reply must echo the
-request, frame and proof and carry one result per target. The drawer publishes
-the combined ordered results only after all batches finish and the Flow token
-is confirmed. Newer scrolling, page selection, outline selection or PDF
-navigation cancels an in-flight Flow activation. The last activation check
-also detects a changed viewport before its scroll event is delivered.
+UTF-8 JSON after the command prefix, and ignores replies from older frame,
+proof, request or connection state. See
+[PagedFlow browser operational bounds](#pagedflow-browser-operational-bounds)
+for `flowToken` verification, compile-status suspension, batch reply
+timeouts, empty resolution, and jump cancellation.
 
 ## PagedFlow browser operational bounds
 
@@ -405,10 +455,12 @@ move the viewport.
   a mapped position or `undefined` for an unmapped, ambiguous or invalid one.
 - **Refresh poll.** A refresh attempt fetches the scoped Flow payload, resolves
   every projected target over the socket, then refetches the payload and
-  compares `flowToken` before presenting the drawer. A successful presentation
-  does not stop polling; each completed attempt schedules the next one 2000ms
-  later while the connection is not aborted. `suspend()` clears the pending poll
-  along with the connection, targets and token.
+  compares `flowToken` before presenting the drawer. When the fetched token
+  already equals the active token the attempt returns without presenting again.
+  A successful presentation does not stop polling; each completed attempt
+  schedules the next one 2000ms later while the connection is not aborted.
+  `suspend()` clears the pending poll along with the connection, targets and
+  token.
 - **Token form.** A payload is usable only when `available` is truthy, its
   `proof` echoes the connection identity, `files` is an array and `flowToken`
   matches `^[a-f0-9]{16}$`. The token is rechecked in a second fetch before an
@@ -440,10 +492,11 @@ reply or a timeout:
   click.
 - `tools/typst-preview-frontend/src/ws.ts` passes
   `chrome.cancelFlowNavigation` as `onNavigate` into the change navigator, calls
-  it before the `j`/`k`/`h`/`l` scroll hotkeys and before an incoming `jump` or
-  `viewport` message (which carries a source or viewport location from the
-  control plane) calls `handleTypstLocation`, and calls
-  `chrome.suspendFlow()` on a non-`success` compile status.
+  it before the `j`/`k`/`h`/`l` scroll hotkeys and before a relayed `jump` or
+  `viewport` frame calls `handleTypstLocation`, and calls
+  `chrome.suspendFlow()` on a non-`success` compile status. The engine relays
+  those frames from the editor's control-plane navigation onto the data-plane
+  socket, so registered mode can receive them.
 - `tools/typst-preview-frontend/src/features/navigation/change-navigation.ts`
   calls `onNavigate()` for reference jumps and from `jumpToChange`, so a
   reference or deferred change jump cancels the Flow activation. Its
@@ -461,13 +514,12 @@ to the audited response. The producer reads the VFS byte entries used by
 parsed sources and binary reads while temporary shadows are still mapped.
 Resident cached bytes therefore remain visible in the evidence even when a
 package on disk changed with the same size and mtime. The generated resident
-entry wrapper is excluded. Configured font evidence comes from loaded resolver faces whose metadata agrees
-with the indexed face; the pass leaves unobserved faces (faces outside the
-compile's required set) unloaded. Here `font_roots` are the configured external
-font directories/files, and an uninitialized resolver slot is a slot registered
-for a face under `font_roots` whose bytes were not initialized in the resolver
-(distinct from unobserved faces outside the compile's required set). The
-evidence collector fails closed: when `font_roots` is non-empty and either
+entry wrapper is excluded. Configured font evidence comes from loaded resolver
+faces whose metadata agrees with the indexed face; unobserved faces outside the
+compile's required set stay unloaded. Here `font_roots` are the configured
+external font directories and files, and an uninitialized resolver slot is a
+slot registered for a face under `font_roots` whose bytes were not initialized.
+The evidence collector fails closed: when `font_roots` is non-empty and either
 `resolver.len() > 1024` or any face under a font root has an uninitialized slot,
 `collect_input_evidence` returns `None` and withholds the entire
 `inputEvidence` payload (`crates/tinymist-cli/src/cmd/reader_compile.rs`). Source and font evidence
@@ -495,9 +547,15 @@ budget of 1,024 metadata probes for configured font root resolution and
 classification, directory iteration and entry probes, executable discovery,
 and opening and statting files. Path lookup uses directory descriptors with
 single-component, no-follow operations. The scan charges every lookup and
-symlink read, with at most 40 symlinks per resolution. Links inside enumerated
-font directories are unsupported. Regular file reads are capped at 1,024
-inputs and 32 MiB in aggregate. After verification and before publication or
+symlink read, with at most 40 symlinks per resolution. Compiler dependency
+resolution additionally rejects symlinks ending in `/` or `/.`. Symlinked font
+entries are unsupported; when evidence is collected, dot-prefixed font
+subdirectories are rejected rather than indexed and are skipped otherwise.
+Enumerated font directories keep only case-insensitive
+`{.ttf, .otf, .ttc, .otc}` entries, while an explicitly configured font file
+keeps any extension. Regular file reads are
+capped at 1,024 inputs and 32 MiB in aggregate. After verification and before
+publication or
 response, the same budget covers a metadata recheck of all read files, scanned
 directories and traversed links. The recheck compares file device, inode,
 change time, modification time and size, and verifies that opened directory
@@ -513,9 +571,15 @@ workspace and entry paths, followed by canonical absolute file paths in
 ascending UTF-8 order, each followed by its input bytes. Prefix every path
 and byte value with its little-endian unsigned 64-bit byte length. The full
 stream is limited to 8 MiB and 512 files. Hash with zero-key SipHash-1-3-128 and
-render as `v1:` followed by 32 lowercase hex digits, high half first. Both
-compilers use cached raw VFS bytes, including BOMs, line endings and binary
-reads of `.typ` or other inputs.
+render as `v1:` followed by 32 lowercase hex digits, high half first: the first
+16 digits are the second finalization lane (the most significant half of the
+`u128`), the last 16 are the first lane, each zero-padded to 16 digits with no
+byte swap. Both compilers use cached raw VFS bytes, including BOMs, line endings
+and binary reads of `.typ` or other inputs. The shared sibling-prefix vector is
+workspace `/workspace` with entry `/workspace/main.typ` and inputs
+`/workspace/ch1/fig.typ` and `/workspace/ch1.typ`: ascending UTF-8 keys give
+`v1:bcb3f253c93cfb84b1560d58fd56a6f9`, while `PathBuf` component order (which
+compares `ch1` before `ch1.typ`) gives `v1:67dcc35f454b5da4c7a73aad90fae8a7`.
 
 `SystemAccessModel` (`crates/tinymist-vfs/src/system.rs`,
 `#[cfg(feature = "system")]`) opens and reads files on all platforms.
@@ -530,12 +594,13 @@ owns a unique backing allocation, and returns `Bytes::new(ObservedBytes(buf))`.
 entry, so provenance lives exactly as long as the bytes and survives the clones
 the dynamic access model and watcher make.
 `SystemAccessModel::observed_path` returns the canonical path only when the
-recorded `requested` path equals the current request, and returns `None` on
-non-Unix platforms or without the `system` feature.
+recorded `requested` path equals the current request, and returns `None` outside
+`#[cfg(unix)]`; the `system` feature gates the module itself.
 `Vfs::observed_file` (`crates/tinymist-vfs/src/lib.rs`) reads that evidence out
 of the cached VFS entry without another filesystem lookup and returns
-`ObservedFile { requested, path, bytes, source }`; it withholds (`None`) when
-the `system` feature is absent or the platform is not Unix.
+`ObservedFile { requested, path, bytes, source }`. Its
+`#[cfg(not(feature = "system"))]` branch returns `None`; a missing cached entry
+or a non-Unix platform also yields `None`.
 
 Frame preparation (`crates/tinymist/src/tool/preview/flow.rs`) requires
 `observed_file` for every depended file, uses only this evidence and the
@@ -546,8 +611,11 @@ workspace file's observed path does not start with the configured workspace
 root, and when two observed files produce the same canonical UTF-8 key: an
 insert that replaces an existing entry returns `None` instead of silently
 aliasing one file's evidence. The proof-key ordering and its shared golden
-vector are cross-language contracts; the execution record is in [Evidence by
-revision](#evidence-by-revision). Unproven inputs, including synthetic
+vector are cross-language contracts; the commit and run-status ledger in
+[Evidence by revision](#evidence-by-revision) records command outcomes but not
+per-command test execution output. `crates/tinymist` targets Rust edition 2021,
+which has no let-chains, so the proof-key loop writes its source-mapping branch
+as nested `if let` statements. Unproven inputs, including synthetic
 snapshots and aliased roots that do not contain the observed paths, withhold
 Paged Flow while compilation and other navigation continue.
 
@@ -556,9 +624,18 @@ bytes, remain bound by the `v2:` fingerprint described above.
 
 The proof route is
 `GET /p/<preview-id>/__reader_paged_flow__?proof=v1:<32 lowercase hex>`.
-The managed registry must associate that preview ID with exactly one mounted
-HTML peer. Missing peers, ambiguous registration, unavailable or foreign
-proofs, and invalid queries return 404. Matching requests look up canonical
+`PreviewProxy.serve` (`tools/flow-reader/flow_reader/server/preview_proxy.py`)
+owns it. Before matching the exact `proof=v1:[a-f0-9]{32}` query it rejects a
+WebSocket upgrade, a method other than `GET` or `HEAD`, a repeated or foreign
+`Origin` (or an upgrade without one), any `Transfer-Encoding` or non-zero
+`Content-Length` body, and an exhausted concurrency slot, answering 404, 405,
+403, 400 or 503 respectively. `server/routing.py` resolves the preview route,
+computes the unique or ambiguous mounted peer, and delegates
+`/p/<preview-id>/*` to the proxy. The managed registry must
+associate that preview ID with exactly one mounted HTML peer. Missing peers,
+ambiguous registration, unavailable or foreign proofs, and invalid queries
+return 404; a matching response is gzip-compressed JSON with
+`Cache-Control: no-store`. Matching requests look up canonical
 relative extractor paths directly in the accepted graph, then check HTML
 freshness outside the publication
 and Flow locks. Before returning, the host checks publication identity and
@@ -578,16 +655,20 @@ across the previous Flow proof step, the drawer selects that section and marks
 the last verified step at that offset as current. Page fills continue to sample
 the toolbar edge.
 
-For a labeled query, the compiler requires a unique introspected occurrence
+For a labeled query, the engine requires a unique introspected occurrence
 with a source span in the specified accepted file, starting within the declared
-line range. An older extractor can supply eligible labels without a file hash.
+line range. A label takes precedence when a target carries both `label` and
+`sourceProof`; an empty label is invalid, and a target with neither resolves as
+unmapped. An older extractor can supply eligible labels without a file hash.
 An explicit wrong extractor entry rejects the projection. For an unlabeled
 query, the extractor's `entry` and per-file `source_hash` (SHA-256 of raw saved
 bytes) must match the accepted bytes. The host supplies `sourceProof` as
 `'v1:' + sip128(raw)` over that file's raw bytes alone: zero-key
 SipHash-1-3-128 with no `paged-flow-v1` stream header, and the `v1:` prefix is
 added only to the rendered output string (`_sip128` and the `"v1:"` emission in
-`tools/flow-reader/flow_reader/services/paged_flow.py`). The engine hashes the
+`tools/flow-reader/flow_reader/services/paged_flow.py`). The service also
+withholds the projection when a file lies outside the project root, package
+roots and package cache root (`paged_flow.py`). The engine hashes the
 retained raw bytes the same way (`input_proof` in
 `crates/tinymist/src/tool/preview/flow.rs`) and accepts an unlabeled target only
 when the two values are equal; the request's `v1:`-prefixed 32-hex-digit form
@@ -609,15 +690,17 @@ disconnects can all revoke an in-flight jump.
 
 ## Page navigator and focus
 
-Activate the current/total indicator or press G to expand the navigator, with
-G focusing the existing input. A pristine field follows the current page even
+Activate the current/total indicator or press lowercase g to expand the
+navigator, with g focusing the existing input (Shift+G is not handled). The
+toolbar's previous and next page controls remain the paging controls; the
+navigator itself has no arrow keys. A pristine field follows the current page even
 while focused. An edit survives scrolling, focus changes and redraw while the
 navigator remains open. Enter with a valid in-range integer selects the page
 and returns focus to the indicator. Invalid Enter leaves the draft and
 viewport in place. Pristine Enter dismisses the navigator without moving the
 viewport. Escape cancels the navigator's edit and returns focus to the
 indicator before docked Flow can handle Escape, including when focus moved from
-the field into the PDF. Modal Flow and the outline retain their existing
+the field into the paged preview. Modal Flow and the outline retain their existing
 keyboard scopes.
 
 When a clamp or a non-scrollable viewport prevents alignment with the toolbar
@@ -645,8 +728,10 @@ forwarding. `lagrangian-builder ssh` opens a shell on the builder.
 checkout. The sync excludes `.git/`, `node_modules/`, `dist/`, build output and
 staged assets, so run `yarn install --frozen-lockfile` and then
 `node scripts/stage-tinymist-assets.mjs` in that remote workspace before
-building. Build the Linux engine there with
-`lagrangian-builder cargo <worktree> -- build --locked --bin tinymist`.
+building. Build the Linux engine with
+`lagrangian-builder cargo <worktree> -- build --locked --bin tinymist` invoked
+from the local macOS worktree: the CLI syncs and runs Cargo on the builder, so it
+cannot be run inside the remote workspace.
 
 `$engine` is the Linux x86-64 `tinymist` binary produced by that builder build
 (`/opt/lagrangian-target/debug/tinymist` or a copied isolated snapshot on the
@@ -677,7 +762,7 @@ fresh root. Verify the seed with
 running offline.
 
 Run the Flow backend on the engine host, from the remote workspace, with
-`PYTHONPATH=tools/flow-reader python3 -B tests/preview/paged-flow-fixture.py "$engine"`.
+`TYPST_PACKAGE_CACHE_PATH="$TYPST_PACKAGE_CACHE_PATH" PYTHONPATH=tools/flow-reader python3 -B tests/preview/paged-flow-fixture.py "$engine"`.
 It creates independent temporary projects and reports the Reader and direct
 engine ports on its first output line. Forward those ports to the Mac on the
 same loopback ports, for example
@@ -686,7 +771,7 @@ then run
 `PAGED_FLOW_ORIGIN=http://127.0.0.1:<reader> node tests/preview/paged-flow-browser.mjs`
 on the Mac. Check two-section jumps and reverse tracking, stale replies over
 theme change and disconnect, and Flow withholding for `/p/mismatch/`,
-`/p/absent/`, `/p/stale/` and `/p/unregistered/`.
+`/p/absent/`, `/p/stale/`, `/p/recompiled/` and `/p/unregistered/`.
 
 For chrome, copy `tests/preview/fixtures/paged-chrome.typ` to a temporary
 project on the engine host and start
@@ -694,12 +779,18 @@ project on the engine host and start
 --follow-system-theme --data-plane-host=127.0.0.1:0
 --control-plane-host=127.0.0.1:0` from that directory. Forward the printed data
 plane port to the Mac and set `PAGED_CHROME_ENGINE_ORIGIN` to the forwarded
-loopback origin. Expose the writable fixture copy at a local path, for example
-with an SSHFS mount of the builder fixture directory, and set
-`PAGED_CHROME_FIXTURE_PATH` to that path so the locally running driver can edit
-the watched file and verify focus recovery. Then run
-`node tests/preview/paged-chrome-browser.mjs` on the Mac. Both scripts accept
-`PLAYWRIGHT_MODULE` and `CHROME_BIN` and can capture both themes with their
+loopback origin. `tests/preview/paged-chrome-browser.mjs` serves the registered
+shell itself: it starts a `PreviewProxy` plus `handler_for_reader` from
+`flow_reader.server` in-process, registers that engine port as preview
+`fixture`, and drives `/p/fixture/`, so the chrome fixture exercises registered
+chrome and docked Flow rather than the direct preview shell alone. Expose the
+writable fixture copy at a local path, for example with an SSHFS mount of the
+builder fixture directory, and set `PAGED_CHROME_FIXTURE_PATH` to that path so
+the locally running driver can edit the watched file and verify outline focus
+recovery. Then run `node tests/preview/paged-chrome-browser.mjs` on the Mac.
+Both scripts accept `PLAYWRIGHT_MODULE` and `CHROME_BIN`; the chrome script also
+accepts optional `PAGED_CHROME_READER_ROOT` to select the Reader tree that
+supplies `flow_reader`, and they can capture both themes with their
 `PAGED_FLOW_SCREENSHOTS` or `PAGED_CHROME_SCREENSHOTS` setting.
 
 External GUI acceptance is a manual reviewer checklist or an external harness
@@ -707,15 +798,14 @@ run against the bound revision; it is not part of the automated fixture. The
 reviewer opens and dismisses the outline with keyboard focus, jumps to a
 bookmark and inspects heading and context clearance, then repeats after theme
 or viewport changes. With Flow docked, the reviewer leaves an invalid page
-draft, focuses the PDF and presses Escape. The navigator closes, the
+draft, focuses the paged preview and presses Escape. The navigator closes, the
 navigator's draft clears, focus returns to the indicator and Flow stays open.
-On a narrow non-scrollable PDF, the reviewer chooses a visible page and verifies
+On a narrow non-scrollable paged document, the reviewer chooses a visible page and verifies
 that the current/total label records the selection without scrolling. The
 reviewer resizes or replaces the frame and checks page visibility, draft and
 indicator reconciliation. The reviewer also exercises stale and absent Flow and
-the standalone and slide entry points. The managed runner's verify-push gate
-requires the exact candidate's independent review, isolated testing,
-documentation audit and external GUI results before PR integration.
+the standalone and slide entry points. These results and the isolated tests form
+the manual half of the verify-push gate for the exact candidate.
 
 ## Evidence by revision
 
@@ -729,11 +819,12 @@ longer exist.
   trace predates the current screen-bound assertion, which checks the jumped
   target against the visible screen bounds. Its logs and screenshots remained
   historical geometry evidence.
-- Historical chrome recovery compared fixture `49f9810c` with `f43f51f8`
-  against the existing isolated engine. The latter waited for nonzero rendered
-  width after viewport redraw and still asserted exact equality for blocked
-  keys, the hotkeys that must leave the viewport unchanged. Two unmodified
-  reruns passed in `/tmp/paged-reader-chrome-followup.2E0crw` and
+- Historical chrome recovery compared the 8-character commit prefixes
+  `49f9810c` and `f43f51f8` against the existing isolated engine; that entry did
+  not record the historical isolated engine revision. The latter waited for
+  nonzero rendered width after viewport redraw and still asserted exact equality
+  for blocked keys, the hotkeys that must leave the viewport unchanged. Two
+  unmodified reruns passed in `/tmp/paged-reader-chrome-followup.2E0crw` and
   `/tmp/paged-reader-chrome-repeat.uZrYSB`.
 - The historical `0db255e86075d064a4c38322d0ec004942ed0ef5` Linux fixture
   packet was in `/tmp/lg-paged-0db255e8.4okpT1ng`. Engine input SHA-256
@@ -764,10 +855,13 @@ longer exist.
   `c2bb1e6425f41cba4817e7c6fc1b774b859db9a8cf4d4c6c3b6a5ba4faad28d1`.
   Three resident Rust tests passed, including the cached package and shadow
   bytes regression. Both registered Chromium fixtures passed, including
-  Escape from PDF focus with Flow docked. Preview and DOM Vitest passed 109
-  and 37 tests respectively. The two TypeScript checks, Reader lint and
-  architecture checks passed. The local Python run passed 48 of 78 tests with
-  30 optional skips, including a skipped live resident parity test.
+  Escape from paged preview focus with Flow docked. Preview and DOM Vitest
+  passed 109 and 37 tests respectively. Both TypeScript type checks
+  (`yarn tsc --noEmit -p tools/typst-preview-frontend/tsconfig.json` and
+  `yarn tsc --noEmit -p tools/typst-dom/tsconfig.json`), `npm run lint:readers`
+  and `node tools/reader-common/tests/architecture.mjs` passed. The local Python
+  run passed 48 of 78 tests with 30 optional skips, including a skipped live
+  resident parity test.
 - The subsequent descriptor-close commit
   `141653c32c693af727a7189d24a7c85ec0870b19` changed `read_bounded_input` in
   `tools/flow-reader/flow_reader/compiler/inputs.py` and added the
@@ -778,9 +872,9 @@ longer exist.
   commit.
 - The EGM audit of `0db255e86075d064a4c38322d0ec004942ed0ef5` reported two
   blockers on evidence attribution and file scope, eight major findings and
-  three nits. Phase 6 addressed those findings with revision-specific evidence,
+  three nits. Phase 6 edits targeted those findings with revision-specific evidence,
   the scope inventory, and the protocol, implementation and fixture details
-  above.
+  above; a fresh EGM audit remains open.
 - The two accepted checkpoint reviews independently checked
   `885ca13b7d620b517f8b80d0cf7c681f6251c424`. Their findings covered path
   attribution, raw byte proof, scan races and metadata bounds, failed render
@@ -797,23 +891,27 @@ longer exist.
     golden-vector regression.
   - `a853534f85d83c332e0a57fc3cce10fbb35173b7`, which updated
     `docs/tinymist/dev/reader-architecture.typ` and regenerated
-    `docs/tinymist/dev/reader-architecture.md`. The documentation gate for this
-    revision was `node scripts/link-docs.mjs --check`.
+    `docs/tinymist/dev/reader-architecture.md`. The ledger records the
+    documentation gate `node scripts/link-docs.mjs --check` but not its output.
   - `db6626cdeb71c7c4b609de341f74b80b27d6dd40`, which recorded the UTF-8 proof
     ordering and edition-2021 fix in OpenSpec.
   - `3a77fa4ae82021dffb5d0998f65dbd3a769a0266`, which bound the UTF-8 proof fix,
-    architecture docs and OpenSpec in native delivery.
+    architecture docs and OpenSpec in native delivery. It predates later
+    OpenSpec-only commits, so native delivery re-binding is required before
+    running `test_native_source_binding.py` (see
+    [Native delivery re-binding](#native-delivery-re-binding)).
   - `run-20261207-pgr-flow-utf8-fix-v4` recorded terminal status `DONE` on
     `564ae57643b4b0bbbd09c4e187589e398d19c096`. The run was dispatched for the
     Phase 8 candidate; the commands under [Implementation sequence and exit
     gates](#implementation-sequence-and-exit-gates) define the expected
     verification scope, but the record exposed only terminal status, not
     per-command output or skip counts. It did not cover the later `a853534f8`
-    documentation commit or the `3a77fa4ae` delivery commit, and it was not
-    independent review or external GUI evidence.
+    documentation commit, the `db6626cde` OpenSpec commit or the `3a77fa4ae`
+    delivery commit, and it was not independent review or external GUI evidence.
 - The earlier Linux and Chromium runs above were invalidated for the current
   candidate by Phase 7 and Phase 8 edits; they remained historical evidence
   only for the commits and inputs they named.
-- The remaining open gates for the current candidate were a fresh EGM audit,
-  independent review, isolated acceptance testing and external GUI acceptance;
-  [tasks.md](tasks.md) tracks them.
+- The remaining open gates for the current candidate are native delivery
+  re-binding (before running `test_native_source_binding.py`), a fresh
+  integrated review and EGM audit, isolated acceptance testing and final GUI
+  acceptance. They remain open.
