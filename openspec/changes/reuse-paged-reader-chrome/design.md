@@ -185,8 +185,22 @@ producer, consumer and delivery changes before its exit checks.
 | 4. Jump clearance | Apply the toolbar measurement at the existing navigation geometry boundary and check rendered glyphs in the browser. | Verify heading and context clearance in both themes and at zoom, start and end clamps, with focus and reading position checks. Historical outcomes are recorded below. |
 | 5. Document navigator | Mount the existing controls and connect page selection and redraw to the document scroller. Keep the toolbar and scrollport sized together. | Exercise the invalid and pristine Enter paths, draft retention and Escape, arrows, redraw, viewport and no-scroll cases, with Flow docked and absent. Keep modal, slide and standalone coverage. |
 | 6. Compiler-evidence audit | Land the resident evidence producer, capability-negotiated client, bounded publication and freshness checks, and page navigator Escape priority together. | Run the isolated Rust resident test, Python publication/freshness regressions, frontend tests, registered browser fixtures, strict OpenSpec and native binding. Bind all product, test and spec blobs before the final independent review, isolated testing and external GUI gate. |
-| 7. Frame proof review corrections | Prepare the resolver with the frame's raw-byte proof, recheck bounded HTML input identities, and recover the registered stream after failed rendering or engine rollback. | Exercise canonical mapping, BOM and binary inputs, multi-input replacement, nested paths and links, failed canvas merge and old-peer reconnect. Bind the tested source and OpenSpec in the final native source commit. |
-| 8. Committed review follow-up | Capture canonical ownership while reading the compiler bytes, order proof keys as UTF-8 strings with edition-2021 nested `if let` matching, batch Flow requests and connect pending jumps to the current reading action. Share HTTP request cleanup and preserve historical delivery hashes. | Exercise same-byte alias retargeting before frame preparation, watcher-supplied bytes, unavailable ownership, sibling-prefix UTF-8 proof ordering against a shared golden vector, a UTF-8 envelope over the WebSocket limit, and delayed replies after newer document movement. Bind product, regression and OpenSpec blobs in native delivery. |
+| 7. Frame proof review corrections | Prepare the resolver with the frame's raw-byte proof, recheck bounded HTML input identities, and recover the registered stream after failed rendering or engine rollback. | Exercise canonical mapping, BOM and binary inputs, multi-input replacement, nested paths and links, failed canvas merge and old-peer reconnect. Bind the tested source and OpenSpec in the native source commit. |
+| 8. Committed review follow-up | Capture canonical ownership while reading the compiler bytes, order proof keys as UTF-8 strings with edition-2021 nested `if let` matching, batch Flow requests and connect pending jumps to the current reading action. Share HTTP request cleanup and preserve historical delivery hashes. | Exercise same-byte alias retargeting before frame preparation, watcher-supplied bytes, unavailable ownership, sibling-prefix UTF-8 proof ordering against a shared golden vector, a UTF-8 envelope over the WebSocket limit, and delayed replies after newer document movement. Update `docs/tinymist/dev/reader-architecture.typ` for the revised Flow proof and request-cleanup ownership, regenerate `docs/tinymist/dev/reader-architecture.md` with `node scripts/link-docs.mjs`, and gate the generated Markdown with `node scripts/link-docs.mjs --check`. Bind product, regression and OpenSpec blobs in native delivery. |
+
+Run these focused verification commands from the repository root after staging the
+candidate frontend assets and selecting the fixture engine described below:
+
+```sh
+python3 -B -m unittest tools/flow-reader/tests/test_paged_flow.py -v
+node --test tools/reader-common/tests/*.mjs tools/flow-reader/tests/test_*.mjs
+yarn vitest run --root tools/typst-preview-frontend
+yarn vitest run --root tools/typst-dom
+npm run lint:readers
+PATH=/opt/homebrew/bin:$PATH openspec validate reuse-paged-reader-chrome --strict
+node scripts/link-docs.mjs --check
+git diff --check
+```
 
 ## Paged stream and request lifetime
 
@@ -231,8 +245,8 @@ redraw cannot recover navigation. Reconnect clears pending packets and
 capability and requires a full frame. Compile failure suspends Flow. The drawer ignores
 replies from older frame, proof, request or connection state and rechecks the
 HTTP Flow token before moving the viewport. The browser sends target batches
-sequentially within the 256-target and 262,144-byte limits, measuring the
-serialized UTF-8 JSON after the command prefix. Each reply must echo the
+sequentially within the 256-target and 256 KiB limits, measuring the serialized
+UTF-8 JSON after the command prefix. Each reply must echo the
 request, frame and proof and carry one result per target. The drawer publishes
 the combined ordered results only after all batches finish and the Flow token
 is confirmed. Newer scrolling, page selection, outline selection or PDF
@@ -457,10 +471,10 @@ G focusing the existing input. A pristine field follows the current page even
 while focused. An edit survives scrolling, focus changes and redraw while the
 navigator remains open. Enter with a valid in-range integer selects the page
 and returns focus to the indicator. Invalid Enter leaves the draft and
-viewport in place. Pristine Enter dismisses it without moving the viewport.
-Escape cancels the edit and focuses the indicator before docked Flow can
-handle Escape, including when focus moved from the field into the PDF. Modal
-Flow and the outline retain their existing keyboard scopes.
+viewport in place. Pristine Enter dismisses the navigator without moving the
+viewport. Escape cancels the edit and returns focus to the indicator before
+docked Flow can handle Escape, including when focus moved from the field into
+the PDF. Modal Flow and the outline retain their existing keyboard scopes.
 
 When a clamp or a non-scrollable viewport prevents alignment with the reading
 line, an explicitly selected page remains current while its nonzero-height
@@ -476,37 +490,49 @@ is reachable without scrolling the outer document.
 
 Use the [Seoul builder guide](../../../docs/dev-guide.md#remote-rust-builds)
 and the [Linux workflow](../../../.github/workflows/linux-rust-check.yml).
-Stage frontend assets from the candidate with
-`node scripts/stage-tinymist-assets.mjs` and build the Linux engine on the
-builder. Reuse a cached engine only when the Linux input digest from
-`scripts/engine-input-hash.py` matches and the binary, embedded frontend and
-Reader runtime are verified against the candidate. Record full source and
+The fixture is two-host: the Seoul builder runs the Linux engine, the Python
+Reader fixture and the seeded Typst package cache, while the Mac runs
+Chromium/Playwright. Stage frontend assets from the candidate on the builder
+with `node scripts/stage-tinymist-assets.mjs`, then build the Linux engine with
+`lagrangian-builder cargo <worktree> -- build --locked --bin tinymist`.
+`$engine` is the resulting Linux x86-64 `tinymist` binary copied back from the
+builder's shared `CARGO_TARGET_DIR` (`/opt/lagrangian-target/debug/tinymist`),
+not a local macOS build. Reuse a cached engine only when the Linux input digest
+from `scripts/engine-input-hash.py` matches and the binary, embedded frontend
+and Reader runtime are verified against the candidate. Record full source and
 artifact digests with the browser fixture revision and results.
 
-Copy the offline cache seed `preview/tiptoe/0.4.0` from the previous isolated
-fixture package cache into a fresh fixture cache, or provision that package
-in a fresh Typst package cache before running offline. Set
-`TYPST_PACKAGE_CACHE_PATH` to the seeded cache. Run the Flow backend on the
-engine host with
+The fixture also needs the offline Typst package `preview/tiptoe/0.4.0`. Seed a
+fresh cache by copying the `preview/tiptoe/0.4.0` directory from the previous
+isolated fixture package cache, or provision that exact version once while
+online, and verify the seeded cache contains `preview/tiptoe/0.4.0/typst.toml`.
+Set `TYPST_PACKAGE_CACHE_PATH` to that fresh cache root on the engine host,
+never the user's live package cache, before running offline.
+
+Run the Flow backend on the engine host with
 `PYTHONPATH=tools/flow-reader python3 -B tests/preview/paged-flow-fixture.py "$engine"`.
 It creates independent temporary projects and reports the Reader and direct
-engine ports on its first output line. Use the Reader origin and
-`PAGED_FLOW_ORIGIN=http://127.0.0.1:<port> node tests/preview/paged-flow-browser.mjs`.
-The browser can connect through a loopback forward preserving the port.
-Check two-section jumps and reverse tracking, stale replies over theme change
-and disconnect, and Flow withholding for `/p/mismatch/`, `/p/absent/`,
-`/p/stale/` and `/p/unregistered/`.
+engine ports on its first output line. Forward those ports to the Mac on the
+same loopback ports, for example
+`ssh -N -L <reader>:127.0.0.1:<reader> -L <engine>:127.0.0.1:<engine> builder@<builder>`,
+then run
+`PAGED_FLOW_ORIGIN=http://127.0.0.1:<reader> node tests/preview/paged-flow-browser.mjs`
+on the Mac. Check two-section jumps and reverse tracking, stale replies over
+theme change and disconnect, and Flow withholding for `/p/mismatch/`,
+`/p/absent/`, `/p/stale/` and `/p/unregistered/`.
 
 For chrome, copy `tests/preview/fixtures/paged-chrome.typ` to a temporary project
-and start `"$engine" preview paged-chrome.typ --root "$fixture_dir" --no-open
---follow-system-theme --data-plane-host=127.0.0.1:0 --control-plane-host=127.0.0.1:0`
-from that directory. Set `PAGED_CHROME_ENGINE_ORIGIN` to the printed data plane
-and `PAGED_CHROME_FIXTURE_PATH` to the writable copy, then run
-`node tests/preview/paged-chrome-browser.mjs`. This driver runs on the engine
-host or shares write access to that watched file so it can edit it and verify
-focus recovery. Both scripts accept `PLAYWRIGHT_MODULE` and `CHROME_BIN` and
-can capture both themes with their `PAGED_FLOW_SCREENSHOTS` or
-`PAGED_CHROME_SCREENSHOTS` setting.
+on the engine host and start `"$engine" preview paged-chrome.typ --root
+"$fixture_dir" --no-open --follow-system-theme
+--data-plane-host=127.0.0.1:0 --control-plane-host=127.0.0.1:0` from that
+directory. Forward the printed data plane port to the Mac and set
+`PAGED_CHROME_ENGINE_ORIGIN` to the forwarded loopback origin. Expose the
+writable fixture copy at a local path, for example with an SSHFS mount of the
+builder fixture directory, and set `PAGED_CHROME_FIXTURE_PATH` to that path so
+the locally running driver can edit the watched file and verify focus recovery.
+Then run `node tests/preview/paged-chrome-browser.mjs` on the Mac. Both scripts
+accept `PLAYWRIGHT_MODULE` and `CHROME_BIN` and can capture both themes with
+their `PAGED_FLOW_SCREENSHOTS` or `PAGED_CHROME_SCREENSHOTS` setting.
 
 The external reviewer must use the final bound revision. Open and dismiss
 the outline with keyboard focus, jump to a bookmark and inspect heading and
@@ -545,16 +571,16 @@ results before PR integration.
   geometry records show scrollport bottoms of 800, 900 and 760 CSS pixels in
   the corresponding viewports. The native binding for that packet is recorded
   in the manifest history.
-- The historical Phase 6 Seoul builder and Chromium checks ran in
-  `run-20261205-pgr-proof-0db255e8` before the source commits. The 2,102 tracked
-  engine inputs matched the checkpoint by Git blob and mode. The Linux x86-64
-  digest was `569eb4a42755f203bbf6aede646be4f1b98b2f62562891590bc5e6974194fe2d`
+- The historical Phase 6 pre-fix builder and Chromium checkpoint ran in
+  `run-20261205-pgr-proof-0db255e8` at
+  `0db255e86075d064a4c38322d0ec004942ed0ef5`, before the descriptor-close
+  commit. The 2,102 tracked engine inputs matched that checkpoint by Git blob
+  and mode. The Linux x86-64 input digest was
+  `569eb4a42755f203bbf6aede646be4f1b98b2f62562891590bc5e6974194fe2d`
   on both checkouts. The 754 additional tracked Reader runtime and fixture
-  files matched at that checkpoint. The subsequent descriptor-close fix
-  affects `read_bounded_input` in `flow_reader/compiler/inputs.py` and adds a
-  regression for rejecting directory inputs. All 11 paged Flow Python tests
-  passed after that fix. The compiler and embedded frontend inputs still match
-  the builder. The engine SHA-256 was
+  files matched at that checkpoint. Ten paged Flow Python tests passed at the
+  checkpoint, and the compiler and embedded frontend inputs matched the builder
+  for that commit. The engine SHA-256 was
   `657b30689688ef1b751d5ea426a9324af1251a34b2488ab981e60b79bdbc5038`
   and the embedded HTML SHA-256 was
   `c2bb1e6425f41cba4817e7c6fc1b774b859db9a8cf4d4c6c3b6a5ba4faad28d1`.
@@ -564,20 +590,44 @@ results before PR integration.
   and 37 tests respectively. The two TypeScript checks, Reader lint and
   architecture checks passed. The local Python run passed 48 of 78 tests
   with 30 optional skips, including a skipped live resident parity test.
-  The paged Flow module passed all 10 tests.
+- The subsequent descriptor-close commit
+  `141653c32c693af727a7189d24a7c85ec0870b19` changed `read_bounded_input` in
+  `flow_reader/compiler/inputs.py` and added the directory-input regression to
+  `tools/flow-reader/tests/test_paged_flow.py`. All 11 paged Flow Python tests
+  passed after that commit. Builder-input parity was established for the Phase 6
+  pre-fix commit only and was not re-established for the descriptor-close
+  commit.
 - The EGM audit of `0db255e86075d064a4c38322d0ec004942ed0ef5` reported two
   blockers on evidence attribution and file scope, eight major findings and
-  three nits. Phase 6 addresses those findings with revision-specific evidence,
+  three nits. Phase 6 addressed those findings with revision-specific evidence,
   the scope inventory, and the protocol, implementation and fixture details
-  above. A fresh EGM audit and independent review, isolated testing and
-  external GUI acceptance for the final bound revision remain open in
-  [tasks.md](tasks.md).
+  above.
 - The two accepted checkpoint reviews independently checked
-  `885ca13b7d620b517f8b80d0cf7c681f6251c424`. Their findings cover path
+  `885ca13b7d620b517f8b80d0cf7c681f6251c424`. Their findings covered path
   attribution, raw byte proof, scan races and metadata bounds, failed render
   recovery, old peers and Flow request cleanup. Implementation and regression
   sources for those corrections are fixed at
   `b92565706b39a22780bbe70af3613aa3b8aa0829`. The earlier builder and Chromium
-  results remain evidence for the inputs identified above. Independent review,
-  isolated acceptance testing, EGM and external GUI acceptance for the final
-  native delivery revision remain open.
+  results remain evidence only for the commits and inputs identified above.
+- The Phase 8 revision ledger records:
+  - `666a69dd6f14b186284980fc638dc8521ed9ffa3`, which documented the paged Flow
+    review follow-up in OpenSpec.
+  - `85518064c707ce8943ab09fa357210642799d37c`, which bound that review
+    follow-up in native delivery.
+  - `564ae57643b4b0bbbd09c4e187589e398d19c096`, which ordered the paged Flow
+    proof keys as UTF-8 strings under edition-2021 matching and added the shared
+    golden-vector regression.
+  - `a853534f85d83c332e0a57fc3cce10fbb35173b7`, which updated the reader
+    architecture source and its generated Markdown.
+  - `db6626cdeb71c7c4b609de341f74b80b27d6dd40`, which recorded the UTF-8 proof
+    ordering and edition-2021 fix in OpenSpec.
+  - `3a77fa4ae82021dffb5d0998f65dbd3a769a0266`, which bound the UTF-8 proof fix,
+    architecture docs and OpenSpec in native delivery.
+  - `run-20261207-pgr-flow-utf8-fix-v4`, which completed (`DONE`) on
+    `564ae57643b4b0bbbd09c4e187589e398d19c096`.
+  The earlier Linux and Chromium runs above are invalidated for the current
+  candidate by Phase 7 and Phase 8 edits; they remain historical evidence only
+  for the commits they name.
+- The remaining open gates for the current candidate are a fresh EGM audit,
+  independent review, isolated acceptance testing and external GUI acceptance;
+  [tasks.md](tasks.md) tracks them.
