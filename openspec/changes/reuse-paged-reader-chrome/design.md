@@ -105,7 +105,8 @@ artifacts and evidence.
 
 **Compiler evidence**
 
-- **Resident engine** — a `flow-engine` process that serves the resident
+- **Resident engine** — a `flow-engine` process (the packaged/installed runtime
+  binary name of the compiled `tinymist` executable) that serves the resident
   `reader-compile-v1` protocol and the one-shot HTML audit route, as opposed to
   a per-request CLI compiler.
 - **`compile-and-audit`** — one request that compiles HTML and audits the
@@ -132,8 +133,12 @@ artifacts and evidence.
   from the CLI compiler or a staged source-highlight compile; they may lack
   authoritative input evidence.
 - **Compiler and directory signature** — the accepted compiler identity plus
-  the directory metadata (device, inode, change time, modification time) that
-  the freshness scan rechecks.
+  the directory metadata that the freshness scan rechecks: `source_signature()`
+  records executables by 5-tuple `(st_dev, st_ino, st_ctime_ns, st_mtime_ns, st_size)`,
+  directories by SHA-256 of sorted entry names excluding `.DS_Store`, and
+  non-executable files by `(st_mtime_ns, st_size)`, while `MetadataBudget.recheck()`
+  validates opened directories by `(st_dev, st_ino)` and remembered entries by the
+  full 5-tuple including `st_size`.
 - **Synthetic snapshot** — a snapshot not backed by observed file reads, such
   as an in-memory test input; it cannot prove Flow inputs.
 - **Managed workspace, managed registry and mounted HTML peer** — the managed
@@ -293,9 +298,13 @@ producer, consumer and delivery changes before its exit checks.
 | 8. Committed review follow-up | Capture canonical ownership while reading the compiler bytes, order proof keys as UTF-8 strings with edition-2021 nested `if let` matching, batch Flow requests and connect pending jumps to the current reading action. Share HTTP request cleanup and preserve historical delivery hashes. | Exercise same-byte alias retargeting before frame preparation, watcher-supplied bytes, unavailable ownership, sibling-prefix UTF-8 proof ordering against a shared golden vector, a UTF-8 envelope over the WebSocket limit, and delayed replies after newer document movement. Update `docs/tinymist/dev/reader-architecture.typ` for the revised Flow proof and request-cleanup ownership, regenerate `docs/tinymist/dev/reader-architecture.md` with `node scripts/link-docs.mjs`, and gate the generated Markdown with `node scripts/link-docs.mjs --check`. Bind product, regression and OpenSpec blobs in native delivery. Phase 8 is the current candidate. |
 
 Run these focused verification commands from the repository root. The Rust
-commands run on the Seoul builder; the Python, Node, OpenSpec and documentation
-commands run locally. The OpenSpec CLI must be on `PATH`; on this workstation it
-is installed at `/opt/homebrew/bin/openspec`.
+commands run on the Seoul builder (where `<worktree>` is the local Git worktree
+path; see [remote Rust builds](../../../docs/dev-guide.md#remote-rust-builds)
+and [Fixture setup and acceptance](#fixture-setup-and-acceptance) for
+`lagrangian-builder sync`, `yarn install --frozen-lockfile`, and
+`node scripts/stage-tinymist-assets.mjs`); the Python, Node, OpenSpec and
+documentation commands run locally. The OpenSpec CLI must be on `PATH`; on this
+workstation it is installed at `/opt/homebrew/bin/openspec`.
 
 ```sh
 # Python Reader and native delivery
@@ -452,13 +461,16 @@ to the audited response. The producer reads the VFS byte entries used by
 parsed sources and binary reads while temporary shadows are still mapped.
 Resident cached bytes therefore remain visible in the evidence even when a
 package on disk changed with the same size and mtime. The generated resident
-entry wrapper is excluded. Configured font evidence comes from loaded resolver
-faces whose metadata agrees with the indexed face; the pass leaves unobserved
-faces unloaded. The evidence collector fails closed: when `font_roots` is
-non-empty and either `resolver.len() > 1024` or any face under a font root has
-an uninitialized slot, `collect_input_evidence` returns `None` and withholds the
-entire `inputEvidence` payload
-(`crates/tinymist-cli/src/cmd/reader_compile.rs`). Source and font evidence
+entry wrapper is excluded. Configured font evidence comes from loaded resolver faces whose metadata agrees
+with the indexed face; the pass leaves unobserved faces (faces outside the
+compile's required set) unloaded. Here `font_roots` are the configured external
+font directories/files, and an uninitialized resolver slot is a slot registered
+for a face under `font_roots` whose bytes were not initialized in the resolver
+(distinct from unobserved faces outside the compile's required set). The
+evidence collector fails closed: when `font_roots` is non-empty and either
+`resolver.len() > 1024` or any face under a font root has an uninitialized slot,
+`collect_input_evidence` returns `None` and withholds the entire
+`inputEvidence` payload (`crates/tinymist-cli/src/cmd/reader_compile.rs`). Source and font evidence
 share a 1,024-file and 32 MiB budget. Paths are limited to 4,096 UTF-8 bytes
 each and 1 MiB total on this optional wire response.
 
