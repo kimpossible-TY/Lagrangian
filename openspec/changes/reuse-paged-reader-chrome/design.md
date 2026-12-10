@@ -194,9 +194,15 @@ to produce the accepted HTML. It does not hash the accepted HTML bytes; the
 content gate binds those bytes. The `v1:` common project proof is
 SipHash-1-3-128 over the managed workspace and entry plus the shared authored
 inputs, ordered by ascending UTF-8 path. The `v1:` digest covers the input
-subset that both compilers share, and Flow is exposed only when that proof
-matches the accepted HTML peer selected by preview ID in the managed registry
-and validated against its `v2:` snapshot. Labeled targets may resolve
+subset that both compilers share. On the Reader host, the HTML peer's `v1:`
+proof is computed by `accepted_paged_inputs` in
+`tools/flow-reader/flow_reader/services/paged_flow.py`, which
+`tools/flow-reader/flow_reader/server/state.py` invokes after content
+acceptance: it hashes the accepted workspace and input file bytes it re-read and
+verified against the `v2:` HTML input fingerprint, never a separate disk read
+and never the HTML compiler's own projection. Flow is exposed only when that
+proof matches the accepted HTML peer selected by preview ID in the managed
+registry and validated against its `v2:` snapshot. Labeled targets may resolve
 without a per-file digest, including from an older extractor; unlabeled targets
 additionally require the extractor's per-file digest. The response's
 `flowToken` binds the loaded Flow file, and the drawer rechecks that it is still
@@ -206,10 +212,12 @@ Four HTML wrapper directories are excluded from the common proof because they
 are compiler-injected presentation packages the paged engine does not consume:
 `packages/local/flow-reader/0.1.0`, `packages/local/flow-inputs/0.1.0` and
 `packages/preview/mannot/0.4.0` under the Reader runtime, plus
-`preview/tiptoe/0.4.0` under the Typst package cache. They remain bound by the
-`v2:` fingerprint, so the exclusion narrows the shared proof without weakening
-HTML freshness. Project-local paths and other HTML dependencies still
-participate.
+`preview/tiptoe/0.4.0` under the Typst package cache. `paged_flow.py` holds
+that exclusion list: it drops a record only when the path is outside the
+project root and inside one of those four directories, so every other accepted
+input file enters the stream. They remain bound by the `v2:` fingerprint, so
+the exclusion narrows the shared proof without weakening HTML freshness.
+Project-local paths and other HTML dependencies still participate.
 
 The `v2:` fingerprint has one exact form, owned by
 `tools/flow-reader/flow_reader/compiler/inputs.py`
@@ -380,7 +388,16 @@ exact rules on every `sourceProvenance.ownerCorrections` record
   `baselineRevision` -> `baseRevision` -> `revision` -> `HEAD` ancestry and
   chain from the preceding record via `ancestor(previous, baseRevision)` (with
   `previous` starting at `baselineRevision` before `FIXED_APPLICATION_SOURCES`
-  and at `FIXED_APPLICATION_SOURCES['revision']` after it).
+  and at `FIXED_APPLICATION_SOURCES['revision']` after it). `baselineRevision`
+  is the `sourceProvenance.baselineRevision` field in
+  `tools/flow-reader/native/runtime/backend-delivery.json`: the reviewed
+  revision that every record chain must start from and that the validator
+  compares against its own baseline. `FIXED_APPLICATION_SOURCES` is the frozen
+  source-path list in `scripts/stage-native-reader-delivery.py` (its
+  `baseRevision`, `revision` and `files` records) that pins the reviewed
+  application bytes. `split_delivery=True` is the same script's mode for
+  post-`FIXED_APPLICATION_SOURCES` records, where delivery-owned paths are
+  committed separately from product/OpenSpec commits.
 - **Exact `files` inventory excluding `DELIVERY_SOURCE_PATHS`.** For
   post-`FIXED_APPLICATION_SOURCES` records (`split_delivery=True`), `files` must
   be non-empty and its set of `path` entries must equal
@@ -390,7 +407,7 @@ exact rules on every `sourceProvenance.ownerCorrections` record
   `tests/flow-app/test_native_source_binding.py`, `.github/workflows/flow-engine.yml`,
   `AGENTS.md`, `apps/macos/sources.json`, the delivery docs and OpenSpec files,
   and the delivery scripts and tests). A delivery-owned path is never listed in
-  `ownerCorrections`; it is bound directly against `HEAD`.
+  `ownerCorrections[*].files`; it is bound directly against `HEAD`.
 - **Per-file digest schema.** Each `files` item must have exact keys
   `{path, baseSHA256, sha256}` with unique `path`, where `baseSHA256` is the
   blob SHA-256 at `baseRevision` (or `null` when added) and `sha256` is the blob
@@ -409,11 +426,15 @@ yet bound. Re-bind them in a two-step commit sequence:
 2. Edit `tools/flow-reader/native/runtime/backend-delivery.json` manually
    (leaving all fields outside `sourceProvenance.ownerCorrections` and all
    existing records untouched) to append one collapsed documentation correction:
-   set `baseRevision` to `"db6626cdeb71c7c4b609de341f74b80b27d6dd40"` and
+   set `baseRevision` to `"3a77fa4ae82021dffb5d0998f65dbd3a769a0266"` and
    `revision` to `"<head_openspec_sha>"`, and list one
    `{path, baseSHA256, sha256}` object for every path in
-   `git diff --no-renames --name-only db6626cdeb71c7c4b609de341f74b80b27d6dd40 <head_openspec_sha>`
+   `git diff --no-renames --name-only 3a77fa4ae82021dffb5d0998f65dbd3a769a0266 <head_openspec_sha>`
    (with `null` for `baseSHA256` on additions or `sha256` on deletions).
+   `DELIVERY_SOURCE_PATHS` are excluded from `ownerCorrections[*].files`: no
+   delivery-owned path is listed in the record, so the listed inventory is the
+   range diff minus those 27 paths, and any delivery-owned path the range does
+   change is bound directly against `HEAD` instead of appearing in the record.
    Collapsing is allowed only when every commit in the range changes paths
    solely under `openspec/changes/reuse-paged-reader-chrome/` (excluding
    `DELIVERY_SOURCE_PATHS`); any commit that also changes deliverable sources
@@ -589,6 +610,11 @@ versioned HTML input fingerprint. Bounded publication and endpoint freshness
 scans derive that fingerprint through the same owner. The content gate binds
 the accepted HTML artifact, and publication stores the verified `v2:`
 `pagedInputFingerprint` in snapshot metadata only after that proof succeeds.
+The Reader host then derives the HTML peer's `v1:` common proof from those same
+accepted input bytes through `accepted_paged_inputs`
+(`tools/flow-reader/flow_reader/services/paged_flow.py`), so the shared proof is
+anchored to the `v2:`-verified bytes rather than to a second read of the
+workspace.
 A legacy snapshot without this fingerprint, or with the earlier disk-only form,
 can still restore HTML, but a fresh evidence-bearing compile is required to
 regain Flow. Older engines use ordinary fused HTML compilation. CLI and staged
@@ -628,8 +654,13 @@ stream is limited to 8 MiB and 512 files. Hash with zero-key SipHash-1-3-128 and
 render as `v1:` followed by 32 lowercase hex digits, high half first: the first
 16 digits are the second finalization lane (the most significant half of the
 `u128`), the last 16 are the first lane, each zero-padded to 16 digits with no
-byte swap. Both compilers use cached raw VFS bytes, including BOMs, line endings
-and binary reads of `.typ` or other inputs. The shared sibling-prefix vector uses
+byte swap. The two implementations share this byte stream, ordering and
+rendering, but not the byte source: the paged preview engine
+(`crates/tinymist/src/tool/preview/flow.rs`) hashes cached raw VFS bytes,
+including BOMs, line endings and binary reads of `.typ` or other inputs, while
+the Reader host (`tools/flow-reader/flow_reader/services/paged_flow.py`) hashes
+the accepted input bytes it re-read and verified against the `v2:` HTML input
+fingerprint. The shared sibling-prefix vector uses
 workspace `/workspace`, entry `/workspace/main.typ` with UTF-8 bytes
 `#include "ch1/fig.typ"\n#include "ch1.typ"\n`, `/workspace/ch1/fig.typ` with
 `= Figure\n`, and `/workspace/ch1.typ` with `= Chapter 1\n`: ascending UTF-8
@@ -679,7 +710,7 @@ same canonical UTF-8 key: an insert that replaces an existing entry returns
 `None` instead of silently aliasing one file's evidence. Only parsed sources
 resolving to `WorkspaceResolution::Workspace(_)` are retained in the
 workspace-relative resolver map for line and span lookups. The proof-key
-ordering and its shared golden vector are cross-language contracts verified in
+ordering and its shared golden vector are cross-language contracts tested in
 `crates/tinymist/src/tool/preview/flow.rs` and
 `tools/flow-reader/tests/test_paged_flow.py`. `crates/tinymist` targets Rust
 edition 2021, which has no let-chains, so the proof-key loop writes its
@@ -697,7 +728,11 @@ enforces, in order: method other than `GET` or `HEAD` (405); repeated or foreign
 or non-zero `Content-Length` body (400); and an exhausted concurrency slot or
 closed proxy (503). Only then does the `/__reader_paged_flow__` branch run,
 rejecting a missing or ambiguous `flow_peer`, a WebSocket upgrade, an invalid
-`proof=v1:[a-f0-9]{32}` query, or an unavailable/foreign proof with 404.
+`proof=v1:[a-f0-9]{32}` query, or an unavailable/foreign proof with 404. That
+proof string is the one `accepted_paged_inputs`
+(`tools/flow-reader/flow_reader/services/paged_flow.py`) derived on the Reader
+host from the `v2:`-verified accepted input bytes with the four HTML wrapper
+directories excluded; the proxy never recomputes it from a fresh disk read.
 `server/routing.py` resolves the preview route, computes the unique or ambiguous
 mounted peer, and delegates `/p/<preview-id>/*` to the proxy. The managed
 registry must associate that preview ID with exactly one mounted HTML peer. A
