@@ -7526,6 +7526,143 @@
             "sha256": "342a4266e007833a615436681d8fe1e86fd9b103b2667b99b1e0b9a9f6cf5632"
           }
         ]
+      },
+      {
+        "revision": "56a848fb721f34e0a40181de7e3661eebcf4cb5b",
+        "baseRevision": "3a77fa4ae82021dffb5d0998f65dbd3a769a0266",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "f6624a92f516529b53fa95e655e6a9e0da154073c5fa6191276d1b3bf948257b",
+            "sha256": "b8ba62721e27ec63fdf22fdfc354476914ba602854d76105ecd3c279d722318a"
+          },
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/scope.md",
+            "baseSHA256": "303135a1390367c5e2c1e169305055bbe55b18a0c0d5fda792715c82aa9288f7",
+            "sha256": "8db99e5b418c6ecb4ac336cc7d42dfca9689354714664334202ba722977a22e2"
+          }
+        ]
+      },
+      {
+        "revision": "69ba2d0582bd852ef60252f948a40a539220fcc6",
+        "baseRevision": "56a848fb721f34e0a40181de7e3661eebcf4cb5b",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "b8ba62721e27ec63fdf22fdfc354476914ba602854d76105ecd3c279d722318a",
+            "sha256": "61d5a38d39e2f19e13b40499102dcf250aeed9c365650e7d4c3424defda90706"
+          }
+        ]
+      },
+      {
+        "revision": "a2ea8a85e3daf20de9c552ce16a58c7b24944467",
+        "baseRevision": "69ba2d0582bd852ef60252f948a40a539220fcc6",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "61d5a38d39e2f19e13b40499102dcf250aeed9c365650e7d4c3424defda90706",
+            "sha256": "2d4cc28a877a80415f56fb3d0755675453bbfde24fce056cb5cef30cde2dff38"
+          }
+        ]
+      },
+      {
+        "revision": "53dc40a15a497fca95d5a386100a0840268fe4c3",
+        "baseRevision": "a2ea8a85e3daf20de9c552ce16a58c7b24944467",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "2d4cc28a877a80415f56fb3d0755675453bbfde24fce056cb5cef30cde2dff38",
+            "sha256": "df229557d3d370ecc3e84d19189b2ea4e148d8a01da4a2c7a140222902b8854b"
+          }
+        ]
+      },
+      {
+        "revision": "c63d7b5209f4713f7fe58adec6502ba93d83d577",
+        "baseRevision": "53dc40a15a497fca95d5a386100a0840268fe4c3",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "df229557d3d370ecc3e84d19189b2ea4e148d8a01da4a2c7a140222902b8854b",
+            "sha256": "9e2420ae30cd36820187fef3fa01554470400aa14b2272189875869c5c867f86"
+          }
+        ]
+      },
+      {
+        "revision": "42233f948c648113823f264ebec512c2200b7a65",
+        "baseRevision": "c63d7b5209f4713f7fe58adec6502ba93d83d577",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "9e2420ae30cd36820187fef3fa01554470400aa14b2272189875869c5c867f86",
+            "sha256": "be380db5710d5f0cb4f6f25559a48d3448fc6ce6869ebc8a6733d2ab01c154c3"
+          }
+        ]
+      },
+      {
+        "revision": "7dec39e0847892f2445b741b2e129690dab7fbda",
+        "baseRevision": "42233f948c648113823f264ebec512c2200b7a65",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "be380db5710d5f0cb4f6f25559a48d3448fc6ce6869ebc8a6733d2ab01c154c3",
+            "sha256": "c7ed3803667d442124e05f5bd15f43b599a70cf3bb1618d09f48614125a2cc53"
+          }
+        ]
+      },
+      {
+        "revision": "df04a516d1357260ef048337dfff404647b75e7f",
+        "baseRevision": "7dec39e0847892f2445b741b2e129690dab7fbda",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "c7ed3803667d442124e05f5bd15f43b599a70cf3bb1618d09f48614125a2cc53",
+            "sha256": "f5ef657c9171f9569feffb92db800895c5e7a323224f8e0a6c3163247ca4bb38"
+          }
+        ]
+      },
+      {
+        "revision": "99f84c9b6489c7984b9f1bf5fd9c199035d8c03f",
+        "baseRevision": "df04a516d1357260ef048337dfff404647b75e7f",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "f5ef657c9171f9569feffb92db800895c5e7a323224f8e0a6c3163247ca4bb38",
+            "sha256": "abfb7c559bee72922843f2835035d343cfebf6e34adb3d0d0becbecde759aef8"
+          }
+        ]
+      },
+      {
+        "revision": "ca8ef1b4083ef7aa94edeb25a53ec7d41170f301",
+        "baseRevision": "99f84c9b6489c7984b9f1bf5fd9c199035d8c03f",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "abfb7c559bee72922843f2835035d343cfebf6e34adb3d0d0becbecde759aef8",
+            "sha256": "30817ea0995145a51fc3a1de99d044252d566974e4cae102288e39362672d029"
+          }
+        ]
+      },
+      {
+        "revision": "2ab7ed6fd53b6137b8ba91e78a1368779b5b4ee0",
+        "baseRevision": "ca8ef1b4083ef7aa94edeb25a53ec7d41170f301",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "30817ea0995145a51fc3a1de99d044252d566974e4cae102288e39362672d029",
+            "sha256": "053651eaf20b51fd766f72f9fe9450568fc9dd3119845da29393d0bc7175daed"
+          }
+        ]
+      },
+      {
+        "revision": "72a58e5773e2140700a874ef96f7c2c05e24999d",
+        "baseRevision": "2ab7ed6fd53b6137b8ba91e78a1368779b5b4ee0",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "053651eaf20b51fd766f72f9fe9450568fc9dd3119845da29393d0bc7175daed",
+            "sha256": "a4e14c68c5b9d1060b990bbce152c269dd74eda891a52c6641e09dc28b7a81ba"
+          }
+        ]
       }
     ]
   }
