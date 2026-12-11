@@ -101,9 +101,9 @@ it("batches valid target JSON at the UTF-8 envelope cap and preserves result ord
   const utf8 = new TextEncoder();
   const limit = 256 * 1024;
   const targets = Array.from({ length: 255 }, (_, i) => ({
-    file: "\u0001".repeat(123) + "가".repeat(126) + ".typ",
+    file: "\u0001".repeat(75) + "가".repeat(143) + ".typ",
     lines: [i + 1, i + 1],
-    label: '"'.repeat(120) + "한".repeat(45),
+    label: '"'.repeat(30) + "한".repeat(75),
   }));
   const whole = JSON.stringify({ ...identity, request: 1, targets });
   expect(whole.length).toBeLessThan(limit);
