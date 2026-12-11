@@ -1492,6 +1492,8 @@ mod tests {
         let base = temp_workspace("raw-input-evidence");
         let root = base.join("root");
         fs::create_dir_all(&root).unwrap();
+        let packages = base.join("packages");
+        fs::create_dir_all(&packages).unwrap();
         let main = root.join("main.typ");
         let binary = root.join("binary.typ");
         let source = b"\xef\xbb\xbf#let data = read(\"binary.typ\", encoding: none)\n#data.len()";
@@ -1501,6 +1503,7 @@ mod tests {
         let request = serde_json::json!({
             "op": "compile-and-audit-input-evidence",
             "root": root,
+            "packagePath": packages,
             "target": "html",
             "source": "#include \"/main.typ\"",
             "normalizedOutputPath": base.join("out/doc.html"),
