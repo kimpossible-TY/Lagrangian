@@ -131,6 +131,17 @@ EXTRACTED_SVG_LAYOUT = '502c9375a97ee1e7e9e8085e370a3ec7bebe1512'
 COMPILER_DARWIN_EXIT = '269f0cf63fa76994589f0b8e7714b686132f929b'
 RETIRE_READER_DEVICE_COMPILER = '0152ab9adfe4bca6da8b6133e4029edf93db807f'
 READER_FLOW_DRAWER = '7682c681f2bc9bccb49c573aa243d5c67abf7b74'
+# Settings merge registrations live in sibling feature and main-line chains; a
+# main descendant keeps the main record even though the feature registration is
+# also an ancestor, while feature-only descendants keep the feature record.
+CMT82_FEATURE_REGISTRATION = '2740c0bf13f7fd97acafbd01b296ee09ff6d0cce'
+CMT82_FEATURE_MERGE = '3904c7c53a2fda85cc283eb0e312a94fe28cc032'
+CMT82_FEATURE = 'f30fb198fcd1888b5d6dfd74e035d3077d7f63ac'
+CMT82_MAIN_REGISTRATION = '0f39146dfa9378bf6ba64e19ab01fd65820027bb'
+CMT82_MAIN_MERGE = '50309f1eea5f177717b7dba3f2625aeeae2727f3'
+# A later main-line head that descends from both registrations; the feature
+# registration must not add a second required record there.
+CMT82_MAIN_DESCENDANT = '1d776ea38aa1a372e26f7344fe4f434deba250fb'
 spec = importlib.util.spec_from_file_location('native_source_binding', ROOT/'scripts/stage-native-reader-delivery.py')
 owner = importlib.util.module_from_spec(spec); spec.loader.exec_module(owner)
 
@@ -467,6 +478,72 @@ class FixedSourceBinding(unittest.TestCase):
             'files':[{'path':name,'baseSHA256':None,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}]}))
         m=self.binding();self.assertEqual(m['files'][name],hashlib.sha256(path.read_bytes()).hexdigest())
         self.assertIsNone(m['ownerCorrections'][-1]['files'][0]['baseSHA256'])
+
+    def test_cmt82_settings_registration_scope_selects_exact_chain(self):
+        # A main-line descendant keeps the consolidated 50309f1e record even
+        # though the feature registration is also an ancestor; a feature-only
+        # descendant keeps the feature 3904c7c5 record.
+        for tip, required, absent, both in (
+                (CMT82_MAIN_REGISTRATION, (CMT82_MAIN_MERGE,), (CMT82_FEATURE_MERGE,), True),
+                (CMT82_MAIN_DESCENDANT, (CMT82_MAIN_MERGE,), (CMT82_FEATURE_MERGE,), True),
+                (CMT82_FEATURE, (CMT82_FEATURE_MERGE,), (CMT82_MAIN_MERGE,), False)):
+            with self.subTest(tip=tip):
+                self.setUp()
+                self.git('checkout','--quiet',tip)
+                self.git('merge-base','--is-ancestor',CMT82_FEATURE_REGISTRATION,tip)
+                if both:
+                    self.git('merge-base','--is-ancestor',CMT82_MAIN_REGISTRATION,tip)
+                else:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        self.git('merge-base','--is-ancestor',CMT82_MAIN_REGISTRATION,tip)
+                revisions=[c['revision'] for c in self.binding()['ownerCorrections']]
+                for revision in required:
+                    self.assertIn(revision,revisions)
+                for revision in absent:
+                    self.assertNotIn(revision,revisions)
+
+    def test_cmt82_settings_registration_rejects_missing_and_altered_records(self):
+        # Deleting or tampering with the full immutable record in either chain
+        # fails closed before later correction application.
+        for tip, merge in ((CMT82_MAIN_REGISTRATION, CMT82_MAIN_MERGE),
+                           (CMT82_MAIN_DESCENDANT, CMT82_MAIN_MERGE),
+                           (CMT82_FEATURE, CMT82_FEATURE_MERGE)):
+            for kind in ('missing','digest'):
+                with self.subTest(tip=tip, kind=kind):
+                    self.setUp()
+                    self.git('checkout','--quiet',tip)
+                    before=json.loads((self.root/POLICY).read_text())['sourceProvenance']['ownerCorrections']
+                    record=next(c for c in before if c['revision']==merge)
+                    self.assertIn(record,before)
+                    self.assertIn(merge,[c['revision'] for c in self.binding()['ownerCorrections']])
+                    def change(m):
+                        current=next(c for c in m['ownerCorrections'] if c['revision']==merge)
+                        if kind=='missing':m['ownerCorrections'].remove(current)
+                        else:current['files'][0]['sha256']='0'*64
+                    self.metadata(change)
+                    with self.assertRaisesRegex(ValueError,
+                                                'ancestry-scoped owner correction missing: '+merge):
+                        self.binding()
+
+    def test_cmt82_settings_registration_preserves_historical_prefix_precedence(self):
+        # Historical chain validation still reports drift before either chain's
+        # ancestry-scoped inventory is consulted.
+        for tip in (CMT82_MAIN_DESCENDANT, CMT82_FEATURE):
+            with self.subTest(tip=tip):
+                self.setUp()
+                self.git('checkout','--quiet',tip)
+                self.metadata(lambda m:m.update(ownerCorrections=m['ownerCorrections'][:1]))
+                with self.assertRaisesRegex(ValueError,'unregistered source changes'):
+                    self.binding()
+
+    def test_cmt82_unrelated_current_main_needs_neither_legacy_record(self):
+        self.setUp()
+        for snapshot in (CMT82_FEATURE_REGISTRATION, CMT82_MAIN_REGISTRATION):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.git('merge-base','--is-ancestor',snapshot,self.fixed)
+        revisions=[c['revision'] for c in self.binding()['ownerCorrections']]
+        self.assertNotIn(CMT82_FEATURE_MERGE,revisions)
+        self.assertNotIn(CMT82_MAIN_MERGE,revisions)
 
 
 
