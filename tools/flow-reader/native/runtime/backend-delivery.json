@@ -7663,6 +7663,28 @@
             "sha256": "a4e14c68c5b9d1060b990bbce152c269dd74eda891a52c6641e09dc28b7a81ba"
           }
         ]
+      },
+      {
+        "revision": "a51c7840442d7164e0edf25e808bc1c178d5fe54",
+        "baseRevision": "5b2cdf809d1ad34a19b8afbaa944ccfbf315f09b",
+        "files": [
+          {
+            "path": "tools/typst-preview-frontend/src/features/chrome/paged-flow.test.ts",
+            "baseSHA256": "04c7af6d7393139112dec91357f6b2c98c8b2a9ab8dd16913a4963797c4a8431",
+            "sha256": "68b6fe43d24189777d93eb0cf28e7029dcfdcb8250dafd86e02f15354f74646d"
+          }
+        ]
+      },
+      {
+        "revision": "eb89ea66bc2fa4eecff6f53e1acbcd86a76994e6",
+        "baseRevision": "a51c7840442d7164e0edf25e808bc1c178d5fe54",
+        "files": [
+          {
+            "path": "crates/tinymist-cli/src/cmd/reader_compile.rs",
+            "baseSHA256": "6fba9cece2ebfcde4da2876a7d21305eadf43a3be6c7305c16ad9151dd952beb",
+            "sha256": "958dd9d0c1545a67a7f5573ce0c63aa20687f00162642ff26c121df8656f6d71"
+          }
+        ]
       }
     ]
   }
