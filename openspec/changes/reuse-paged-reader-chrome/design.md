@@ -97,12 +97,8 @@ artifacts and evidence.
   group of consecutive `proof_step` nodes and one such step. These UI terms are
   unrelated to the hash proofs below; unqualified "proof" in this design means
   a hash proof.
-- **Accepted HTML, world and graph** — accepted HTML is the content-gated
-  artifact published from a verified compile. The accepted world is the paged
-  preview engine's compiled Typst world backing the rendered paged artifact;
-  its `v1:` proof and resolver are matched against the accepted HTML peer. The
-  accepted graph is the canonical relative file set projected from the accepted
-  HTML and its evidence.
+- **Accepted HTML, world and graph** — see
+  [Accepted HTML world and graph](#accepted-html-world-and-graph).
 - **Semantic anchors** — DOM positions keyed by accepted block/section
   identity instead of page coordinates.
 - **Outline row identity and focus recovery** — a bookmark row keeps its
@@ -127,9 +123,7 @@ artifacts and evidence.
   their page position, and collapses duplicate carriers sharing that page and
   coordinates. Labeled targets instead resolve through a unique introspected
   label.
-- **flowToken** — the accepted Flow token, the first 16 lowercase hex digits
-  of the loaded Flow file's SHA-256 and the exact `^[a-f0-9]{16}$` form the
-  browser requires before activating a jump.
+- **flowToken** — see [flowToken](#flowtoken).
 - **sourceProof** — the host-supplied `v1:` SipHash-1-3-128 digest of one
   file's raw bytes that lets the engine check an unlabeled target against its
   retained bytes. Its exact construction is in
@@ -166,8 +160,7 @@ artifacts and evidence.
 - **Prepared packages and published paths** — prepared packages are the package
   overlays staged for compilation; published paths are the canonical paths
   exposed in the accepted graph and evidence.
-- **Content gate** — the HTML audit that accepts compiled bytes and binds the
-  accepted artifact to its input fingerprint.
+- **Content gate** — see [Content gate](#content-gate).
 - **Ordinary fused HTML compilation** — the resident `reader-compile-v1`
   `compile-and-audit` operation without the optional `inputEvidence` payload.
   The separate one-shot `flow-engine reader-html` audit is the non-resident HTML
@@ -276,6 +269,58 @@ is on, the resident Rust compiler reported that exact path as observed, and
 workspace root that differs from `canonical` is withheld: it is a workspace
 alias, and because the persisted graph holds canonical paths only, a later scan
 cannot attest to the alias.
+
+### Accepted HTML world and graph
+
+Accepted HTML is the content-gated artifact that `load_result`
+(`tools/flow-reader/flow_reader/server/state.py`) publishes from an accepted
+compile. The accepted world is the paged preview engine's compiled Typst world
+backing the rendered paged artifact; its `v1:` proof and resolver are matched
+against the accepted HTML peer. The accepted graph is the canonical relative
+file set projected from the accepted HTML and its evidence. `accepted_paged_inputs`
+(`tools/flow-reader/flow_reader/services/paged_flow.py`) builds that stream from
+the `v2:`-verified records, drops the four HTML wrapper packages and keeps every
+other file under the project root, package roots or package cache root.
+`PagedInputs.sources` is the Flow-addressable subset: workspace-relative POSIX
+keys for `.typ` files under the project root, each with the extractor digest and
+`v1:` source proof. External package files still enter the shared `v1:` stream
+but are not addressable Flow records. `paged_payload` resolves a record only
+through `inputs.sources.get(file)`, so a live filesystem alias, an absolute
+path, a wrapper package or any other path outside that subset has no target.
+
+### Content gate
+
+The content gate is the HTML acceptance policy owned by
+`tools/flow-reader/flow_reader/compiler/audit.py`. `audit_compiled_html`
+implements it for the Python path, and `_audit_artifact` uses the Rust kernel
+when available. It applies the single normalization (`normalize_content`) and
+structural audit (`audit_content`) to the compiled bytes, records unhandled
+compiler loss warnings, and clears `contentGatePassed` when either the audit or
+a loss warning fails. `load_result` accepts a publication only when
+`exitCode == 0` and (`contentGatePassed` or the explicit `allow_incomplete`
+development mode), and it stores the accepted document plus the `v2:` input
+fingerprint when Paged Flow is enabled and `accepted_paged_inputs` verifies that
+fingerprint. The gate therefore binds the published HTML bytes; it does not
+hash the compiler inputs. `paged_flow_payload` requires `contentGatePassed` at
+the initial proof check and again at the final currency check, so an incomplete
+publication can restore HTML but cannot expose Paged Flow.
+
+### flowToken
+
+`flowToken` is the accepted Flow token: the first 16 lowercase hex digits of
+the loaded Flow file's SHA-256, assigned by `ChapterFlowStore.refresh()`
+(`tools/flow-reader/flow_reader/services/chapter_flow.py`) when it reads a valid
+project-local Flow map. A response carries it beside `available`, `proof` and
+`files`. The browser accepts a payload only when `available` is truthy, `proof`
+echoes the connection identity, `files` is an array and `flowToken` matches
+`^[a-f0-9]{16}$`, and then rechecks the token in a second fetch before an
+activation commits (see
+[PagedFlow browser operational bounds](#pagedflow-browser-operational-bounds)).
+On the host, `ChapterFlowStore.current(token)` requires a non-`None` token equal
+to the current token and the Flow file version to equal the refresh stamp, so a
+replaced or deleted file invalidates it. `paged_flow_payload` uses that
+predicate in its final currency check, and a replacement token also discards
+position-indexed drawer focus.
 
 ## Browser and engine ownership
 
@@ -964,6 +1009,77 @@ the current Flow file token in lock order. The response includes `available`,
 `proof`, `flowToken` and projected `files`, with at most 512 file records,
 256 targets, node depth 24, and 1 MiB serialized JSON.
 
+### Accepted snapshot validator
+
+`load_result` computes `paged_inputs` only when the report passed the content
+gate and Paged Flow is enabled: it calls
+`accepted_paged_inputs(project, active_deps, source_stamp, paged_fingerprint)`,
+stores the returned `v2:` fingerprint as `snapshot["pagedInputFingerprint"]`,
+and publishes the returned `PagedInputs` object together with `revision`,
+`source_stamp`, `accepted_dependencies` and `accepted_inputs` under the
+publication lock. `PagedInputs` carries the accepted relative entry, the `v1:`
+proof, the `v2:` fingerprint and the per-file `(extractor digest, source proof)`
+map. The shared validator is `AcceptedSnapshot`
+(`tools/flow-reader/flow_reader/services/accepted_snapshot.py`), whose captured
+fields are `revision`, the accepted `SectionBundle`, the frozen
+`dependencies`, `source_stamp` and `inputs`. `capture(state, revision)` must run
+under the publication lock and returns `None` when no bundle is published, the
+revision does not match, or a compile is in progress. `matches_publication`
+checks only the revision and compiling flag, `current` additionally recomputes
+`source_signature` and `input_fingerprint`, and `paged_current` first applies
+`matches_publication` and then compares a supplied `v2:` fingerprint with
+`disk_evidence_fingerprint(paged_input_records(...))`.
+
+For `GET /p/<preview-id>/__reader_paged_flow__`, `routing.py` resolves the
+unique `flow_peers[preview-id]`, storing `None` for an ambiguous management
+registration, and `PreviewProxy.serve` rejects a missing peer, a WebSocket
+upgrade or a query outside `proof=v1:[a-f0-9]{32}` before it calls
+`paged_flow_payload(proof)`. That method owns the following chain:
+
+1. Under the publication lock it reads the published `paged_inputs` object and
+   requires that the object is not `None`, that `proof` equals
+   `paged_inputs.proof` exactly, that the state is open and that
+   `contentGatePassed` is true. A foreign or unavailable proof therefore
+   returns `None` before any compiler source byte is read. It then captures an
+   `AcceptedSnapshot` for the current revision.
+2. Under the Flow lock it refreshes `ChapterFlowStore` and copies the token and
+   parsed data. A `None` token withholds the payload.
+3. `paged_payload` projects the Flow records onto `paged_inputs.sources`. A
+   record is addressable only when its `file` is a canonical relative key in
+   that accepted graph; otherwise its `file` becomes `None` and every target is
+   withheld. An explicit extractor `entry` that disagrees with the accepted
+   entry rejects the payload, and a per-file `source_hash` supplies the wire
+   `sourceProof` only when it matches the accepted digest, so a stale hash
+   withholds unlabeled targets while an eligible label may remain. The
+   projection is bounded to 512 files, 256 targets, node depth 24 and 1 MiB of
+   JSON.
+4. Outside both locks it opens one `MetadataBudget` of 1,024 probes and calls
+   `snapshot.paged_current(state, paged_inputs.fingerprint, budget)`. That scan
+   bounds source metadata reads, directory and configured-font enumeration, and
+   compiler input reads; every path-component lookup, symlink read, directory
+   and font classification, file open and stat is charged to the same budget.
+   `paged_input_records` first requires
+   `source_signature(project, dependencies) == snapshot.source_stamp`, then
+   reads each accepted workspace and package file and each configured font file
+   once under 1,024 inputs and 32 MiB in aggregate, with each path capped at
+   4,096 UTF-8 bytes. The resulting `v2:` fingerprint must equal the published
+   one. `budget.recheck()` then re-stats every read file, enumerated directory
+   and traversed symlink, so a replacement that arrives after an earlier input
+   was read, including one with the same size and mtime, still withholds the
+   payload. `OSError`, `ValueError`, `RuntimeError` and
+   `NotImplementedError` also withhold it.
+5. The final currency boundary runs after that scan under the publication lock
+   and then the Flow lock, in that order. It returns the payload only when the
+   state is still open, `state.paged_inputs` is the same captured object,
+   `snapshot.matches_publication(state)` still holds, `contentGatePassed` is
+   still true and `state.flow.current(token)` still holds. Every other outcome
+   returns `None`, and the proxy replies 404.
+
+HTML selection and editor actions keep using `AcceptedSnapshot.current` through
+their own callers; the paged route uses `paged_current` and the final object
+identity check. No step in this chain falls back to a fresh alias lookup, a
+partial payload or a legacy HTML snapshot that lacks `pagedInputFingerprint`.
+
 ## Follow a Flow proof step and read back
 
 The reader opens Flow, selects its section and expands the Flow proof group. A
@@ -1139,13 +1255,22 @@ disconnect, full Flow withholding (HTTP 404 on `/__reader_paged_flow__` with
 uniquely labeled `first-section` target while disabling stale unlabeled targets
 such as `"Old unlabeled target"` with `target: null`).
 
-For chrome, copy `tests/preview/fixtures/paged-chrome.typ` to a temporary
-project on the engine host and start
-`"$engine" preview paged-chrome.typ --root "$fixture_dir" --no-open
---follow-system-theme --data-plane-host=127.0.0.1:0
---control-plane-host=127.0.0.1:0` from that directory. Forward the printed data
-plane port to a loopback port on the Mac and set `PAGED_CHROME_ENGINE_ORIGIN`
-to that forwarded loopback origin (`http://127.0.0.1:<port>`).
+For chrome, run this in the synced remote workspace on the engine host. It sets
+the fixture directory and copies the source file to the destination the engine
+previews before starting the engine:
+
+```sh
+fixture_dir=$(mktemp -d)
+cp tests/preview/fixtures/paged-chrome.typ "$fixture_dir/paged-chrome.typ"
+cd "$fixture_dir"
+"$engine" preview paged-chrome.typ --root "$fixture_dir" --no-open \
+  --follow-system-theme --data-plane-host=127.0.0.1:0 \
+  --control-plane-host=127.0.0.1:0
+```
+
+Forward the printed data plane port to a loopback port on the Mac and set
+`PAGED_CHROME_ENGINE_ORIGIN` to that forwarded loopback origin
+(`http://127.0.0.1:<port>`).
 `tests/preview/paged-chrome-browser.mjs` spawns a local `python3 -B -c ...`
 child subprocess (requiring local `python3` on the Mac) that starts
 `PreviewProxy` with `handler_for_reader({}, None, None, capability="fixture", previews=proxy)`
@@ -1156,11 +1281,11 @@ recovery, fill redraws, frame invalidation and legacy-peer reconnect) while
 explicitly asserting `#reader-flow-open` remains hidden, and also navigates
 directly to `PAGED_CHROME_ENGINE_ORIGIN` to verify the direct preview shell
 retains its standalone controls without `.reader-toolbar`. Expose the writable
-fixture copy at a local path, for example with an SSHFS mount of the builder
-fixture directory, and set `PAGED_CHROME_FIXTURE_PATH` to that path (which must
-differ from `tests/preview/fixtures/paged-chrome.typ`) so the locally running
-driver can edit the watched file and verify outline focus recovery. Then run
-`node tests/preview/paged-chrome-browser.mjs` on the Mac.
+fixture copy `$fixture_dir/paged-chrome.typ` at a local path, for example with an
+SSHFS mount of `$fixture_dir`, and set `PAGED_CHROME_FIXTURE_PATH` to that local
+path (which must differ from `tests/preview/fixtures/paged-chrome.typ`) so the
+locally running driver can edit the watched file and verify outline focus
+recovery. Then run `node tests/preview/paged-chrome-browser.mjs` on the Mac.
 
 On the Mac, Playwright must be installed either as a resolvable `playwright`
 Node package or via optional `PLAYWRIGHT_MODULE` (an importable module path or
