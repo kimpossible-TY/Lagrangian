@@ -179,6 +179,17 @@ READER_COMPILE_INPUT_FIXTURE = 'eb89ea66bc2fa4eecff6f53e1acbcd86a76994e6'
 PAGED_DELIVERY_DOCS = 'c598cc9630f947192ffb766fd55764adbea1bf42'
 PAGED_DELIVERY_DOCS_BASE = '37a0dcf366f00853d9dccc3db604ab0db853cca2'
 PAGED_DELIVERY_REBIND = '76d5bc9f0cfa27b752c4efbe074dd15a85a3d427'
+# Settings merge registrations live in sibling feature and main-line chains; a
+# main descendant keeps the main record even though the feature registration is
+# also an ancestor, while feature-only descendants keep the feature record.
+CMT82_FEATURE_REGISTRATION = '2740c0bf13f7fd97acafbd01b296ee09ff6d0cce'
+CMT82_FEATURE_MERGE = '3904c7c53a2fda85cc283eb0e312a94fe28cc032'
+CMT82_FEATURE = 'f30fb198fcd1888b5d6dfd74e035d3077d7f63ac'
+CMT82_MAIN_REGISTRATION = '0f39146dfa9378bf6ba64e19ab01fd65820027bb'
+CMT82_MAIN_MERGE = '50309f1eea5f177717b7dba3f2625aeeae2727f3'
+# A later main-line head that descends from both registrations; the feature
+# registration must not add a second required record there.
+CMT82_MAIN_DESCENDANT = '1d776ea38aa1a372e26f7344fe4f434deba250fb'
 spec = importlib.util.spec_from_file_location('native_source_binding', ROOT/'scripts/stage-native-reader-delivery.py')
 owner = importlib.util.module_from_spec(spec); spec.loader.exec_module(owner)
 
@@ -432,18 +443,25 @@ class FixedSourceBinding(unittest.TestCase):
                     self.assertEqual(binding['files'][path], self.latest_digest(binding, path))
 
     def test_phase8_scope_matches_cumulative_origin_diff(self):
-        # Committed review follow-up scope must enumerate exactly the paths HEAD
-        # changed since the Phase 8 origin proof, with no missing or extra entry.
+        # Committed review follow-up scope must enumerate exactly the paths the
+        # Phase 8 candidate changed since the Phase 8 origin proof, with no
+        # missing or extra entry. An integration merge keeps that candidate as
+        # its first parent; main's delivery sources are verified by their own
+        # owner corrections rather than added to the feature's cumulative scope.
         base = '99a3dea764fbfce461e487c9ce6c8dd048b00237'
+        parents = subprocess.check_output([
+            'git', '-C', str(ROOT), 'rev-list', '--parents', '-n', '1', 'HEAD',
+        ], text=True).split()
+        target = 'HEAD^1' if len(parents) > 2 else 'HEAD'
         actual = set(subprocess.check_output([
-            'git', '-C', str(ROOT), 'diff', '--no-renames', '--name-only', base, 'HEAD',
+            'git', '-C', str(ROOT), 'diff', '--no-renames', '--name-only', base, target,
         ], text=True).splitlines())
         scope = (ROOT/'openspec/changes/reuse-paged-reader-chrome/scope.md').read_text()
         phase = scope.split('## 8. Committed review follow-up\n', 1)[1]
         declared = {line.split('`')[1] for line in phase.splitlines() if line.startswith('- ')}
         self.assertEqual(len(declared), 31)
-        self.assertEqual(sorted(declared - actual), [], 'Phase 8 scope lists paths absent from the HEAD diff')
-        self.assertEqual(sorted(actual - declared), [], 'HEAD diff has paths outside Phase 8 scope')
+        self.assertEqual(sorted(declared - actual), [], 'Phase 8 scope lists paths absent from the Phase 8 candidate diff')
+        self.assertEqual(sorted(actual - declared), [], 'Phase 8 candidate diff has paths outside Phase 8 scope')
 
     def test_docs_correction_has_exact_fixed_chain_and_bytes(self):
         m=self.binding();c=next(c for c in m['ownerCorrections'] if c['revision']==DOCS_CORRECTION)
@@ -647,6 +665,72 @@ class FixedSourceBinding(unittest.TestCase):
             'files':[{'path':name,'baseSHA256':None,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}]}))
         m=self.binding();self.assertEqual(m['files'][name],hashlib.sha256(path.read_bytes()).hexdigest())
         self.assertIsNone(m['ownerCorrections'][-1]['files'][0]['baseSHA256'])
+
+    def test_cmt82_settings_registration_scope_selects_exact_chain(self):
+        # A main-line descendant keeps the consolidated 50309f1e record even
+        # though the feature registration is also an ancestor; a feature-only
+        # descendant keeps the feature 3904c7c5 record.
+        for tip, required, absent, both in (
+                (CMT82_MAIN_REGISTRATION, (CMT82_MAIN_MERGE,), (CMT82_FEATURE_MERGE,), True),
+                (CMT82_MAIN_DESCENDANT, (CMT82_MAIN_MERGE,), (CMT82_FEATURE_MERGE,), True),
+                (CMT82_FEATURE, (CMT82_FEATURE_MERGE,), (CMT82_MAIN_MERGE,), False)):
+            with self.subTest(tip=tip):
+                self.setUp()
+                self.git('checkout','--quiet',tip)
+                self.git('merge-base','--is-ancestor',CMT82_FEATURE_REGISTRATION,tip)
+                if both:
+                    self.git('merge-base','--is-ancestor',CMT82_MAIN_REGISTRATION,tip)
+                else:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        self.git('merge-base','--is-ancestor',CMT82_MAIN_REGISTRATION,tip)
+                revisions=[c['revision'] for c in self.binding()['ownerCorrections']]
+                for revision in required:
+                    self.assertIn(revision,revisions)
+                for revision in absent:
+                    self.assertNotIn(revision,revisions)
+
+    def test_cmt82_settings_registration_rejects_missing_and_altered_records(self):
+        # Deleting or tampering with the full immutable record in either chain
+        # fails closed before later correction application.
+        for tip, merge in ((CMT82_MAIN_REGISTRATION, CMT82_MAIN_MERGE),
+                           (CMT82_MAIN_DESCENDANT, CMT82_MAIN_MERGE),
+                           (CMT82_FEATURE, CMT82_FEATURE_MERGE)):
+            for kind in ('missing','digest'):
+                with self.subTest(tip=tip, kind=kind):
+                    self.setUp()
+                    self.git('checkout','--quiet',tip)
+                    before=json.loads((self.root/POLICY).read_text())['sourceProvenance']['ownerCorrections']
+                    record=next(c for c in before if c['revision']==merge)
+                    self.assertIn(record,before)
+                    self.assertIn(merge,[c['revision'] for c in self.binding()['ownerCorrections']])
+                    def change(m):
+                        current=next(c for c in m['ownerCorrections'] if c['revision']==merge)
+                        if kind=='missing':m['ownerCorrections'].remove(current)
+                        else:current['files'][0]['sha256']='0'*64
+                    self.metadata(change)
+                    with self.assertRaisesRegex(ValueError,
+                                                'ancestry-scoped owner correction missing: '+merge):
+                        self.binding()
+
+    def test_cmt82_settings_registration_preserves_historical_prefix_precedence(self):
+        # Historical chain validation still reports drift before either chain's
+        # ancestry-scoped inventory is consulted.
+        for tip in (CMT82_MAIN_DESCENDANT, CMT82_FEATURE):
+            with self.subTest(tip=tip):
+                self.setUp()
+                self.git('checkout','--quiet',tip)
+                self.metadata(lambda m:m.update(ownerCorrections=m['ownerCorrections'][:1]))
+                with self.assertRaisesRegex(ValueError,'unregistered source changes'):
+                    self.binding()
+
+    def test_cmt82_unrelated_current_main_needs_neither_legacy_record(self):
+        self.setUp()
+        for snapshot in (CMT82_FEATURE_REGISTRATION, CMT82_MAIN_REGISTRATION):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.git('merge-base','--is-ancestor',snapshot,self.fixed)
+        revisions=[c['revision'] for c in self.binding()['ownerCorrections']]
+        self.assertNotIn(CMT82_FEATURE_MERGE,revisions)
+        self.assertNotIn(CMT82_MAIN_MERGE,revisions)
 
 
 
