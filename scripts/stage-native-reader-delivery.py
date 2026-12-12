@@ -22,6 +22,17 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = 'delivery-manifest.json'
 RUNTIME_POLICY = Path('tools/flow-reader/native/runtime')
 
+# The Settings merge correction lives in two sibling registration chains: the
+# feature-branch snapshot and the consolidated main-line snapshot. Each
+# descendant head must keep the exact record registered at its own snapshot even
+# when later corrections overwrite the same files; the other chain's record is
+# intentionally absent. Heads before the snapshot or on unrelated ancestry are
+# exempt.
+FEATURE_SETTINGS_REGISTRATION = '2740c0bf13f7fd97acafbd01b296ee09ff6d0cce'
+FEATURE_SETTINGS_MERGE = '3904c7c53a2fda85cc283eb0e312a94fe28cc032'
+MAIN_SETTINGS_REGISTRATION = '0f39146dfa9378bf6ba64e19ab01fd65820027bb'
+MAIN_SETTINGS_MERGE = '50309f1eea5f177717b7dba3f2625aeeae2727f3'
+
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -375,17 +386,33 @@ def integrated_sources(root):
     root = Path(root).resolve(strict=True)
     def git(*args):
         return subprocess.check_output(['git', '-C', str(root), *args])
-    verified_revisions, verified_ancestors, trees, blob_digests = set(), set(), {}, {}
-    def revision(value):
+    verified_revisions, verified_ancestors, trees, blob_digests = set(), {}, {}, {}
+    def has_commit(value):
         require(isinstance(value, str) and re.fullmatch('[0-9a-f]{40}', value), 'full fixed source revision required')
-        if value not in verified_revisions:
-            require(git('rev-parse', value + '^{commit}').decode().strip() == value, 'source revision is not a commit')
+        if value in verified_revisions:
+            return True
+        result = subprocess.run(['git', '-C', str(root), 'rev-parse', '--verify', '--quiet', value + '^{commit}'],
+                                capture_output=True, text=True, timeout=120)
+        require(result.returncode in (0, 1), 'revision check failed: ' + result.stderr[-2000:])
+        if result.returncode == 0 and result.stdout.strip() == value:
             verified_revisions.add(value)
+            return True
+        return False
+    def revision(value):
+        require(has_commit(value), 'source revision is not a commit')
         return value
+    def descends(before, after):
+        """True when `before` is reachable from `after`; a commit descends from itself."""
+        if before == after:
+            return True
+        if (before, after) not in verified_ancestors:
+            result = subprocess.run(['git', '-C', str(root), 'merge-base', '--is-ancestor', before, after],
+                                    capture_output=True, text=True, timeout=120)
+            require(result.returncode in (0, 1), 'ancestry check failed: ' + result.stderr[-2000:])
+            verified_ancestors[(before, after)] = result.returncode == 0
+        return verified_ancestors[(before, after)]
     def ancestor(before, after):
-        if before != after and (before, after) not in verified_ancestors:
-            run(['git', '-C', root, 'merge-base', '--is-ancestor', before, after])
-            verified_ancestors.add((before, after))
+        require(descends(before, after), 'source revision is not an ancestor: ' + before)
     def changed(before, after):
         return set(git('diff', '--no-renames', '--name-only', '-z', before, after).decode().split('\0')) - {''}
     def blob(rev, name, absent=False):
@@ -516,6 +543,20 @@ def integrated_sources(root):
                     and item['sha256'] == blob(fixed_rev, name), 'fixed application source digest mismatch')
             revisions[name] = fixed_rev
             corrected_paths.add(name)
+
+        for snapshot, merge, excluded in (
+                (FEATURE_SETTINGS_REGISTRATION, FEATURE_SETTINGS_MERGE, MAIN_SETTINGS_REGISTRATION),
+                (MAIN_SETTINGS_REGISTRATION, MAIN_SETTINGS_MERGE, None)):
+            if not has_commit(snapshot) or not descends(snapshot, head):
+                continue
+            if excluded is not None and has_commit(excluded) and descends(excluded, head):
+                continue
+            revision(merge)
+            registered = json.loads(git('show', snapshot + ':' + str(RUNTIME_POLICY / 'backend-delivery.json')))
+            record = next((c for c in registered['sourceProvenance']['ownerCorrections']
+                           if c.get('revision') == merge), None)
+            require(record is not None and record in corrections,
+                    'ancestry-scoped owner correction missing: ' + merge)
 
         previous = fixed_rev
         for correction in corrections[len(original_corrections):]:
