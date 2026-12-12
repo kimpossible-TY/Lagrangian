@@ -51,6 +51,27 @@ artifacts and evidence.
 - **Active page fill** — the fill color of the page under the toolbar edge
   (`visibleTop()`), which the paged adapter samples and maps to the chrome
   color tokens.
+- **Accepted paged frame** — the paged document produced by the last vector
+  frame that both merged into the retained client model and rendered
+  successfully; only that frame may publish chrome, bookmarks, fills and Flow
+  identities. A `diff-v1` delta merges into the retained model and never stands
+  alone as a new document.
+- **Browser chrome tokens** — the reader palette custom properties
+  (`--glass-solid`, `--glass-fill`, `--glass-edge`, `--glass-blur` and the
+  `--color-*` roles) consumed by the toolbar, outline drawer and Flow panel.
+  The canonical values live in
+  [`tools/flow-reader/web/theme.css`](../../../tools/flow-reader/web/theme.css);
+  the paged shell mirrors them in
+  [`layout.css`](../../../tools/typst-preview-frontend/src/styles/layout.css)
+  (marked "keep values in sync"). The paged adapter derives
+  `--paged-accepted-*` from the active page fill and
+  [`paged-chrome.css`](../../../tools/typst-preview-frontend/src/features/chrome/paged-chrome.css)
+  maps them into these roles; when no supported fill exists the derived
+  properties are removed and the palette values are the fallback.
+- **Flow section menu** — the shared drawer's collapsible list of files and
+  sections (`#reader-flow-section-menu`), toggled by
+  `#reader-flow-section-toggle`; selecting a section closes the menu and
+  returns focus to the toggle.
 
 **Flow**
 
@@ -276,6 +297,86 @@ timeout through body decoding, unread error-body cancellation and cleanup for
 Flow and the Web Viewer transport. Registered document mode gets the toolbar,
 outline, page navigator and, when verified, Flow.
 
+## Browser chrome appearance and reduced transparency
+
+Shared chrome styling is owned by
+[`tools/reader-common/chrome/chrome.css`](../../../tools/reader-common/chrome/chrome.css)
+for `.reader-toolbar` and `.reader-drawer-panel`, and by
+[`tools/reader-common/flow/flow.css`](../../../tools/reader-common/flow/flow.css)
+for the Flow panel. The registered Paged Reader marks the document with
+`data-paged-reader-chrome` and scopes the accepted-fill remapping to that
+marker. The engine's `#typst-top-toolbar` in
+[`tools/typst-preview-frontend/src/styles/layout.css`](../../../tools/typst-preview-frontend/src/styles/layout.css)
+remains the slide-mode overlay; document mode hides that element, and the
+registered toolbar is the shared `.reader-toolbar`.
+
+The reduced-transparency trigger is the media query
+`@media (prefers-reduced-transparency: reduce), (prefers-contrast: more)`.
+Under it [`chrome.css`](../../../tools/reader-common/chrome/chrome.css) sets
+the toolbar and outline drawer to the opaque `var(--glass-solid)` background
+with the `--color-border` token and `backdrop-filter: none`;
+[`reader.css`](../../../tools/flow-reader/web/reader.css) gives the appearance
+panel the same opaque fallback, and `forced-colors: active` substitutes
+`Canvas`/`CanvasText` and removes the shadow. The expected state is an opaque,
+legible surface. In the paged scope
+[`paged-chrome.css`](../../../tools/typst-preview-frontend/src/features/chrome/paged-chrome.css)
+binds `--glass-solid` to the accepted opaque fill (`--color-surface`), so the
+reduced-transparency rule cannot fall back to the translucent `--glass-fill`,
+and it maps focus outlines through `var(--color-action)` to the accepted ink.
+The palette fallback is explicit: `--paged-chrome-fill`, `--paged-chrome-ink`
+and `--paged-chrome-tint` read
+`var(--paged-accepted-*, <palette token>)`; `paged-chrome.ts` removes the
+`--paged-accepted-*` properties when the accepted page has no supported solid
+fill, leaving the mirrored palette values in force.
+
+The contrast regression
+[`test_reader_chrome_contrast.mjs`](../../../tools/flow-reader/tests/test_reader_chrome_contrast.mjs)
+asserts `var(--glass-solid)` under the trigger for the toolbar, drawer and
+appearance panel and checks at least 4.5:1 text contrast in the light,
+explicit-dark and system-dark palettes. It reads the Web Viewer `theme.css`,
+`reader.css` and the shared `chrome.css`; it does not load the paged
+`layout.css`, so the paged palette values rest on the mirror comment in
+`layout.css` rather than a direct paged-shell assertion. The same opaque
+fallback applies to the generic `#typst-top-toolbar` rule for the slide-mode
+overlay ([`layout.css`](../../../tools/typst-preview-frontend/src/styles/layout.css)).
+
+### Accepted theme replacement and reading position
+
+A theme request reconnects the paged shell to the engine's theme-specific
+WebSocket (`_theme/<theme>`) and produces a new accepted paged frame; chrome
+adopts that frame only when it renders. This path exists only when the shell
+reports the native theme capability (`nativeTheme`), which installs the theme
+selector; otherwise the theme shortcut changes renderer inversion instead of
+requesting a new document. In
+[`paged-chrome.ts`](../../../tools/typst-preview-frontend/src/features/chrome/paged-chrome.ts),
+`accept()` resets `sampledPage` and `afterViewport()` re-samples the page under
+`visibleTop()` and calls `applyFill(frame.pageFills[index] ?? undefined)`. The
+new fill is therefore taken from the accepted frame, not from the previous
+theme, and a redraw that crosses a page-fill boundary re-applies it without a
+new frame.
+
+Reading position uses the existing `ThemeReadingState` path in
+[`document-theme.ts`](../../../tools/typst-preview-frontend/src/features/appearance/document-theme.ts)
+and [`main.js`](../../../tools/typst-preview-frontend/src/main.js). Its exact
+invariant is: `capture()` adopts `{scrollTop, scrollLeft, scale, page}` only
+from a document context that already completed a render (`didRender`); before
+the first completed render it returns the last displayed snapshot (initially
+none) instead of the uninitialized replacement, and it may repeat that snapshot
+across consecutive unfinished theme replacements. After the replacement
+document's first completed render, [`ws.ts`](../../../tools/typst-preview-frontend/src/ws.ts)
+applies the snapshot's offsets once with
+`scrollTo({top, left, behavior: "instant"})` and requests a viewport change, so
+the fill and page indicator settle against the restored position; the
+snapshot's `scale` and `page` are applied when the replacement document is
+created, before that render. A full `new` frame outside theme replacement uses
+[`ReadingRecovery`](../../../tools/typst-preview-frontend/src/features/session/reading-recovery.ts)
+instead and restores only when the document identity and the page's layout
+fingerprint still match. [`document-theme.test.ts`](../../../tools/typst-preview-frontend/src/features/appearance/document-theme.test.ts)
+covers capture without moving the document, the no-completed-render case and
+the retained snapshot across three unfinished replacements;
+[`paged-flow-browser.mjs`](../../../tests/preview/paged-flow-browser.mjs)
+covers stale Flow replies over a theme change.
+
 ## Shared reader request lifetime
 
 `tools/reader-common/session/activity.js`, with its declaration in
@@ -463,6 +564,26 @@ paint uses the Reader palette. `flow` is `null` or `{frame, proof}`. Positions
 are `{page_no, x, y}`, with one-based pages and Typst points measured from the
 page origin. The browser converts them through the live rendered page box.
 
+A `diff-v1` packet is a differential patch, not a replacement document. In
+[`tools/typst-dom/src/typst-doc.mts`](../../../tools/typst-dom/src/typst-doc.mts),
+`processQueue()` resets the retained model for `new` and then applies both
+`new` and `diff-v1` through `manipulateData({action: "merge", data})`; a merge
+increments `documentGeneration` and reports the exact merged event through
+`onDidMergeDocument` before rendering. The delta therefore merges against the
+client's retained paged model, which is the last successfully merged frame.
+[`ws.ts`](../../../tools/typst-preview-frontend/src/ws.ts) drops a `diff-v1`
+while `awaitingFullFrame` because a newly connected renderer has no common
+baseline, and it records `mergedChrome` only when that merged event is the same
+event the chrome packet was paired with. A successful render publishes that
+chrome; a newer queued frame or a render failure discards it. The "accepted
+frame" for chrome, bookmarks, fills and Flow is the result of that one
+merge-render sequence, never a delta applied on its own or a frame that only
+arrived. [`touch-selection.test.mts`](../../../tools/typst-dom/src/touch-selection.test.mts)
+checks the reset-then-merge and delta generation counters, and
+[`paged-chrome-browser.mjs`](../../../tests/preview/paged-chrome-browser.mjs)
+drives a failing `diff-v1` merge, observes the single full-frame recovery
+request, and verifies that a viewport redraw does not restore the controls.
+
 Every connection initially sends the base `current` command, which requests a
 full current vector frame and leaves frame-bound Flow identities disabled. The
 engine answers every `current` and `current paged-flow-v1` with the existing
@@ -574,6 +695,42 @@ reply or a timeout:
   `pointerdown`, `touchmove`, `wheel` and `keydown` handlers mark the user
   gesture that keeps an automatic change jump deferred behind the explicit
   button instead of moving the viewport.
+
+## Flow section menu and Escape
+
+The shared markup in
+[`tools/reader-common/flow/view.js`](../../../tools/reader-common/flow/view.js)
+pairs the `#reader-flow-section-toggle` button (`aria-controls` the menu,
+`aria-expanded` its state) with a hidden `#reader-flow-section-menu`.
+[`tools/reader-common/flow/drawer.js`](../../../tools/reader-common/flow/drawer.js)
+owns the behavior:
+
+- `renderSections()` writes one file-title paragraph and one button per
+  section in index order. A section button calls `selectSection()`, closes the
+  menu and returns focus to the toggle.
+- `setMenu()` flips `hidden` and `aria-expanded`. Opening or closing the
+  drawer and clearing the payload close the menu. A replacement Flow token also
+  discards position-indexed focus, so when the drawer still holds focus it
+  moves to the close control instead of another node.
+- `keydown()` handles Escape only while the drawer is visible. Docked Flow
+  yields when the event was already handled or another overlay (including the
+  open page navigator) is open; modal Flow always handles it and traps Tab
+  among visible panel controls. With the section menu open, Escape closes only
+  the menu and focuses the toggle; a later Escape closes the drawer and
+  restores focus to the opener when it is available. Docked dismissal leaves
+  document focus where it was, and an unavailable opener leaves focus on the
+  close control.
+- The page navigator's Escape and the global shortcut dismiss the navigator
+  first because docked Flow yields while that navigator is open; once it is
+  closed, Escape resumes at the drawer's section menu and then the drawer.
+
+[`test_flow_drawer.mjs`](../../../tools/flow-reader/tests/test_flow_drawer.mjs)
+asserts the two-step Escape (menu first, then drawer), focus return to the
+toggle and opener, docked yield to handled events and overlays, token-change
+focus recovery and the duplicate-section menu switch.
+[`paged-flow-browser.mjs`](../../../tests/preview/paged-flow-browser.mjs)
+exercises the section menu and the modal `O`/Escape ordering in the registered
+paged shell.
 
 ## HTML evidence and cross-language proof
 
@@ -761,7 +918,22 @@ the toolbar edge.
 
 For a labeled query, the engine requires a unique introspected occurrence
 with a source span in the specified accepted file, starting within the declared
-line range. A label takes precedence when a target carries both `label` and
+line range. The occurrence source is the accepted paged world's Typst
+introspector: the resolver in
+[`crates/tinymist/src/tool/preview/flow.rs`](../../../crates/tinymist/src/tool/preview/flow.rs)
+calls `doc.introspector().query_labelled()` and indexes elements by
+`label.resolve()`. Uniqueness is decided by
+`introspector.label_count(label) > 1`, which returns `Ambiguous` even though
+the index itself keeps one entry per label; otherwise the element's span must
+belong to the target file and start inside the declared inclusive line range
+(`range.start >= start` and `<` the byte where the line after `last` begins).
+The fixture's two `<duplicate-proof>` headings and the registered browser
+test's disabled "Ambiguous proof step" exercise that rejection
+([`paged-flow.typ`](../../../tests/preview/fixtures/paged-flow.typ),
+[`paged-flow-browser.mjs`](../../../tests/preview/paged-flow-browser.mjs)).
+Bookmark identity uses the same `label_count(...) == 1` rule in
+[`crates/typst-preview/src/outline.rs`](../../../crates/typst-preview/src/outline.rs).
+A label takes precedence when a target carries both `label` and
 `sourceProof`; an empty label is invalid, and a target with neither resolves as
 unmapped. An older extractor can supply eligible labels without a file hash.
 An explicit wrong extractor entry rejects the projection. For an unlabeled
