@@ -7685,6 +7685,28 @@
             "sha256": "958dd9d0c1545a67a7f5573ce0c63aa20687f00162642ff26c121df8656f6d71"
           }
         ]
+      },
+      {
+        "revision": "c598cc9630f947192ffb766fd55764adbea1bf42",
+        "baseRevision": "37a0dcf366f00853d9dccc3db604ab0db853cca2",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "a4e14c68c5b9d1060b990bbce152c269dd74eda891a52c6641e09dc28b7a81ba",
+            "sha256": "55d48e3eb41a8a2cb0fb9972413c4518a5f9f9f503f0e72e48caac526a6e4edd"
+          }
+        ]
+      },
+      {
+        "revision": "76d5bc9f0cfa27b752c4efbe074dd15a85a3d427",
+        "baseRevision": "c598cc9630f947192ffb766fd55764adbea1bf42",
+        "files": [
+          {
+            "path": "openspec/changes/reuse-paged-reader-chrome/design.md",
+            "baseSHA256": "55d48e3eb41a8a2cb0fb9972413c4518a5f9f9f503f0e72e48caac526a6e4edd",
+            "sha256": "891a06cb43ac6e365524dc79cee1d57fca63562d35ef1dbdc36c85f1341e32e7"
+          }
+        ]
       }
     ]
   }
