@@ -426,7 +426,7 @@ producer, consumer and delivery changes before its exit checks.
 | 5. Page navigator | Mount the existing controls and connect page selection and redraw to the document scroller. Keep the toolbar and scrollport sized together. | Exercise the invalid and pristine Enter paths, draft retention and Escape, the existing previous and next page controls, redraw, viewport and no-scroll cases, with Flow docked and absent. Keep modal, slide and standalone coverage. |
 | 6. Compiler-evidence audit | Land the resident evidence producer, capability-negotiated client, bounded publication and freshness checks, and page navigator Escape priority together. | Run the isolated Rust resident test, Python publication/freshness regressions, frontend tests, registered browser fixtures, strict OpenSpec and native binding. Bind all product, test and spec blobs before independent review, isolated testing and external GUI acceptance. |
 | 7. Frame proof review corrections | Prepare the resolver with the frame's raw-byte proof, recheck bounded HTML input identities, and recover the registered stream after failed rendering or engine rollback. | Exercise canonical mapping, BOM and binary inputs, multi-input replacement, nested paths and links, failed merged-frame render and old-peer reconnect. Bind the tested source and OpenSpec in the native source commit. Phase 8 supersedes this candidate. |
-| 8. Committed review follow-up | Capture canonical ownership while reading the compiler bytes, order proof keys as UTF-8 strings with edition-2021 nested `if let` matching, batch Flow requests and connect pending jumps to the current reading action. Share HTTP request cleanup and preserve historical delivery hashes. | Exercise same-byte alias retargeting before frame preparation, watcher-supplied bytes, unavailable ownership, sibling-prefix UTF-8 proof ordering against a shared golden vector, a UTF-8 envelope over the WebSocket limit, and delayed replies after newer document movement. Phase 8 is the current candidate. Its open gates are native delivery re-binding for the unregistered documentation revisions after the registered `eb89ea66b` fixture correction ([Native delivery re-binding](#native-delivery-re-binding)), a fresh integrated review and EGM audit, isolated acceptance testing and final GUI acceptance. |
+| 8. Committed review follow-up | Capture canonical ownership while reading the compiler bytes, order proof keys as UTF-8 strings with edition-2021 nested `if let` matching, batch Flow requests and connect pending jumps to the current reading action. Share HTTP request cleanup and preserve historical delivery hashes. | Exercise same-byte alias retargeting before frame preparation, watcher-supplied bytes, unavailable ownership, sibling-prefix UTF-8 proof ordering against a shared golden vector, a UTF-8 envelope over the WebSocket limit, and delayed replies after newer document movement. Phase 8 is the current candidate. The fixture records `a51c78404` and `eb89ea66b`, and the documentation records `c598cc963` and `76d5bc9f`, are already registered in native delivery by `3e9a4544`; do not append them again. Native delivery re-binding is conditional on later unregistered non-delivery changes ([Native delivery re-binding](#native-delivery-re-binding)). The remaining open gates are a fresh integrated review and EGM audit, isolated acceptance testing and final GUI acceptance; this gate list is not evidence that any of those checks ran. |
 
 Run these focused verification commands from the repository root. The Rust
 commands run on the Seoul builder (where `<worktree>` is the local Git worktree
@@ -469,7 +469,8 @@ openspec validate reuse-paged-reader-chrome --strict
 node scripts/link-docs.mjs --check
 git diff --check
 
-# Native delivery binding; re-bind first (see below)
+# Native delivery binding; the fixture and documentation records are
+# registered history, so bind only the unregistered changes described below
 python3 -B -m unittest tests/flow-app/test_native_source_binding.py -v
 ```
 
@@ -514,80 +515,89 @@ exact rules on every `sourceProvenance.ownerCorrections` record
   blob SHA-256 at `baseRevision` (or `null` when added) and `sha256` is the blob
   SHA-256 at `revision` (or `null` when deleted), and `baseSHA256 != sha256`.
 
-The latest registered owner correction is
-`eb89ea66bc2fa4eecff6f53e1acbcd86a76994e6`, whose `baseRevision` is its direct
-parent `a51c7840442d7164e0edf25e808bc1c178d5fe54`. Those two fixture
-revisions—the preview UTF-8 envelope fixture and the reader-compile
-input-evidence fixture—are already present in `ownerCorrections`; do not append
-them again. The unbound history after them is the delivery-only
-`37a0dcf366f00853d9dccc3db604ab0db853cca2` commit, the committed documentation
-revision `c598cc9630f947192ffb766fd55764adbea1bf42`, and the new documentation
-revision created by step 1. `37a0dcf36` changes only `backend-delivery.json`,
-which is delivery-owned and bound directly against `HEAD`, so it needs no owner
-correction.
+The manifest already contains the completed historical registrations. The
+fixture records `a51c7840442d7164e0edf25e808bc1c178d5fe54` (preview UTF-8
+envelope fixture) and `eb89ea66bc2fa4eecff6f53e1acbcd86a76994e6`
+(reader-compile input-evidence fixture) are present, and the documentation
+records `c598cc9630f947192ffb766fd55764adbea1bf42` and
+`76d5bc9f0cfa27b752c4efbe074dd15a85a3d427` are also present:
+`3e9a4544850086016585649555d25a732c69ff5e` already bound both documentation
+revisions. `c598cc963` derives its `baseRevision`
+`37a0dcf366f00853d9dccc3db604ab0db853cca2` from Git, and `76d5bc9f` derives
+its `baseRevision` `c598cc963` from Git; `37a0dcf36` changes only
+`backend-delivery.json`, so it is delivery-owned, bound directly against
+`HEAD`, and needs no owner correction. `3e9a4544` changes only delivery-owned
+manifest and binding-test paths, so it likewise needs no separate owner
+correction. Do not append any of these revisions again; duplicate records fail
+the uniqueness check and would not reflect new evidence.
 
-For each new owner correction, set `baseRevision` to the direct parent of
-`revision` (`git rev-parse <revision>^`), so the record's `files` inventory is
-exactly that revision's diff. The record must satisfy
+For each actual unregistered change, identify the preceding registered revision
+from the last `sourceProvenance.ownerCorrections` entry in the manifest rather
+than from this document, and derive candidate commits and parents from Git
+objects. Set `baseRevision` to the direct parent of `revision`
+(`git rev-parse <revision>^`), so the record's `files` inventory is exactly that
+revision's diff. The record must satisfy
 `baselineRevision` -> `baseRevision` -> `revision` -> `HEAD` ancestry, and
-`ancestor(previous, baseRevision)` must chain it from the preceding record
-(`previous` starts at `baselineRevision` before `FIXED_APPLICATION_SOURCES` and
-at `FIXED_APPLICATION_SOURCES['revision']` after it). A documented range may be
-collapsed into one record only when every commit in the range changes paths
-solely under `openspec/changes/reuse-paged-reader-chrome/` after excluding
+`ancestor(previous, baseRevision)` must chain it from the preceding registered
+record (`previous` starts at `baselineRevision` before
+`FIXED_APPLICATION_SOURCES` and at `FIXED_APPLICATION_SOURCES['revision']`
+after it). Confirm the chain against the manifest and Git objects (for example,
+`git merge-base --is-ancestor`) before appending.
+
+A documented range may be collapsed into one record only when every commit in
+the range changes paths solely under
+`openspec/changes/reuse-paged-reader-chrome/` after excluding
 `DELIVERY_SOURCE_PATHS`; the collapsed base is then the direct parent of the
 first documentation commit and the revision is the last one. Any commit that
 also changes a deliverable source needs its own record so exact per-revision
-evidence stays reproducible. Do not collapse across the registered fixture
-records, and do not re-register `a51c78404` or `eb89ea66b`.
+evidence stays reproducible. Do not collapse across the registered fixture or
+documentation records, and do not re-register `a51c78404`, `eb89ea66b`,
+`c598cc963`, or `76d5bc9f`. If no unregistered revision remains, there is
+nothing to append; run the binding test against the existing manifest.
 
-Re-bind the pending documentation revisions in a two-step commit sequence:
+Re-bind only the revisions that are actually absent from the manifest. This
+design correction is one such candidate: it edits
+`openspec/changes/reuse-paged-reader-chrome/design.md`, a non-delivery path, so
+the follow-up delivering binding must register its committed revision. Derive
+that revision with `git rev-parse` after committing it; do not freeze its SHA in
+this document, and do not assume this is the last correction.
 
-1. Commit any remaining `openspec/changes/reuse-paged-reader-chrome/` edits so
-   the new documentation revision has a fixed 40-character lowercase hex SHA
-   (`<head_openspec_sha>`); its direct parent is
-   `c598cc9630f947192ffb766fd55764adbea1bf42`.
-2. Edit `tools/flow-reader/native/runtime/backend-delivery.json` manually
-   (leaving all fields outside `sourceProvenance.ownerCorrections` and all
-   existing records, including `a51c78404` and `eb89ea66b`, untouched) to
-   append two documentation corrections in commit order:
-   - `revision` `c598cc9630f947192ffb766fd55764adbea1bf42` with
-     `baseRevision` `37a0dcf366f00853d9dccc3db604ab0db853cca2`, listing
-     `openspec/changes/reuse-paged-reader-chrome/design.md` with its blob
-     SHA-256 at `37a0dcf36` as `baseSHA256` and at `c598cc963` as `sha256`.
-   - `revision` `"<head_openspec_sha>"` with `baseRevision`
-     `c598cc9630f947192ffb766fd55764adbea1bf42`, listing
-     `openspec/changes/reuse-paged-reader-chrome/design.md` with its blob
-     SHA-256 at `c598cc963` as `baseSHA256` and at the new revision as
-     `sha256`.
-   Registering both revisions separately keeps each committed documentation
-   revision in the inventory; a single collapsed range from `37a0dcf36` to
-   `<head_openspec_sha>` would be legal only under the collapse rule above, but
-   it would not give `c598cc963` its own record.
-   `DELIVERY_SOURCE_PATHS` are excluded from `ownerCorrections[*].files`: no
-   delivery-owned path is listed in either record, so each listed inventory is
-   the exact range diff minus those 27 paths, and any delivery-owned path the
-   range does change is bound directly against `HEAD` instead of appearing in a
-   record. In the same binding commit, update
+The binding sequence is conditional and derives every identifier from Git and
+the manifest:
+
+1. Commit the remaining `openspec/changes/reuse-paged-reader-chrome/` edits.
+   Resolve the resulting revision with `git rev-parse` as the new documentation
+   revision (`<documentation_revision>`), and resolve its direct parent with
+   `git rev-parse <documentation_revision>^`.
+2. If the manifest already contains `<documentation_revision>`, stop; do not
+   append a duplicate. Otherwise edit
+   `tools/flow-reader/native/runtime/backend-delivery.json` manually, leaving
+   all fields outside `sourceProvenance.ownerCorrections` and every existing
+   record untouched, and append records only for the unregistered revisions in
+   commit order. For each such record, list exactly the non-delivery paths
+   changed by its Git diff and use the blob SHA-256 values at `baseRevision` and
+   `revision`. A single documented range may be collapsed only under the
+   eligibility rule above; otherwise every revision gets its own record.
+   `DELIVERY_SOURCE_PATHS` are excluded from `ownerCorrections[*].files`: any
+   delivery-owned path the range changes is bound directly against `HEAD`
+   instead of appearing in a record. In the same binding commit, update
    `tests/flow-app/test_native_source_binding.py`:
-   add full 40-character lowercase hex constants for
-   `a51c7840442d7164e0edf25e808bc1c178d5fe54`,
-   `eb89ea66bc2fa4eecff6f53e1acbcd86a76994e6`,
-   `c598cc9630f947192ffb766fd55764adbea1bf42` and `<head_openspec_sha>`;
-   append the two fixture constants and both documentation constants to the
-   expected revision list in `test_fixed_owner_and_historical_bytes_are_distinct`
-   after `*PHASE8_SCOPE_CORRECTIONS`, in the order
-   `a51c78404` -> `eb89ea66b` -> `c598cc963` -> `<head_openspec_sha>`; and
-   replace the terminal assertion
-   `self.assertEqual(m['ownerCorrections'][-1]['revision'],
-   PHASE8_SCOPE_CORRECTIONS[-1])` inside
-   `test_explicit_delivery_edit_keeps_fixed_owner_bytes` with an assertion
-   against `<head_openspec_sha>`. Keep both fixture revisions in the full-history
-   list and their existing records unchanged; do not replace the terminal
-   assertion with `PAGED_FLOW_UTF8_OPENSPEC` or another historical revision.
+   add full 40-character lowercase hex constants for the new revision or
+   revisions; append those constants to the expected revision list in
+   `test_fixed_owner_and_historical_bytes_are_distinct` after the currently
+   registered latest revision, preserving the existing historical order
+   `a51c78404` -> `eb89ea66b` -> `c598cc963` -> `76d5bc9f`; and update the
+   assertions in `test_explicit_delivery_edit_keeps_fixed_owner_bytes` that pin
+   the expected tail of the revision list and the latest registered revision.
+   Keep all existing records and their full-history
+   constants unchanged; do not re-register the fixture or documentation
+   revisions, and do not substitute a historical revision for the latest one.
    Commit both delivery-owned files (`backend-delivery.json` and
    `tests/flow-app/test_native_source_binding.py`) and run
    `python3 -B -m unittest tests/flow-app/test_native_source_binding.py -v`.
+
+This subsection states what a future candidate must do; it does not record that
+those commands ran for any revision.
 
 ## Paged stream and request lifetime
 
@@ -1247,10 +1257,29 @@ section were ephemeral run directories and may no longer exist.
   - `db6626cdeb71c7c4b609de341f74b80b27d6dd40`, which recorded the UTF-8 proof
     ordering and edition-2021 fix in OpenSpec.
   - `3a77fa4ae82021dffb5d0998f65dbd3a769a0266`, which bound the UTF-8 proof fix,
-    architecture docs and OpenSpec in native delivery. It predates later
-    OpenSpec-only commits, so native delivery re-binding is required before
-    running `test_native_source_binding.py` (see
-    [Native delivery re-binding](#native-delivery-re-binding)).
+    architecture docs and OpenSpec in native delivery. At that entry's time it
+    predated later OpenSpec-only commits, so native delivery re-binding was
+    required before it could be the terminal binding (see
+    [Native delivery re-binding](#native-delivery-re-binding)). Those later
+    documentation revisions are now registered below.
+  - The earlier fixture registrations
+    `a51c7840442d7164e0edf25e808bc1c178d5fe54` and
+    `eb89ea66bc2fa4eecff6f53e1acbcd86a76994e6` are present in
+    `ownerCorrections` from the fixture-correction work. They are completed
+    historical registrations, not pending re-binding work. Do not append
+    duplicate records for either revision.
+  - `c598cc9630f947192ffb766fd55764adbea1bf42` recorded paged chrome
+    appearance and Flow provenance in OpenSpec, and
+    `76d5bc9f0cfa27b752c4efbe074dd15a85a3d427` refreshed the delivery
+    re-binding steps. `3e9a4544850086016585649555d25a732c69ff5e` already
+    bound both documentation revisions in the manifest, with `c598cc963`
+    deriving its base from `37a0dcf366f00853d9dccc3db604ab0db853cca2` and
+    `76d5bc9f` deriving its base from `c598cc963`, both read from Git. These
+    are completed historical registrations; do not append them again.
+  - `3e9a4544850086016585649555d25a732c69ff5e` changed only delivery-owned
+    manifest and binding-test paths, so it needs no separate owner correction.
+    It did not add whole-branch verification, independent review, or GUI
+    evidence for the corrected documentation; those gates remain unclaimed.
   - `run-20261207-pgr-flow-utf8-fix-v4` recorded terminal status `DONE` on
     `564ae57643b4b0bbbd09c4e187589e398d19c096`. The run was dispatched for the
     Phase 8 candidate; the commands under [Implementation sequence and exit
@@ -1259,13 +1288,20 @@ section were ephemeral run directories and may no longer exist.
     per-command output or skip counts. It did not cover the later `a853534f8`
     documentation commit, the `db6626cdeb71c7c4b609de341f74b80b27d6dd40`
     OpenSpec commit, the `3a77fa4ae` delivery commit, or subsequent
-    post-`3a77fa4ae` OpenSpec edits, and it was not independent review or
-    external GUI evidence.
+    post-`3a77fa4ae` OpenSpec edits (including the now-registered `c598cc963`
+    and `76d5bc9f` documentation revisions), and it was not independent review
+    or external GUI evidence.
 - The earlier Linux and Chromium runs above were invalidated for the current
   candidate by Phase 7 and Phase 8 edits; they remained historical evidence
   only for the commits and inputs they named.
 - The Phase 8 open gates listed in
-  [Implementation sequence and exit gates](#implementation-sequence-and-exit-gates)—starting
-  with native delivery re-binding before running
-  `test_native_source_binding.py`—are active and remain open for the current
-  candidate.
+  [Implementation sequence and exit gates](#implementation-sequence-and-exit-gates)
+  remain open for the current candidate: the follow-up native delivery binding
+  for any non-delivery revisions not yet in the manifest (including the
+  revision carrying this design correction once committed), a fresh integrated
+  review and EGM audit, isolated acceptance testing and final GUI acceptance.
+  The fixture records `a51c78404` and `eb89ea66b` and the documentation records
+  `c598cc963` and `76d5bc9f` are already registered by `3e9a4544` and are not
+  pending re-binding items. Listing a command or test here is not evidence that
+  it ran, and this ledger does not claim whole-branch verification or GUI
+  completion.
