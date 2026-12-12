@@ -226,6 +226,121 @@ This binding preparation is not app/runtime/reader production, GUI, remote CI or
 PM acceptance. A later integrated app still needs fresh final-source assembly and
 verification; old app/evidence remain immutable.
 
+== Current source-binding contract and Settings ancestry
+
+This section is current policy. The v4 and post-review paragraphs are
+historical evidence for their named revisions; their prose is not the current
+inventory. The binder and the machine-readable records below decide an exact Git
+candidate.
+
+=== Binding order
+
+#link("../../../scripts/stage-native-reader-delivery.py")[`integrated_sources`]
+binds a clean checkout in this implementation order:
+
++ *Historical ancestors and fixed historical prefix.* It verifies the historical
+  owner revisions from correction baseline
+  `09c5186bff1850b17f6e85fe2f3115153520bc94`, applies `ownerCorrections` through
+  the snapshot recorded at fixed application revision
+  `4bd6e0da0d529dafa9993ff8467cac4652bfa2ac`, and requires that full applied
+  list to equal that snapshot's `sourceProvenance.ownerCorrections`. Missing or
+  altered prefix records fail as `unregistered source changes / owner source
+  drift in historical correction chain` before Settings ancestry is consulted
+  (*prefix rejection precedence*).
++ *Fixed application snapshot.* `FIXED_APPLICATION_SOURCES` binds base
+  `72bd0b385d8d71ef4ad7f30d5067e9171493bc05` to revision `4bd6e0da` above,
+  requires the exact non-delivery changed path set, and checks every file's
+  original and corrected Git-object SHA-256.
++ *Ancestry-scoped Settings records.* For each registration snapshot that is an
+  ancestor of the candidate, the binder loads the record registered at that
+  snapshot and requires it in the current correction list. The next subsection
+  defines the sibling chains and main precedence.
++ *Post-fixed corrections.* It applies correction records after that snapshot
+  length from the fixed application revision. Their exact changed path sets
+  exclude current delivery-owned paths, which are bound separately at HEAD.
++ *Exact current delivery paths.* `DELIVERY_SOURCE_PATHS` is a finite exact tuple,
+  not a prefix. At `a74d49a20316dfac8786198049c66735296d7465` it contains 27
+  unique paths; the 25-path count in the v4 paragraph is historical. Each path
+  must be a regular current file whose bytes equal its HEAD blob.
+
+A bad input fails at the stage that owns it; a later stage cannot repair an
+earlier historical, fixed-application or ancestry mismatch.
+
+=== Settings registration chains (CMT82)
+
+The Settings merge correction has two sibling registrations, not one linear
+required record:
+
+- Feature registration `2740c0bf13f7fd97acafbd01b296ee09ff6d0cce` records merge
+  `3904c7c53a2fda85cc283eb0e312a94fe28cc032` in its `backend-delivery.json`. A
+  feature-only head such as `f30fb198fcd1888b5d6dfd74e035d3077d7f63ac` has the
+  feature registration as an ancestor but not the main registration, so it must
+  retain the `3904c7c5` record and must not require `50309f1e`.
+- Main registration `0f39146dfa9378bf6ba64e19ab01fd65820027bb` records merge
+  `50309f1eea5f177717b7dba3f2625aeeae2727f3`. A main descendant such as
+  `1d776ea38aa1a372e26f7344fe4f434deba250fb` has both registrations as
+  ancestors; *main precedence* skips the feature check, so it must retain the
+  single `50309f1e` record and must not require `3904c7c5`.
+- A candidate with neither registration as an ancestor skips both checks. The
+  current `a74d49a` history is such a candidate. Applicability is per candidate,
+  not a global requirement.
+
+The check requires *full record equality*, not revision presence alone. It loads
+the record from the registration snapshot, selects it by exact `revision`, and
+requires the complete object (including `baseRevision` and every file's original
+and corrected digest) to occur in the candidate's current `ownerCorrections`.
+The same revision with an altered file digest or a missing record fails with
+`ancestry-scoped owner correction missing: <merge>`; an absent merge commit fails
+revision validation first, and an absent registration snapshot is exempt.
+
+The focused regressions in
+#link("../../../tests/flow-app/test_native_source_binding.py")[`test_native_source_binding.py`]
+are:
+
+- `test_cmt82_settings_registration_scope_selects_exact_chain` checks the main
+  registration, the main descendant, and the feature-only tip above, including
+  which sibling record is present and absent.
+- `test_cmt82_settings_registration_rejects_missing_and_altered_records` removes
+  the record or alters its first corrected digest on each applicable tip and
+  expects the ancestry diagnostic.
+- `test_cmt82_settings_registration_preserves_historical_prefix_precedence`
+  truncates the historical prefix on the main and feature tips and expects the
+  historical `unregistered source changes` failure first.
+- `test_cmt82_unrelated_current_main_needs_neither_legacy_record` verifies the
+  current-main case requires neither sibling record.
+
+=== Current versus historical source of truth
+
+For an exact candidate HEAD H:
+
+- Current Swift source membership is
+  #link("../../../apps/macos/sources.json")[`apps/macos/sources.json`]. The exact
+  delivery-owned file list and binding order are
+  #link("../../../scripts/stage-native-reader-delivery.py")[`stage-native-reader-delivery.py`]
+  (`DELIVERY_SOURCE_PATHS`, `FIXED_APPLICATION_SOURCES` and the Settings
+  constants).
+- Historical and post-fixed corrections are the machine-readable
+  `sourceProvenance.ownerCorrections` array in
+  #link("../../../tools/flow-reader/native/runtime/backend-delivery.json")[`backend-delivery.json`].
+  Delivery records are `delivery-manifest.json` and `reader-bundle.json`; the app
+  records them through `release.json`.
+- Binding and delivery validation are
+  #link("../../../scripts/verify-native-reader-app.py")[`verify-native-reader-app.py`]
+  with `--require-delivery` and
+  #link("native-reader-app-verification.typ")[the current inspection entrypoint].
+  #link("development.typ")[The development guide] owns remote-build and CI policy.
+- Ownership and operator references remain
+  #link("reader-architecture.typ")[the reader architecture source map],
+  #link("native-reader-runtime.typ")[the runtime contract],
+  #link("native-reader-app-contract.typ")[the native app contract],
+  #link("../../../scripts/mac/README.md")[the Mac updater guide], and
+  #link("../../../openspec/changes/deliver-native-reader-app/specs/native-reader-delivery/spec.md")[the native-reader-delivery specification].
+
+The prose ledger in this document preserves evidence for named revisions. Do not
+derive the current allowlist, applicable record set or current source identity
+from that prose; read the machine-readable inventories and run the binder and
+verifier for H.
+
 == Existing updater consumer — NA14
 
 The golden old CLI remains fetch-engine --run-id R, fetch-reader-bundle --run-id R,
