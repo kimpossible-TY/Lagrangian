@@ -10,6 +10,13 @@ provenance. Its old app is discarded. The engine input hash and root locks are
 unchanged by this change; the existing hash policy still includes packaging code.
 Local cache fixtures model this boundary; they are not remote CI execution.
 
+Labels: `H` is the exact candidate checkout HEAD, `R` is a `flow-engine.yml`
+run id, and `E` is retained engine build/version provenance. NA13 and NA14 are
+the delivery work-item labels used by
+#link("../../../openspec/changes/deliver-native-reader-app/tasks.md")[the delivery tasks]
+and #link("native-reader-app-verification.typ")[the verification guide]
+(C/NA12 and D/NA13 are defined there).
+
 == Explicit preparation and staging
 
 All paths below are explicit isolated build inputs. Preparation can fetch pinned
@@ -46,6 +53,32 @@ python3 scripts/verify-native-reader-app.py <isolated>/Lagrangian.app \
 ```
 
 `<delivery>` must be outside the backend checkout, `<runtime>`, and `<current-reader>` (stage rejects overlap).
+
+`acquire` reports the inputs it materialized, and the local workflow consumes
+them by name: `node` is the executable used for preparation and passed as
+`--node`; `runtimeSource` is `--runtime-source` for
+#link("../../../scripts/prepare-native-reader-runtime.mjs")[`prepare-native-reader-runtime.mjs`];
+the prepared `--output <runtime>` is then both `binding` and `stage`
+`--runtime-source`; `pythonArchive` is `stage --python-archive`; `compiler` is
+`stage --compiler`; the archives fetched under
+`<isolated-dependencies>/compiler/packages` are `stage --typst-packages`; and
+`certifiWheel` is `stage --certifi-wheel`. The stager resolves each pinned Typst
+archive by filename in that package directory.
+
+Four inputs are not produced by `acquire`: the prebuilt `flow-engine` input
+(from the engine build or CI artifact), the current helper source, the packaged
+reader artifact and its unpacked tree. `<current-helper.mjs>` is the checkout's
+#link("../../../tools/flow-reader/native/math_layout.mjs")[`math_layout.mjs`];
+`stage` rejects a different helper digest. `<reader-artifact>` is the output of
+#link("../../../scripts/package-reader-bundle.py")[`package-reader-bundle.py`]
+(`reader_bundle.py` owns packaging), `<current-reader>` is the verified
+`unpack-reader` materialization, and `binding` writes `<input-binding.json>`,
+which is `stage --manifest`. The authoritative mapping is the workflow's
+#link("../../../.github/workflows/flow-engine.yml")[`flow-engine.yml`] invocation
+plus #link("../../../scripts/stage-native-reader-delivery.py")[`stage-native-reader-delivery.py`]
+(`acquire`, `binding` and `stage` argument parsers and returned paths);
+#link("native-reader-runtime.typ")[the runtime contract] owns the prepared
+runtime layout.
 
 Use `--help` and each subcommand's `--help` for the authoritative parser. Runtime
 preparation signs its copied Node before computing the runtime inventory. Backend
@@ -100,32 +133,40 @@ fake provider can verify delivery without implying a live service or account.
 
 == Integrated owner binding and acceptance
 
-The original 882 contract and `9b2dc87651eb16a809bb48dbe4539614cfe30d6a`
-remain ancestors. A normal no-ff merge integrates core correction
-`ec2c4af91988f0db66d494cea97a551ffd7cf180` and original-page owner
-`76f5ac13df10c2c16824323ab65fbf397ce4de7c`. Both new Swift files are
-registered in canonical `sources.json`; the same owner backend HTTP and
-`native_pages.py` are shipped in the current reader inventory. Staging checks
-ancestry and exact owner-file bytes; the app/delivery source revision names the
-current clean integration commit. Core integration does not imply final review.
+*Historical provenance, locally recorded.* The 882 NA11 component merge (see
+#link("../../../openspec/changes/deliver-native-reader-app/design.md")[the delivery design])
+and `9b2dc87651eb16a809bb48dbe4539614cfe30d6a` remain ancestors. The
+capabilities in
+#link("../../../tools/flow-reader/native/runtime/backend-delivery.json")[`backend-delivery.json`]
+name core correction `ec2c4af91988f0db66d494cea97a551ffd7cf180` and
+original-page owner `76f5ac13df10c2c16824323ab65fbf397ce4de7c`; those integration
+inputs are named historical records, not a current candidate result. The
+historical `82f5d948ce927f47d9ab04380f2e895ffed98c06b418565f6ff5338174a813c0`
+math-layout bytes are the `baseSHA256` of a later registered correction, not the
+current helper.
+
+*Current policy.* Staging verifies that ancestry, the fixed application snapshot
+and the exact owner-file bytes; app and delivery identity come from the current
+clean `H`. Current Swift membership is
+#link("../../../apps/macos/sources.json")[`sources.json`], and the verified reader
+tree includes `flow_reader/server/http.py` and `native_pages.py`. Core
+integration does not imply final review.
 
 Original mode uses `original-pdf-full-v1`, an immutable full-PDF/reset publication
 with accepted HTML/PDF input fingerprints, publication identity, sequence and
 PDF digest. It supplies page-local display selection. Original source anchors
 and source jumps remain unsupported; raw engine diff-v1 native consumption is
 unverified. Verified semantic reflow source actions retain their existing owner.
-The actual final helper is
-`82f5d948ce927f47d9ab04380f2e895ffed98c06b418565f6ff5338174a813c0`.
 Existing runtime component source provenance and its immutable dependency bytes
 remain distinct from the new app source revision. Input engine hash, engine
 build/version provenance, signed engine hash, signed runtime inventory and outer
 app checksum are separate identities. Prior stages are preserved.
 
-This build is a pre-GUI candidate. `--acceptance` requires an explicitly supplied
-external PM receipt; absence or rejection returns exit 2 while valid delivery
-integrity remains independently reportable. Normal app launch has no receipt
-dependency. Receipt validation records a PM decision, and cannot authenticate
-review quality, PM authority or user permission.
+*Current policy.* `--acceptance` requires an explicitly supplied external PM
+receipt; absence or rejection returns exit 2 while valid delivery integrity
+remains independently reportable. Normal app launch has no receipt dependency.
+Receipt validation records a PM decision, and cannot authenticate review quality,
+PM authority or user permission.
 
 ```sh
 python3 scripts/verify-native-reader-app.py <app> --require-delivery   --source-revision <exact-app-commit> --acceptance   --pm-acceptance-receipt <external-evidence>/acceptance.json
@@ -143,23 +184,29 @@ binding and integer `requiredSkips: 0`; requiredtests also records positive inte
 Synthetic passing receipts in tests verify only this mechanism and are never
 published as actual PM acceptance.
 
-Formal Review/Docs/Tester/native GUI/AX artifacts have not been supplied for this
-candidate. Its actual acceptance result remains exit 2. Current-host local app
-integrity, headless PDF/math paint, source-denied execution and local cache
-fixtures are distinct evidence. A macOS 13 deployment target and inspected
-closure do not certify macOS 13 execution. Live provider/account and VoiceOver
-speech remain unverified; recording a gate does not relabel those coverage facts.
-Required suite prerequisites/skips fail; the historical optional certificate
-check is separate.
+*Historical note, no bound current result.* The historical pre-GUI candidate
+acceptance record notes that no Formal Review/Docs/Tester/native GUI/AX artifacts
+were supplied and reports exit 2; that outcome belongs to that named candidate,
+not to `H`. Current-host app integrity, headless PDF/math paint,
+source-denied execution and local cache fixtures are separate evidence
+categories, not a substitute for PM acceptance. A macOS 13 deployment target and
+inspected closure do not certify macOS 13 execution. Live provider/account and
+VoiceOver speech are not covered by the recorded gates. Required suite
+prerequisites/skips fail; the optional certificate check is separate historical
+coverage.
 
-No command here authorizes live installation, launchd changes, activation, push,
-manual CI, Cloud or Rust compilation. Fixed GUI preparation `1e32419dd2cb448fb183ce563e39736cf64a1fca` and
-published reader/homepage `4871104deef949d437deccef8b39ddd48ed07bef` are
-historical integration inputs from normal no-ff merges. Their original bytes and
-C source proof are retained separately from registered owner corrections below;
-the transferred C test collects each actual Swift file once while retaining the
-standalone pre-registry path. The published unlimited tool-round/document-read
-policy is preserved with existing per-request and freshness/cancellation guards.
+*Current policy.* No command here authorizes live installation, launchd changes,
+activation, push, manual CI, Cloud or Rust compilation. The published unlimited
+tool-round/document-read policy is preserved with existing per-request and
+freshness/cancellation guards.
+
+*Historical note, no bound current result.* Fixed GUI preparation
+`1e32419dd2cb448fb183ce563e39736cf64a1fca` and published reader/homepage
+`4871104deef949d437deccef8b39ddd48ed07bef` are historical integration inputs
+named by the capability records. The handoff records their original bytes and C
+source proof separately from the registered owner corrections below, including
+that the transferred C test collects each actual Swift file once while retaining
+the standalone pre-registry path.
 
 The final source is frozen before runtime preparation, reader packaging, staging
 and app build. For production, runtime sourceSHA, reader headSha, delivery
@@ -240,13 +287,20 @@ binds a clean checkout in this implementation order:
 
 + *Historical ancestors and fixed historical prefix.* It verifies the historical
   owner revisions from correction baseline
-  `09c5186bff1850b17f6e85fe2f3115153520bc94`, applies `ownerCorrections` through
-  the snapshot recorded at fixed application revision
-  `4bd6e0da0d529dafa9993ff8467cac4652bfa2ac`, and requires that full applied
-  list to equal that snapshot's `sourceProvenance.ownerCorrections`. Missing or
-  altered prefix records fail as `unregistered source changes / owner source
-  drift in historical correction chain` before Settings ancestry is consulted
-  (*prefix rejection precedence*).
+  `09c5186bff1850b17f6e85fe2f3115153520bc94`, then applies `ownerCorrections`
+  one record at a time through the snapshot recorded at fixed application
+  revision `4bd6e0da0d529dafa9993ff8467cac4652bfa2ac`. For each record,
+  `apply_correction` validates the full revision/base ancestry, the Git-object
+  original/corrected digests and the exact changed-path inventory before the
+  record is accepted. Only after every prefix record applies successfully does
+  the binder require the applied list to equal that snapshot's
+  `sourceProvenance.ownerCorrections`. A record that fails ancestry, digest or
+  inventory validation fails at that `apply_correction` check; the
+  historical-chain equality diagnostic `unregistered source changes / owner
+  source drift in historical correction chain` is reserved for a successfully
+  applied list that differs from the snapshot (for example, a truncated prefix
+  whose retained records still validate). These rejections precede Settings
+  ancestry validation (*prefix rejection precedence*).
 + *Fixed application snapshot.* `FIXED_APPLICATION_SOURCES` binds base
   `72bd0b385d8d71ef4ad7f30d5067e9171493bc05` to revision `4bd6e0da` above,
   requires the exact non-delivery changed path set, and checks every file's
@@ -264,9 +318,14 @@ binds a clean checkout in this implementation order:
   must be a regular current file whose bytes equal its HEAD blob.
 
 A bad input fails at the stage that owns it; a later stage cannot repair an
-earlier historical, fixed-application or ancestry mismatch.
+earlier historical, fixed-application or ancestry mismatch. The historical-prefix
+checks, their equality check and the fixed-application snapshot all run before
+any Settings ancestry registration is consulted.
 
 === Settings registration chains (CMT82)
+
+CMT82 labels the Settings merge provenance work; the exact registrations,
+merges and records below are authoritative, not the label.
 
 The Settings merge correction has two sibling registrations, not one linear
 required record:
@@ -285,13 +344,16 @@ required record:
   current `a74d49a` history is such a candidate. Applicability is per candidate,
   not a global requirement.
 
-The check requires *full record equality*, not revision presence alone. It loads
-the record from the registration snapshot, selects it by exact `revision`, and
-requires the complete object (including `baseRevision` and every file's original
-and corrected digest) to occur in the candidate's current `ownerCorrections`.
-The same revision with an altered file digest or a missing record fails with
-`ancestry-scoped owner correction missing: <merge>`; an absent merge commit fails
-revision validation first, and an absent registration snapshot is exempt.
+For an applicable post-fixed Settings registration, the check requires *full
+record equality*, not revision presence alone. It loads the record from the
+registration snapshot, selects it by exact `revision`, and requires the complete
+object (including `baseRevision` and every file's original and corrected digest)
+to occur in the candidate's current `ownerCorrections`. The same revision with an
+altered file digest or a missing record fails with `ancestry-scoped owner
+correction missing: <merge>`; an absent merge commit fails revision validation
+first, and an absent registration snapshot is exempt. A historical-prefix record
+that fails its own `apply_correction` check is reported there, before this
+comparison.
 
 The focused regressions in
 #link("../../../tests/flow-app/test_native_source_binding.py")[`test_native_source_binding.py`]
@@ -304,8 +366,9 @@ are:
   the record or alters its first corrected digest on each applicable tip and
   expects the ancestry diagnostic.
 - `test_cmt82_settings_registration_preserves_historical_prefix_precedence`
-  truncates the historical prefix on the main and feature tips and expects the
-  historical `unregistered source changes` failure first.
+  truncates the validated historical prefix to its first record on the main and
+  feature tips and expects the historical `unregistered source changes` failure
+  first.
 - `test_cmt82_unrelated_current_main_needs_neither_legacy_record` verifies the
   current-main case requires neither sibling record.
 
@@ -343,6 +406,12 @@ verifier for H.
 
 == Existing updater consumer — NA14
 
+Current policy here is enforced by
+#link("../../../scripts/native_delivery_consumer.py")[`native_delivery_consumer.py`]
+and #link("../../../scripts/native_delivery_artifact.py")[`native_delivery_artifact.py`]
+through the existing run, reader and signing owners. The NA14 handoff result at
+the end of this section is a historical note, not a current candidate outcome.
+
 The golden old CLI remains fetch-engine --run-id R, fetch-reader-bundle --run-id R,
 then build --engine with the printed engine path. Checkout HEAD must be run head H.
 Fetch writes schema-2 native-delivery-context.json beside the engine; the current
@@ -365,8 +434,10 @@ embedded in the authenticated app. No latest lookup, mtime, global last-run data
 is used. Download success alone does not mean app production success.
 
 The current payload must exist in the artifact app. Old engine build provenance
-E is permitted, while app/delivery/runtime/reader and run H agree. Build compiles
-current Swift/resources, never copies an old signed app as its final result.
+`E` is permitted, while app, delivery, reader and checkout agree with `H`; the
+runtime follows the retained-runtime policy above (current `H` for production,
+explicitly development-scoped retained bytes otherwise). Build compiles current
+Swift/resources, never copies an old signed app as its final result.
 Explicit --delivery follows the same source/engine checks and cannot override a
 run-bound payload. A standalone engine needs explicit delivery; --management-only
 is a labelled nonshipping fixture that fails require-delivery. Missing identity
@@ -382,14 +453,19 @@ Failure, interruption or input drift leaves a valid previous app/cache stage
 unchanged. There is no local dependency acquisition fallback. A run lacking the
 current portable payload fails before install and requires a producer repair.
 
-Offline transport and service spies are simulations. Actual current Swift build,
-codesign and require-delivery verification are separately recorded in the NA14
-handoff. No live updater file, installer, restart, launchctl, remote CI or push is
-part of this validation. The installed old updater is not assumed updated by a
-repo script edit. Current integration is staged; GUI inspection remains partial,
-official final review needs fixes and PM acceptance is incomplete. Exact new
-source/executable GUI/AX, delta review and final integration remain PM gates.
-Actual final PM receipt remains absent; acceptance stays 2.
+*Current policy.* Offline transport and service spies are simulations. No live
+updater file, installer, restart, launchctl, remote CI or push is part of this
+validation. The installed old updater is not assumed updated by a repo script
+edit.
+
+*Historical note, no bound current result.* The NA14 handoff separately recorded
+a current Swift build, codesign and require-delivery pass, staged integration,
+partial GUI inspection, pending official review fixes and incomplete PM
+acceptance, with no final PM receipt and an observed acceptance exit 2. Those
+outcomes belong to the candidate that handoff names; they are not a result for
+the current tree. Exact new source/executable GUI/AX, delta review and final
+integration remain separate PM gates, and a gate is recorded only against the
+candidate bytes it names.
 
 == Permission-preserving producer/consumer transport
 
