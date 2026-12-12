@@ -97,7 +97,7 @@ The registered Paged Reader SHALL expose the shared Flow Drawer only when its pr
 - **WHEN** an HTML compile uses bytes that differ from the saved inputs, including a resident cached dependency or a same-size, same-mtime source or configured font replacement
 - **THEN** Paged Flow is withheld unless the resident compiler's exact source, binary dependency and configured font evidence matches the saved bytes
 - **AND** parsed and binary reads use the original compiler bytes, including UTF-8 BOMs, in the proof
-- **AND** the HTML content gate and normal HTML publication and restore behavior still apply
+- **AND** the [HTML content gate](../../design.md#content-gate) and normal HTML publication and restore behavior still apply
 
 #### Scenario: Authoritative compiler evidence is unavailable
 
@@ -116,7 +116,7 @@ The registered Paged Reader SHALL expose the shared Flow Drawer only when its pr
 
 - **WHEN** a registered preview accepts a frame whose versioned input proof matches its managed Web Viewer peer
 - **THEN** the shared Flow Drawer uses the accepted page fill and the existing responsive and proof expansion behavior
-- **AND** activating a proof step uses the bounded compiler position resolved for that frame and request
+- **AND** activating a [proof step](../../design.md#follow-a-flow-proof-step-and-read-back) uses the bounded compiler position resolved for that frame and request
 - **AND** reading into another section updates the drawer from the same verified positions
 
 #### Scenario: Use keyboard controls while Flow is modal
@@ -141,7 +141,7 @@ The registered Paged Reader SHALL expose the shared Flow Drawer only when its pr
 
 - **WHEN** valid Flow targets exceed the request limit after JSON serialization and UTF-8 encoding
 - **THEN** the browser sends ordered batches within 262,144 bytes of JSON and 256 targets per batch
-- **AND** it publishes the merged results in target order after the replies match the frame, proof and requests and the Flow token is current
+- **AND** it publishes the merged results in target order after the replies match the frame, proof and requests and the [Flow token](../../design.md#flowtoken) is current
 
 #### Scenario: The reader navigates again before Flow resolves
 
@@ -157,13 +157,25 @@ The registered Paged Reader SHALL expose the shared Flow Drawer only when its pr
 #### Scenario: Flow changes while a target request is pending
 
 - **WHEN** Flow metadata is replaced or deleted before the response is applied, even when the accepted frame stays the same
-- **THEN** the browser checks the current Flow token after receiving the response and discards the stale navigation
+- **THEN** the browser checks the current [Flow token](../../design.md#flowtoken) after receiving the response and discards the stale navigation
 
 #### Scenario: A request has no matching publication or Flow data
 
 - **WHEN** a Paged Flow request supplies a foreign proof or has no available accepted publication or Flow data
 - **THEN** the backend rejects it before rechecking compiler source contents
 - **AND** matching requests use the shared accepted-snapshot validator outside the publication and Flow locks, limiting metadata reads, directory and configured font enumeration, and compiler input reads
-- **AND** Flow records must identify canonical paths in the accepted graph and cannot use a live filesystem alias to find a target
+- **AND** Flow records must identify canonical paths in the [accepted graph](../../design.md#accepted-html-world-and-graph) and cannot use a live filesystem alias to find a target
 - **AND** a final bounded metadata pass detects source and font replacements during the scan, including after an earlier input has been read
 - **AND** budget exhaustion withholds paged Flow and successful requests return only while the captured publication and Flow data remain current
+
+#### Scenario: Reject a malformed Flow request
+
+- **WHEN** a Paged Flow request is not valid JSON, exceeds the request budget, or fails the frame, proof, target-count or target bounds
+- **THEN** the engine ignores it and sends no reply
+- **AND** no Flow observation, navigation or accepted frame changes
+
+#### Scenario: A parsed Flow request no longer matches the accepted identity
+
+- **WHEN** a parsed Flow request names a frame or proof that is no longer current, or its compile is no longer successful
+- **THEN** the engine replies with the request's `request`, `frame` and `proof` and `results: null`
+- **AND** the browser leaves the batch unresolved and does not move the viewport

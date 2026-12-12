@@ -643,9 +643,15 @@ enables the `flow` identity on subsequent frames. Older peers that only
 understand `current` can still render the paged preview and use the page
 navigator on the rendered document. The Flow request is a text frame
 `paged-flow {"request":42,"frame":"7","proof":"v1:…","targets":[…]}`.
-`request` is an unsigned 32-bit correlation ID, `frame` is a decimal string
-of at most 20 digits, and `proof` is the 35-character project proof. The engine
-accepts at most 256 targets and 256 KiB of request JSON. A target carries a
+`request` is an unsigned 32-bit correlation ID. The producer assigns `frame`
+from a monotonically increasing counter, so a valid producer frame ID is a
+nonempty decimal string of at most 20 digits, and the producer emits `proof` as
+`v1:` followed by 32 lowercase hex digits (35 bytes). The receiver does not
+parse `frame` as a number: it accepts any string whose UTF-8 length is at most
+20 bytes and compares it by exact string equality, so an empty or nondecimal
+value passes parsing and fails identity instead. The receiver requires `proof`
+to be exactly 35 bytes and likewise compares it exactly. The engine accepts at
+most 256 targets and 256 KiB of request JSON. A target carries a
 project-relative slash-delimited `file` of at most 512 UTF-8 bytes, an inclusive
 one-based `lines` pair as `[first, last]` up to 10,000,000, and either a `label`
 up to 256 UTF-8 bytes or a `sourceProof` (with no target-kind discriminator on
@@ -659,8 +665,14 @@ The engine replies with binary `paged-flow,<JSON>` containing the same
 `results: null` means the frame or compile is no longer current. An item is
 `{"status":"mapped","position":{…}}`, `{"status":"unmapped"}` or
 `{"status":"ambiguous"}`. Nonfinite or out-of-page coordinates are unmapped.
-Malformed requests are ignored. The engine checks the connection frame,
-latest accepted compile view and compile status both before and after resolving.
+A request is malformed and ignored without a reply when it is not valid JSON,
+exceeds 256 KiB, has a `frame` longer than 20 UTF-8 bytes, a `proof` that is not
+35 bytes, more than 256 targets, any invalid target, or a `request` outside the
+unsigned 32-bit range. On a Flow-capable connection, a parsed request that fails
+the identity check is not malformed: the engine still replies, echoing
+`request`, `frame` and `proof`, with `results: null`. The engine checks the
+connection frame, latest accepted compile view and compile status both before
+and after resolving.
 
 The browser pairs each chrome packet with the next vector frame. Only a
 successful render of the latest merged frame may publish its chrome, with one
@@ -1074,16 +1086,27 @@ Linux builder with `python3 scripts/engine-input-hash.py`, whose native target
 is already Linux x86-64; the two digests must agree.
 
 Record local source identity with `git rev-parse HEAD` in the local Git
-worktree, and verify cross-host source parity by confirming the local and
-builder Linux input digests match (which already include tracked
-`locales/tinymist-rt.toml`). Because `engine-input-hash.py` excludes the
+worktree, and confirm the local and builder Linux input digests match (which
+already include tracked `locales/tinymist-rt.toml`). That digest proves engine
+input parity only. `scripts/engine-input-hash.py` does not hash the Python
+Reader and runtime under `tools/flow-reader/` or the browser fixture drivers,
+fixtures and helper scripts under `tests/preview/`, so matching input digests
+alone cannot attribute fixture results to the local revision. Before accepting
+a fixture result, also record an independent, revision-bound inventory for
+those separate sources: enumerate every tracked path under `tools/flow-reader/`
+and `tests/preview/` at the same `HEAD` with its mode and SHA-256, record the
+inventory's own digest, and verify every entry against the Seoul workspace
+before running the fixture. The real 427-entry Git/Seoul comparison is evidence
+only for the 427 entries it actually names and compares; do not extend it to
+runtime or driver paths outside that set, and do not substitute it for this
+revision-bound inventory. Because `engine-input-hash.py` excludes the
 gitignored staged outputs under `crates/tinymist-assets/src/`, builder-only
 artifact verification checks that `crates/tinymist-assets/src/tinymist-rt.toml`
 matches `locales/tinymist-rt.toml`, checks `$engine` and both staged files with
 `test -s`, and records `sha256sum` for `$engine`,
 `crates/tinymist-assets/src/typst-preview.html` and
-`crates/tinymist-assets/src/tinymist-rt.toml` alongside the source revision and
-fixture results.
+`crates/tinymist-assets/src/tinymist-rt.toml` alongside the source revision,
+the separate source inventory and fixture results.
 
 The fixture also needs the offline Typst package `preview/tiptoe/0.4.0`.
 `TYPST_PACKAGE_CACHE_PATH` is the package cache root and defaults to
