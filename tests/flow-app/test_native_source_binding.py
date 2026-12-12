@@ -192,6 +192,14 @@ CMT82_MAIN_MERGE = '50309f1eea5f177717b7dba3f2625aeeae2727f3'
 # A later main-line head that descends from both registrations; the feature
 # registration must not add a second required record there.
 CMT82_MAIN_DESCENDANT = '1d776ea38aa1a372e26f7344fe4f434deba250fb'
+# Phase 8 merged CMT82 main, inheriting two delivery files byte-for-byte. Those
+# paths stay bound by their own owner corrections instead of the feature scope.
+PHASE8_INTEGRATION = 'a427d5c847970bc051d9bec5e8f3a60e2cc982d8'
+CMT82_MAIN = '4337175746de6001dea44a75f7fc68f5ff033f8a'
+CMT82_INHERITED_DELIVERY_PATHS = (
+    'docs/tinymist/dev/native-reader-delivery.typ',
+    'scripts/stage-native-reader-delivery.py',
+)
 spec = importlib.util.spec_from_file_location('native_source_binding', ROOT/'scripts/stage-native-reader-delivery.py')
 owner = importlib.util.module_from_spec(spec); spec.loader.exec_module(owner)
 
@@ -448,25 +456,50 @@ class FixedSourceBinding(unittest.TestCase):
     def test_phase8_scope_matches_cumulative_origin_diff(self):
         # Committed review follow-up scope must enumerate exactly the paths the
         # Phase 8 candidate changed since the Phase 8 origin proof, with no
-        # missing or extra entry. An integration merge keeps that candidate as
-        # its first parent; main's delivery sources are verified by their own
-        # owner corrections rather than added to the feature's cumulative scope.
+        # missing or extra entry. A candidate on the recorded integration
+        # lineage keeps its full cumulative diff, including later commits; the
+        # two delivery files inherited byte-for-byte from CMT82 main remain bound
+        # by their own owner corrections instead of the feature's scope.
         base = '99a3dea764fbfce461e487c9ce6c8dd048b00237'
-        parents = subprocess.check_output([
-            'git', '-C', str(ROOT), 'rev-list', '--parents', '-n', '1', 'HEAD',
-        ], text=True).split()
-        if len(parents) > 2:
+
+        def parents(revision):
+            return subprocess.check_output([
+                'git', '-C', str(ROOT), 'rev-list', '--parents', '-n', '1', revision,
+            ], text=True).split()
+
+        def is_ancestor(revision, candidate):
+            return subprocess.run([
+                'git', '-C', str(ROOT), 'merge-base', '--is-ancestor', revision, candidate,
+            ]).returncode == 0
+
+        def blob(revision, path):
+            result = subprocess.run([
+                'git', '-C', str(ROOT), 'rev-parse', '--verify', '-q',
+                f'{revision}:{path}',
+            ], capture_output=True, text=True)
+            return result.stdout.strip() if result.returncode == 0 else None
+
+        integrated = is_ancestor(PHASE8_INTEGRATION, 'HEAD')
+        if integrated:
+            target = 'HEAD'
+        elif len(parents('HEAD')) > 2:
             target = 'HEAD^1'
         else:
-            # A follow-up commit recorded on an integration merge still compares
-            # against the candidate that merge kept as its first parent.
-            parent = subprocess.check_output([
-                'git', '-C', str(ROOT), 'rev-list', '--parents', '-n', '1', 'HEAD^1',
-            ], text=True).split()
-            target = 'HEAD^1^1' if len(parent) > 2 else 'HEAD'
+            # Outside the integrated lineage preserve the existing two-parent
+            # candidate rule for a follow-up recorded on a merge.
+            target = 'HEAD^1^1' if len(parents('HEAD^1')) > 2 else 'HEAD'
+        # Only an exact CMT82 main inheritance may leave those two paths out of
+        # the cumulative scope; any other extra path, or drifted bytes, fails.
+        inherited = set()
+        if (is_ancestor(PHASE8_INTEGRATION, target)
+                and is_ancestor(CMT82_MAIN, target)):
+            inherited = {
+                path for path in CMT82_INHERITED_DELIVERY_PATHS
+                if blob(target, path) == blob(CMT82_MAIN, path)
+            }
         actual = set(subprocess.check_output([
             'git', '-C', str(ROOT), 'diff', '--no-renames', '--name-only', base, target,
-        ], text=True).splitlines())
+        ], text=True).splitlines()) - inherited
         scope = (ROOT/'openspec/changes/reuse-paged-reader-chrome/scope.md').read_text()
         phase = scope.split('## 8. Committed review follow-up\n', 1)[1]
         declared = {line.split('`')[1] for line in phase.splitlines() if line.startswith('- ')}
