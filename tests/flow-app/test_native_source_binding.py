@@ -536,8 +536,8 @@ class FixedSourceBinding(unittest.TestCase):
             # Outside the integrated lineage preserve the existing two-parent
             # candidate rule for a follow-up recorded on a merge.
             target = 'HEAD^1^1' if len(parents('HEAD^1')) > 2 else 'HEAD'
-        # Only an exact CMT82 main inheritance may leave those two paths out of
-        # the cumulative scope; any other extra path, or drifted bytes, fails.
+        # Exclude only byte-identical inherited files. The two post-merge
+        # policy files have a separate pinned inventory, outside Phase 8.
         inherited = set()
         if (is_ancestor(PHASE8_INTEGRATION, target)
                 and is_ancestor(CMT82_MAIN, target)):
@@ -545,6 +545,12 @@ class FixedSourceBinding(unittest.TestCase):
                 path for path in CMT82_INHERITED_DELIVERY_PATHS
                 if blob(target, path) == blob(CMT82_MAIN, path)
             }
+        if is_ancestor(PAGED_GUI_POLICY, target):
+            for path in ('.github/acceptance/paged-reader.json', '.omb-runner-merge.json'):
+                registered = blob(PAGED_GUI_POLICY, path)
+                self.assertIsNotNone(registered)
+                self.assertEqual(blob(target, path), registered, 'registered GUI policy drift: ' + path)
+                inherited.add(path)
         actual = set(subprocess.check_output([
             'git', '-C', str(ROOT), 'diff', '--no-renames', '--name-only', base, target,
         ], text=True).splitlines()) - inherited
