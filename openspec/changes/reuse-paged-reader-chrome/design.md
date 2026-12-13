@@ -494,7 +494,7 @@ new frame.
 Reading position uses the existing `ThemeReadingState` path in
 [`document-theme.ts`](../../../tools/typst-preview-frontend/src/features/appearance/document-theme.ts)
 and [`main.js`](../../../tools/typst-preview-frontend/src/main.js). Its exact
-invariant is: `capture()` adopts `{scrollTop, scrollLeft, scale, page}` only
+invariant is: `capture()` adopts `{top, left, scale, page}` only
 from a document context that already completed a render (`didRender`); before
 the first completed render it returns the last displayed snapshot (initially
 none) instead of the uninitialized replacement, and it may repeat that snapshot
@@ -544,10 +544,12 @@ After a completed render the caller invokes `afterRender(document, revision)`
 with those frame-bound values. `beforeReset()` captures that reference origin
 and `previewPages(root).get(origin.page + 1)?.fingerprint` only when a rendered
 identity exists; a missing origin, page or fingerprint leaves no pending
-snapshot. `afterRender` clears the pending snapshot on every call, replaces the
-recorded identity only when both values are defined, and restores only when the
-pending document equals the new document and the new page's fingerprint equals
-the captured one.
+snapshot. `afterRender` clears the pending snapshot on every call, records the
+new `(document, revision)` identity only when both values are truthy, and sets
+the recorded identity to `undefined` when either of them is missing or falsy so
+that no later `beforeReset()` captures against a stale identity. It restores
+only when the pending document equals the new document and the new page's
+fingerprint equals the captured one.
 
 Restoration calls `restoreReferenceOrigin(origin, scroller, root)`. It finds
 `.typst-page-inner[data-page-number="${origin.page}"]` (the same zero-based
@@ -559,20 +561,25 @@ and
 `left = scrollLeft + pageRect.left - scrollportRect.left + origin.x * pageRect.width`.
 With `viewportY = 0` this puts the captured scrollport-top point back at the
 scrollport top-left. `afterRender` returns that result, and `ws.ts` requests a
-viewport change only when it is true. Any `pointerdown`, `touchmove`, `wheel` or
-`keydown` on the owner document clears the pending snapshot, and `dispose()`
-clears the identity and removes those listeners.
+viewport change only when it is true. `pointerdown`, `touchmove` and `wheel`
+cancellation listeners are attached to the scroller, while only `keydown` is
+attached on the owner document; any of them clears the pending snapshot, and
+`dispose()` clears the identity and removes those listeners.
 
 The page fingerprint is a 32-bit FNV-1a hash (offset basis 2166136261, prime
 16777619, `Math.imul`, `>>> 0`, unpadded `toString(16)`) of
 `JSON.stringify([width, height, ...lines.map(...)])`
 (`tools/typst-preview-frontend/src/features/selection/text-selection.ts`).
 `width` and `height` are the page's `data-page-width` and `data-page-height`;
-each `.tsel` line contributes `[textContent, x, y, width, height]` with bounds
-normalized to the page box and rounded to half a CSS pixel. Only pages with text
-lines and nonzero page dimensions and rect receive a fingerprint. The hash
-therefore covers both visible page text and its layout, so moving a preceding
-figure invalidates old coordinates even when the page's words are unchanged.
+each `.tsel` line contributes `[textContent, x, y, width, height]`, where
+`pageFragment` first converts each CSS bound into document page units — the CSS
+offset or size times the page's `data-page-width` (or `data-page-height`) over
+the page rect's width (or height), so the result is in Typst points and is
+independent of display zoom and renderer scale — and only then rounds it to half
+a Typst point, not half a CSS pixel. Only pages with text lines and nonzero page
+dimensions and rect receive a fingerprint. The hash therefore covers both
+visible page text and its layout, so moving a preceding figure invalidates old
+coordinates even when the page's words are unchanged.
 
 [`document-theme.test.ts`](../../../tools/typst-preview-frontend/src/features/appearance/document-theme.test.ts)
 covers capture without moving the document, the no-completed-render case and
