@@ -11,8 +11,24 @@ artifacts and evidence.
 - **Reader host** — the `flow_reader` Python server
   (`tools/flow-reader/flow_reader/server/`) that owns accepted document state,
   the registered proxy, HTTP/WebSocket delivery and reader-scoped assets.
+- **Open and closed ReaderState** — one `ReaderState`
+  (`tools/flow-reader/flow_reader/server/state.py`) is open from construction
+  until its `close()` method sets `closed = True` under the state lock; the
+  owning runtime or server shutdown calls `close()`, and no other path sets it.
+  "The state is open" in a proof or publication check means `state.closed` is
+  false.
 - **Web Viewer** — the HTML reader served at `/d/<reader-id>/`; it adapts
   accepted HTML to Reader Common policy.
+- **HTML selection and editor actions** — the Web Viewer's `SelectionActions`
+  (`tools/flow-reader/flow_reader/services/selection.py`): selection-to-source
+  lookup (`locate`), source highlight (`highlight`) and focus save/restore
+  (`save_focus`, `read_focus`); and `SavedSourceNavigation`
+  (`tools/flow-reader/flow_reader/services/navigation.py`): source reveal
+  (`source`, `source_text`) and cursor placement (`cursor`). Highlight, focus
+  save, focus read and saved-source navigation guard the accepted snapshot with
+  `AcceptedSnapshot.current`; `locate` reads the accepted bundle under the
+  publication revision guard. "HTML selection" in this design means these
+  actions, not Paged Flow or the browser's native text selection.
 - **Reader Common** — the renderer-independent policy and assets in
   `tools/reader-common/`, shared by the Web Viewer and the paged adapter.
 - **Paged adapter** — the registered document adapter that supplies SVG page
@@ -88,6 +104,11 @@ artifacts and evidence.
   `/p/<preview-id>/*` to `PreviewProxy.serve`; `server/preview_proxy.py` owns the
   `/__reader_paged_flow__` route, its proof query validation and its HTTP
   guards.
+- **FlowFrame and FlowIdentity** — a `FlowFrame` is the engine's frame-bound
+  prepared Flow record pairing one accepted `CompileView` (the engine's compiled
+  snapshot handle) with its proof and resolver; `FlowIdentity {frame, proof}`
+  names that frame. The browser receives it in the `paged-chrome` packet and
+  echoes it in Flow requests.
 - **FLOW-02 model** — Reader Common's shared drawer model, markup, styles and
   controller in `tools/reader-common/flow/`; the Web Viewer and the paged
   adapter both mount it. The drawer is docked when it occupies the side panel
@@ -151,6 +172,15 @@ artifacts and evidence.
   access layer that serves reads from cache and overlays, and the watcher is the
   file-change subscription that swaps changed entries into the VFS. Both pass
   `Bytes` clones through unchanged, so `ObservedBytes` provenance survives them.
+- **Canonical ownership and unavailable ownership** — canonical ownership is
+  the `ObservedFile {requested, path, bytes, source}` that
+  `Vfs::observed_file` returns for a cached VFS entry, binding the canonical
+  path to the exact bytes the compile read. Unavailable ownership is
+  `observed_file` returning `None`: no cached entry, missing requested or
+  content evidence, a requested path that no longer matches the observed path, a
+  build without the `system` feature or a non-Unix platform. Frame preparation
+  requires canonical ownership for every dependency and withholds Flow when
+  ownership is unavailable.
 - **Generated resident entry wrapper** — the synthetic entry file the resident
   compiler generates for a request; it is excluded from input evidence.
 - **Resolver face and indexed face** — a resolver face is a font face already
@@ -305,22 +335,81 @@ hash the compiler inputs. `paged_flow_payload` requires `contentGatePassed` at
 the initial proof check and again at the final currency check, so an incomplete
 publication can restore HTML but cannot expose Paged Flow.
 
+### Paged Flow enablement
+
+Paged Flow has one enablement owner, `ReaderState.paged_flow_enabled` in
+`tools/flow-reader/flow_reader/server/state.py`, and it defaults to `False` for
+every constructed state. `ReaderRuntime.start()` in
+`tools/flow-reader/flow_reader/server/cli.py` sets it to `True` only on each
+managed document state it creates for a registered profile; the legacy
+`run_document` path in the same module constructs a state without enabling it,
+and engine-served direct, slide and editor-embedded previews are outside
+`ReaderState` entirely. Enablement gates the whole proof path rather than only
+the HTTP route:
+
+- `ReaderState.compile()` passes `capture_input_evidence=True` to
+  `compile_project` only when it is enabled; otherwise the compile returns no
+  `inputEvidence` and therefore no `v2:` fingerprint.
+- `ReaderState.load_result()` calls `accepted_paged_inputs` only when it is
+  enabled and the report's `contentGatePassed` is true, and publishes
+  `state.paged_inputs` only from a successful result; a disabled state leaves
+  `paged_inputs` as `None`.
+- `ReaderState.paged_flow_payload(proof)` first requires that published
+  `paged_inputs` object to be present and its proof to match, so a disabled or
+  unpublished state cannot reach projection.
+
+Enablement alone is not sufficient. `ReaderState.__init__` constructs
+`ChapterFlowStore(project.root)`, whose exact path is
+`<project-root>/.lagrangian/chapter-flow.json`. The file is optional: absence,
+an open failure, a non-regular file or symlink (`O_NOFOLLOW` plus a regular-file
+check), a size above 16 MiB, a change during the read, invalid JSON, or a map
+that fails `_valid_map` (exactly `schema_version == 1`, well-formed file,
+section and node records, and at least one section) leaves `token` and `data`
+as `None`. `refresh()` resets both values whenever the five-field file version
+changes (see [flowToken](#flowtoken)), so deleting or replacing the file
+invalidates the previous token. Under the Flow lock
+`paged_flow_payload` calls `refresh()` and returns `None` before projection when
+the token is `None`. Paged Flow therefore requires both a managed
+document with `paged_flow_enabled = True` and a currently valid
+`chapter-flow.json` token; satisfying only one of them withholds the payload and
+the proxy replies 404.
+
 ### flowToken
 
 `flowToken` is the accepted Flow token: the first 16 lowercase hex digits of
 the loaded Flow file's SHA-256, assigned by `ChapterFlowStore.refresh()`
 (`tools/flow-reader/flow_reader/services/chapter_flow.py`) when it reads a valid
 project-local Flow map. A response carries it beside `available`, `proof` and
-`files`. The browser accepts a payload only when `available` is truthy, `proof`
-echoes the connection identity, `files` is an array and `flowToken` matches
+`files`. The connection identity is the accepted paged frame's
+`FlowIdentity {frame, proof}` from `flowIdentity` in
+`tools/typst-preview-frontend/src/features/chrome/paged-flow.ts`: `frame` is the
+producer's frame ID and `proof` is the accepted paged world's `v1:` input proof.
+The HTTP payload carries only `proof` and must echo
+`connection.identity.proof`; each WebSocket batch also echoes `frame`. The
+browser accepts a payload only when `available` is truthy, `proof` echoes the
+connection identity's proof, `files` is an array and `flowToken` matches
 `^[a-f0-9]{16}$`, and then rechecks the token in a second fetch before an
 activation commits (see
 [PagedFlow browser operational bounds](#pagedflow-browser-operational-bounds)).
 On the host, `ChapterFlowStore.current(token)` requires a non-`None` token equal
 to the current token and the Flow file version to equal the refresh stamp, so a
-replaced or deleted file invalidates it. `paged_flow_payload` uses that
-predicate in its final currency check, and a replacement token also discards
-position-indexed drawer focus.
+replaced or deleted file invalidates it. The Flow file version is
+`_file_version()`, the `(st_dev, st_ino, st_mtime_ns, st_size, st_ctime_ns)`
+tuple of the `fstat` on the no-follow-opened regular file, or `None` when the
+file cannot be opened that way. The refresh stamp is the private `_stamp` that
+`refresh()` records for the token and parsed data it currently holds: it is set
+to the observed version when the file is opened, compared with the post-read
+`fstat` and reset to `None` when they differ, and replaced with the newly
+observed version when a later refresh sees a different file. `current()`
+compares the full five-field tuple, including device, inode and change time, not
+a content digest; `stamp()` is a separate public accessor that returns only the
+first four fields and is not the token-currency check. Position-indexed drawer focus is the recovery of the
+focused Flow row by its previous tree key, branch key or section-menu child
+index in `FlowDrawer.present()` (`tools/reader-common/flow/drawer.js`); it is
+distinct from outline row identity, which keys authored labels. A replacement
+token sets `treeChanged`, discards all three position keys and, when the drawer
+held focus, moves focus to its close control. `paged_flow_payload` uses
+`current()` in its final currency check.
 
 ## Browser and engine ownership
 
@@ -391,8 +480,10 @@ A theme request reconnects the paged shell to the engine's theme-specific
 WebSocket (`_theme/<theme>`) and produces a new accepted paged frame; chrome
 adopts that frame only when it renders. This path exists only when the shell
 reports the native theme capability (`nativeTheme`), which installs the theme
-selector; otherwise the theme shortcut changes renderer inversion instead of
-requesting a new document. In
+selector. Without `nativeTheme`, the lowercase `t` shortcut calls `toggleTheme`
+in [`ws.ts`](../../../tools/typst-preview-frontend/src/ws.ts), which toggles the
+`invert-colors` class on `#typst-app`: the rendered colors invert without a
+recompile or a `_theme/<theme>` WebSocket request. In
 [`paged-chrome.ts`](../../../tools/typst-preview-frontend/src/features/chrome/paged-chrome.ts),
 `accept()` resets `sampledPage` and `afterViewport()` re-samples the page under
 `visibleTop()` and calls `applyFill(frame.pageFills[index] ?? undefined)`. The
@@ -415,10 +506,80 @@ the fill and page indicator settle against the restored position; the
 snapshot's `scale` and `page` are applied when the replacement document is
 created, before that render. A full `new` frame outside theme replacement uses
 [`ReadingRecovery`](../../../tools/typst-preview-frontend/src/features/session/reading-recovery.ts)
-instead and restores only when the document identity and the page's layout
-fingerprint still match. [`document-theme.test.ts`](../../../tools/typst-preview-frontend/src/features/appearance/document-theme.test.ts)
+instead. Its identity is the pair `(document, revision)`; both must be present,
+but only `document` and the visible page fingerprint are compared on restore.
+
+- `document` is the `focus-document` wire value: the engine's
+  `preview_document_id()`, a 32-character lowercase hex
+  `"{:032x}"` of `hash128((workspace_root, entry))`
+  (`crates/tinymist/src/tool/preview/compile.rs`). It identifies the managed
+  workspace and entry and stays stable across engine restarts and upgrades. The
+  browser accepts only `^[a-f0-9]{32}$` and otherwise leaves the identity
+  undefined.
+- `revision` is the `focus-revision` value, `view.revision()` for the compile
+  snapshot that produced the frame. It is process-local and can repeat after a
+  restart, so a matching number alone never proves that old page coordinates
+  still apply; conversely an edit elsewhere can change it while the visible page
+  is unchanged. `afterRender` records it as part of the identity but does not
+  require it to equal the captured revision.
+
+The captured reading position is a `ReferenceOrigin` from
+[`reference-navigation.ts`](../../../tools/typst-preview-frontend/src/features/navigation/reference-navigation.ts):
+`{page, x, y, viewportY?}`. `captureReferenceOrigin(scroller, root)` runs with
+its default `viewportY = 0`, so the reference point is the top-left corner of
+the scrollport. For each rendered `.typst-page-inner` with a positive rect it
+records the raw zero-based `data-page-number` as `page`, with `pageRect` as that
+element's bounding rect and `scrollportRect` as the scroller's:
+`x = (scrollportRect.left - pageRect.left) / pageRect.width`,
+`y = (scrollportRect.top - pageRect.top) / pageRect.height`, and `viewportY = 0`.
+It picks the page with the smallest vertical distance between the scrollport top
+and that page's rect (`0` when the top is inside the page), keeping the first
+match in DOM order on a tie; at a shared page boundary the earlier page
+therefore wins.
+Because `previewPages` keys fingerprints by one-based page number, the matching
+fingerprint is read at `origin.page + 1`.
+
+`beforeReset()` runs when a replacement is about to reset the retained model.
+After a completed render the caller invokes `afterRender(document, revision)`
+with those frame-bound values. `beforeReset()` captures that reference origin
+and `previewPages(root).get(origin.page + 1)?.fingerprint` only when a rendered
+identity exists; a missing origin, page or fingerprint leaves no pending
+snapshot. `afterRender` clears the pending snapshot on every call, replaces the
+recorded identity only when both values are defined, and restores only when the
+pending document equals the new document and the new page's fingerprint equals
+the captured one.
+
+Restoration calls `restoreReferenceOrigin(origin, scroller, root)`. It finds
+`.typst-page-inner[data-page-number="${origin.page}"]` (the same zero-based
+number) and requires a positive rect; a missing or zero-size page returns
+`false` and restores nothing. `viewportY` is `origin.viewportY` when finite and
+`0` otherwise. Otherwise it applies, in one instant scroll,
+`top = scrollTop + pageRect.top - scrollportRect.top + origin.y * pageRect.height - viewportY`
+and
+`left = scrollLeft + pageRect.left - scrollportRect.left + origin.x * pageRect.width`.
+With `viewportY = 0` this puts the captured scrollport-top point back at the
+scrollport top-left. `afterRender` returns that result, and `ws.ts` requests a
+viewport change only when it is true. Any `pointerdown`, `touchmove`, `wheel` or
+`keydown` on the owner document clears the pending snapshot, and `dispose()`
+clears the identity and removes those listeners.
+
+The page fingerprint is a 32-bit FNV-1a hash (offset basis 2166136261, prime
+16777619, `Math.imul`, `>>> 0`, unpadded `toString(16)`) of
+`JSON.stringify([width, height, ...lines.map(...)])`
+(`tools/typst-preview-frontend/src/features/selection/text-selection.ts`).
+`width` and `height` are the page's `data-page-width` and `data-page-height`;
+each `.tsel` line contributes `[textContent, x, y, width, height]` with bounds
+normalized to the page box and rounded to half a CSS pixel. Only pages with text
+lines and nonzero page dimensions and rect receive a fingerprint. The hash
+therefore covers both visible page text and its layout, so moving a preceding
+figure invalidates old coordinates even when the page's words are unchanged.
+
+[`document-theme.test.ts`](../../../tools/typst-preview-frontend/src/features/appearance/document-theme.test.ts)
 covers capture without moving the document, the no-completed-render case and
 the retained snapshot across three unfinished replacements;
+[`reading-recovery.test.ts`](../../../tools/typst-preview-frontend/src/features/session/reading-recovery.test.ts)
+covers a restart that repeats a revision, a changed document identity, changed
+page text or layout and navigation that cancels restoration;
 [`paged-flow-browser.mjs`](../../../tests/preview/paged-flow-browser.mjs)
 covers stale Flow replies over a theme change.
 
@@ -716,8 +877,15 @@ exceeds 256 KiB, has a `frame` longer than 20 UTF-8 bytes, a `proof` that is not
 unsigned 32-bit range. On a Flow-capable connection, a parsed request that fails
 the identity check is not malformed: the engine still replies, echoing
 `request`, `frame` and `proof`, with `results: null`. The engine checks the
-connection frame, latest accepted compile view and compile status both before
-and after resolving.
+connection's current `FlowFrame` identity (`frame` and `proof`), the latest
+accepted compile view and compile status both before and after resolving. The
+latest accepted compile view is the engine's
+`CompileSnapshot`
+(`Arc<parking_lot::RwLock<Option<Arc<dyn CompileView>>>>`,
+`crates/typst-preview/src/paged_flow.rs`) for the newest accepted compile, not a
+frame ID or revision string;
+`WebviewActor::resolve_flow` requires the request frame's `Arc<dyn CompileView>`
+to be pointer-equal (`Arc::ptr_eq`) to that snapshot.
 
 The browser pairs each chrome packet with the next vector frame. Only a
 successful render of the latest merged frame may publish its chrome, with one
@@ -759,9 +927,9 @@ move the viewport.
   `suspend()` clears the pending poll along with the connection, targets and
   token.
 - **Token form.** A payload is usable only when `available` is truthy, its
-  `proof` echoes the connection identity, `files` is an array and `flowToken`
-  matches `^[a-f0-9]{16}$`. The token is rechecked in a second fetch before an
-  activation commits.
+  `proof` echoes the connection identity's proof (see [flowToken](#flowtoken)),
+  `files` is an array and `flowToken` matches `^[a-f0-9]{16}$`. The token is
+  rechecked in a second fetch before an activation commits.
 - **Empty resolution.** The adapter keeps only targets whose batch reply mapped
   to an in-page position. When none remain it clears the drawer instead of
   presenting an empty tree; the drawer's `clear()` also suspends it, empties the
@@ -815,8 +983,9 @@ owns the behavior:
   menu and returns focus to the toggle.
 - `setMenu()` flips `hidden` and `aria-expanded`. Opening or closing the
   drawer and clearing the payload close the menu. A replacement Flow token also
-  discards position-indexed focus, so when the drawer still holds focus it
-  moves to the close control instead of another node.
+  discards position-indexed focus (see [flowToken](#flowtoken)), so when the
+  drawer still holds focus it moves to the close control instead of another
+  node.
 - `keydown()` handles Escape only while the drawer is visible. Docked Flow
   yields when the event was already handled or another overlay (including the
   open page navigator) is open; modal Flow always handles it and traps Tab
@@ -879,7 +1048,11 @@ anchored to the `v2:`-verified bytes rather than to a second read of the
 workspace.
 A legacy snapshot without this fingerprint, or with the earlier disk-only form,
 can still restore HTML, but a fresh evidence-bearing compile is required to
-regain Flow. Older engines use ordinary fused HTML compilation. CLI and staged
+regain Flow. The earlier disk-only form stored the bare 64-hex
+`input_fingerprint` of the saved paths and file contents under
+`pagedInputFingerprint`: it had no `v2:` prefix, no configured-font records and
+no `[byteLength, sha256Hex]` fields, so `accepted_paged_inputs` rejects it.
+Older engines use ordinary fused HTML compilation. CLI and staged
 highlight publications can likewise publish HTML with Flow withheld when they
 lack authoritative evidence.
 
@@ -952,9 +1125,10 @@ recorded `requested` path equals the current request, and returns `None` outside
 `#[cfg(unix)]`; the `system` feature gates the module itself.
 `Vfs::observed_file` (`crates/tinymist-vfs/src/lib.rs`) reads that evidence out
 of the cached VFS entry without another filesystem lookup and returns
-`ObservedFile { requested, path, bytes, source }`. Its
-`#[cfg(not(feature = "system"))]` branch returns `None`; a missing cached entry
-or a non-Unix platform also yields `None`.
+`ObservedFile { requested, path, bytes, source }`, the canonical ownership
+record defined in the glossary. Its `#[cfg(not(feature = "system"))]` branch
+returns `None`; a missing cached entry or a non-Unix platform also yields
+`None`, which is unavailable ownership.
 
 Frame preparation (`crates/tinymist/src/tool/preview/flow.rs`) requires
 `observed_file` for every depended file (both workspace files and external
@@ -1022,7 +1196,17 @@ proof, the `v2:` fingerprint and the per-file `(extractor digest, source proof)`
 map. The shared validator is `AcceptedSnapshot`
 (`tools/flow-reader/flow_reader/services/accepted_snapshot.py`), whose captured
 fields are `revision`, the accepted `SectionBundle`, the frozen
-`dependencies`, `source_stamp` and `inputs`. `capture(state, revision)` must run
+`dependencies`, `source_stamp` and `inputs`. `SectionBundle`
+(`tools/flow-reader/flow_reader/document/sections.py`) is the split form of one
+accepted HTML publication, produced by `split_document`: its `manifest` carries
+`revision`, `language`, `sections`, `anchors`, `blocks`, `canvasIdentities` and
+`outline`;
+`documents` maps each served section ID to its complete HTML bytes; `assets`
+holds detached image bytes; `passages` holds accepted passage ranges;
+`navigation_ranges` holds compiler source spans; and `flow_labels` maps served
+labels to their section/target identity. It is the accepted HTML artifact and
+its navigation metadata, not a second compile or a paged-world object.
+`capture(state, revision)` must run
 under the publication lock and returns `None` when no bundle is published, the
 revision does not match, or a compile is in progress. `matches_publication`
 checks only the revision and compiling flag, `current` additionally recomputes
@@ -1038,7 +1222,7 @@ upgrade or a query outside `proof=v1:[a-f0-9]{32}` before it calls
 
 1. Under the publication lock it reads the published `paged_inputs` object and
    requires that the object is not `None`, that `proof` equals
-   `paged_inputs.proof` exactly, that the state is open and that
+   `paged_inputs.proof` exactly, that `state.closed` is false and that
    `contentGatePassed` is true. A foreign or unavailable proof therefore
    returns `None` before any compiler source byte is read. It then captures an
    `AcceptedSnapshot` for the current revision.
@@ -1051,8 +1235,8 @@ upgrade or a query outside `proof=v1:[a-f0-9]{32}` before it calls
    entry rejects the payload, and a per-file `source_hash` supplies the wire
    `sourceProof` only when it matches the accepted digest, so a stale hash
    withholds unlabeled targets while an eligible label may remain. The
-   projection is bounded to 512 files, 256 targets, node depth 24 and 1 MiB of
-   JSON.
+   projection is all-or-nothing and rejects the entire payload on any overflow;
+   see [Paged payload rejection bounds](#paged-payload-rejection-bounds).
 4. Outside both locks it opens one `MetadataBudget` of 1,024 probes and calls
    `snapshot.paged_current(state, paged_inputs.fingerprint, budget)`. That scan
    bounds source metadata reads, directory and configured-font enumeration, and
@@ -1069,16 +1253,88 @@ upgrade or a query outside `proof=v1:[a-f0-9]{32}` before it calls
    payload. `OSError`, `ValueError`, `RuntimeError` and
    `NotImplementedError` also withhold it.
 5. The final currency boundary runs after that scan under the publication lock
-   and then the Flow lock, in that order. It returns the payload only when the
-   state is still open, `state.paged_inputs` is the same captured object,
-   `snapshot.matches_publication(state)` still holds, `contentGatePassed` is
+   and then the Flow lock, in that order. It returns the payload only when
+   `state.closed` is still false, `state.paged_inputs` is the same captured
+   object, `snapshot.matches_publication(state)` still holds, `contentGatePassed` is
    still true and `state.flow.current(token)` still holds. Every other outcome
    returns `None`, and the proxy replies 404.
 
-HTML selection and editor actions keep using `AcceptedSnapshot.current` through
-their own callers; the paged route uses `paged_current` and the final object
-identity check. No step in this chain falls back to a fresh alias lookup, a
-partial payload or a legacy HTML snapshot that lacks `pagedInputFingerprint`.
+#### Paged payload rejection bounds
+
+`paged_payload` (`tools/flow-reader/flow_reader/services/paged_flow.py`) is
+fail-closed at four exact bounds. Crossing any one of them rejects the whole
+payload: the function returns `None`, `paged_flow_payload` returns `None`, and
+`PreviewProxy` replies 404. There is no truncation, no dropping of the
+offending record, no partial `files` list and no fallback payload.
+
+- **512 file records.** `len(flow["files"]) > MAX_INPUTS` (`MAX_INPUTS = 512`)
+  returns `None` before any section is projected. This counts the extractor's
+  file records; `accepted_paged_inputs` separately requires the `v1:` proof
+  stream to hold no more than 512 accepted input files.
+- **256 targets.** `target()` increments a single counter for every section
+  target and every node target in projection order, including a target that will
+  be withheld, and raises on the 257th. The projection is not a request batch
+  like the browser's, which splits at 256 targets and 256 KiB per WebSocket
+  message; this is the whole-payload ceiling.
+- **Node depth 24.** Each section's top-level nodes start at `depth = 0`, and
+  `node()` raises when `depth > 24`. Depths 0 through 24 are accepted, so a
+  section may contain a 25-level node chain; the 26th level rejects the payload.
+- **1 MiB of serialized JSON.** After projection, the payload is
+  `json.dumps({"available": ..., "proof": ..., "flowToken": ..., "files": ...},
+  ensure_ascii=True).encode()`, and a byte length above `1024 * 1024` returns
+  `None`. `MAX_BYTES = 8 MiB` is the separate `v1:` proof-stream bound in
+  `accepted_paged_inputs`, not this response bound.
+
+Per-record validity is deliberately different from overflow. A record whose
+`file` is not in `inputs.sources`, or a target with a `file` longer than 512
+UTF-8 bytes, a last line above 10,000,000, or a label longer than 256 UTF-8
+bytes yields `target: null` for that record, and a missing label with no
+`sourceProof` likewise has no target. Those are selective withholdings in an
+otherwise returned payload. A stale `source_hash`, an extractor entry that
+disagrees with the accepted entry, or a file outside the accepted graph follows
+the same selective path or rejects the whole payload only where the steps above
+say so. Exceptions during projection (`OSError`, `ValueError`, `RuntimeError`,
+`UnicodeError`) are caught and returned as `None`, never as a shortened payload.
+
+#### Fingerprint identity and snapshot currency
+
+Three fingerprint operations share the versioned `v2:` evidence serialization,
+or deliberately do not:
+
+- `evidence_fingerprint(evidence, dependency_paths=None)` in
+  `tools/flow-reader/flow_reader/compiler/inputs.py` validates an exact
+  `{files, fonts}` record, optionally remaps file keys through the compiler's
+  `observedPaths` map, and returns
+  `'v2:' + sha256(json.dumps({"files": ..., "fonts": ...}, sort_keys=True, separators=(',', ':')))`.
+  Each value is `[byteLength, sha256Hex]`; the same 1,024-entry and 32 MiB
+  budget applies.
+- `disk_evidence_fingerprint(records)` converts the `paged_input_records`
+  tuples `(raw, digest)` to `(len(raw), digest)` and calls
+  `evidence_fingerprint`, so the paged freshness scan and the compiler evidence
+  produce the same `v2:` value over the same canonical names, including
+  configured fonts.
+- `input_fingerprint(project, dependencies, overrides=None)` is a different,
+  unversioned operation: a bare 64-hex SHA-256 over sorted input path strings and
+  their saved file contents, with no `v2:` prefix, no font records, no canonical
+  `observedPaths` remap and no byte-length field. It answers whether the saved
+  sources changed for HTML selection actions and editor actions; it is not
+  compiler evidence.
+
+`AcceptedSnapshot.current(state)` therefore differs from
+`AcceptedSnapshot.paged_current(state, fingerprint, budget)`.
+`current` checks `matches_publication` (revision and not compiling), then
+`source_stamp == source_signature(...)` and `inputs == input_fingerprint(...)`.
+It is the HTML saved-source content and metadata check, and it never reads font
+bytes. `paged_current` checks only `matches_publication`, then compares the
+supplied `v2:` fingerprint with `disk_evidence_fingerprint(paged_input_records(...))`,
+which re-reads accepted workspace and package files and configured fonts under
+the request budget. Paged Flow needs that stronger parity with the compiler's
+evidence, so the paged route uses `paged_current` and the final
+`state.paged_inputs is inputs` object identity check; reusing `current` would
+accept a payload whose fonts or `v2:` serialization no longer match. HTML
+selection actions (defined above) and editor actions keep using
+`AcceptedSnapshot.current` through their own callers. No step in this chain falls back to a fresh alias lookup, a partial
+payload or a legacy HTML snapshot that lacks `pagedInputFingerprint`.
 
 ## Follow a Flow proof step and read back
 
@@ -1208,14 +1464,110 @@ input parity only. `scripts/engine-input-hash.py` does not hash the Python
 Reader and runtime under `tools/flow-reader/` or the browser fixture drivers,
 fixtures and helper scripts under `tests/preview/`, so matching input digests
 alone cannot attribute fixture results to the local revision. Before accepting
-a fixture result, also record an independent, revision-bound inventory for
-those separate sources: enumerate every tracked path under `tools/flow-reader/`
-and `tests/preview/` at the same `HEAD` with its mode and SHA-256, record the
-inventory's own digest, and verify every entry against the Seoul workspace
-before running the fixture. The real 427-entry Git/Seoul comparison is evidence
-only for the 427 entries it actually names and compares; do not extend it to
-runtime or driver paths outside that set, and do not substitute it for this
-revision-bound inventory. Because `engine-input-hash.py` excludes the
+a fixture result, record an independent, revision-bound inventory for those
+separate sources with this exact procedure, run in the local Git worktree at the
+same `HEAD` that names the fixture run:
+
+1. Enumerate the tracked tree with `git ls-tree -r -z HEAD -- tools/flow-reader tests/preview`.
+   Each NUL-terminated record is `<git-mode> SP blob SP <object> TAB <path>`;
+   the path is the raw POSIX relative path with no quoting. Fail the inventory
+   if any record is not a `blob` (a submodule has no file SHA-256 in this
+   scheme).
+2. For every record, hash the blob bytes with SHA-256 (`git cat-file blob <object>`),
+   not the working-tree file and not the object ID. A mode `120000` record
+   hashes the symlink target bytes stored as the blob, never the target's
+   contents.
+3. Serialize one line per record as `<git-mode> SP <lowercase-sha256> SP <path>`
+   followed by `\n`, sorted by the raw path bytes (`LC_ALL=C` order), and
+   record the SHA-256 of that complete manifest. Fail the inventory if a path
+   contains a newline, which this line serialization cannot represent. The
+   manifest line count is the inventory size at that `HEAD`; the procedure, not
+   a hard-coded count, is the contract.
+4. Copy the manifest to the Seoul workspace as
+   `$REMOTE_WS/paged-reader-inventory.txt`, where `$REMOTE_WS` is the
+   per-worktree remote workspace path printed by `lagrangian-builder sync`, and
+   verify every line there against that workspace: mode `120000` must be a
+   symlink whose link-target bytes hash to the value, mode `100755` must be a
+   regular file with an executable bit, mode `100644` must be a regular file
+   without one, and regular-file bytes must hash to the value.
+   `lagrangian-builder sync` uses `rsync -a`, which preserves modes and
+   symlinks. `$REMOTE_WS/paged-reader-inventory.txt` is the only authoritative
+   copy the Seoul verifier reads; a local temporary path is never a substitute.
+
+The canonical commands for local generation and the manifest digest are:
+
+```sh
+set -euo pipefail
+git ls-tree -r -z HEAD -- tools/flow-reader tests/preview |
+python3 -c '
+import hashlib, subprocess, sys
+
+records = [record for record in sys.stdin.buffer.read().split(b"\0") if record]
+rows = []
+for record in records:
+    meta, path = record.split(b"\t", 1)
+    mode, kind, oid = meta.split(b" ")
+    assert kind == b"blob", record
+    assert b"\n" not in path, path
+    blob = subprocess.run(
+        ["git", "cat-file", "blob", oid.decode("ascii")],
+        check=True, stdout=subprocess.PIPE).stdout
+    digest = hashlib.sha256(blob).hexdigest().encode("ascii")
+    rows.append((path, mode, digest))
+rows.sort(key=lambda row: row[0])
+sys.stdout.buffer.write(b"".join(
+    b"%s %s %s\n" % (mode, digest, path) for path, mode, digest in rows))
+' | tee /tmp/paged-reader-inventory.txt
+shasum -a 256 /tmp/paged-reader-inventory.txt
+wc -l < /tmp/paged-reader-inventory.txt
+```
+
+Set `REMOTE_WS` to the remote workspace printed by `lagrangian-builder sync`,
+transfer that manifest to the authoritative destination, and confirm the
+transferred manifest digest matches the local value:
+
+```sh
+REMOTE_WS='<remote-workspace>'
+lagrangian-builder ssh "cat > '$REMOTE_WS/paged-reader-inventory.txt'" \
+  < /tmp/paged-reader-inventory.txt
+lagrangian-builder ssh "sha256sum '$REMOTE_WS/paged-reader-inventory.txt'"
+```
+
+The Seoul-side verification of that transferred manifest, using the synced
+workspace as both the working directory and the verification root, is:
+
+```sh
+REMOTE_WS='<remote-workspace>'
+lagrangian-builder ssh "cd '$REMOTE_WS' && python3 - '$REMOTE_WS/paged-reader-inventory.txt' '$REMOTE_WS'" <<'PY'
+import hashlib, os, stat, sys
+
+manifest, root = sys.argv[1].encode(), os.fsencode(sys.argv[2])
+lines = [line for line in open(manifest, "rb").read().split(b"\n") if line]
+for line in lines:
+    mode, digest, path = line.split(b" ", 2)
+    target = os.path.join(root, path)
+    info = os.lstat(target)
+    if mode == b"120000":
+        assert stat.S_ISLNK(info.st_mode), path
+        raw = os.readlink(target)
+    else:
+        assert mode in (b"100644", b"100755"), (mode, path)
+        assert stat.S_ISREG(info.st_mode), path
+        assert bool(info.st_mode & 0o111) == (mode == b"100755"), path
+        with open(target, "rb") as source:
+            raw = source.read()
+    assert hashlib.sha256(raw).hexdigest().encode() == digest, path
+print("inventory verified:", len(lines))
+PY
+```
+
+Record the manifest SHA-256, its line count and `git rev-parse HEAD` with the
+fixture result. Any historical 427-entry Git/Seoul comparison is evidence only
+for the 427 entries it actually names and compares at the revision it recorded.
+It is not this manifest: its count, serialization and scope do not transfer to
+another `HEAD`, it must not be extended to runtime or driver paths outside those
+427 entries, and it cannot substitute for the revision-bound inventory above.
+Because `engine-input-hash.py` excludes the
 gitignored staged outputs under `crates/tinymist-assets/src/`, builder-only
 artifact verification checks that `crates/tinymist-assets/src/tinymist-rt.toml`
 matches `locales/tinymist-rt.toml`, checks `$engine` and both staged files with
