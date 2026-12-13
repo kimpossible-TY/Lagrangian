@@ -1,0 +1,62 @@
+{
+  "branch_base_ref": "origin/main",
+  "verification_policy": {
+    "version": 1,
+    "merge_review_selection": {
+      "required_tools": [
+        "repository",
+        "shell"
+      ],
+      "allowed_tiers": [
+        3
+      ]
+    },
+    "documentation_paths": [
+      "docs/**",
+      "openspec/**",
+      "*.md"
+    ],
+    "stages": {
+      "slice": {},
+      "pr": {},
+      "merge": {
+        "test_commands": [
+          "git diff --check \"$OMB_DIFF_BASE\" HEAD"
+        ],
+        "rules": [
+          {
+            "name": "paged-reader-gui",
+            "when_paths": [
+              "tools/typst-preview-frontend/src/features/chrome/paged-chrome.*",
+              "tools/typst-preview-frontend/src/features/chrome/paged-flow.ts",
+              "crates/typst-preview/src/paged_flow.rs",
+              "crates/tinymist/src/tool/preview/flow.rs",
+              "tools/flow-reader/flow_reader/services/paged_flow.py",
+              "crates/typst-preview/src/outline.rs",
+              "crates/typst-preview/src/actor/render.rs",
+              "crates/typst-preview/src/actor/webview.rs",
+              "tools/typst-preview-frontend/index.html",
+              "tools/typst-preview-frontend/src/main.js",
+              "tools/typst-preview-frontend/src/ws.ts",
+              "tools/reader-common/chrome/**",
+              "tools/reader-common/flow/**",
+              "openspec/changes/reuse-paged-reader-chrome/**"
+            ],
+            "test_commands": [
+              "python3 -B -m unittest tests.flow-app.test_native_source_binding.FixedSourceBinding.test_na19_fixed_snapshot_is_exact_and_not_head_delegation"
+            ],
+            "verifiers": [
+              {
+                "role": "dogfood-eater",
+                "strategy": "gui-external",
+                "required": true,
+                "acceptance_plan_path": ".github/acceptance/paged-reader.json",
+                "runner_gui_profile": "agy-hydrogen-high"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

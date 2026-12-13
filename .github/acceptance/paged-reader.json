@@ -1,0 +1,204 @@
+{
+  "schema_version": 1,
+  "project_id": "lagrangian-paged-reader",
+  "plan_id": "paged-chrome-v1",
+  "task_id": "reuse-paged-reader-chrome",
+  "stage": "design",
+  "target_surface": "browser",
+  "features": [
+    {
+      "id": "outline",
+      "required_modes": [
+        "browser_interaction"
+      ]
+    },
+    {
+      "id": "navigator",
+      "required_modes": [
+        "browser_interaction"
+      ]
+    },
+    {
+      "id": "escape",
+      "required_modes": [
+        "browser_interaction"
+      ]
+    },
+    {
+      "id": "frame",
+      "required_modes": [
+        "browser_interaction"
+      ]
+    },
+    {
+      "id": "flow",
+      "required_modes": [
+        "browser_interaction"
+      ]
+    },
+    {
+      "id": "stale",
+      "required_modes": [
+        "browser_interaction"
+      ]
+    },
+    {
+      "id": "palette",
+      "required_modes": [
+        "web_visual"
+      ]
+    },
+    {
+      "id": "entrypoints",
+      "required_modes": [
+        "browser_interaction"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "paged-outline",
+      "feature_id": "outline",
+      "task_ref": "reuse-paged-reader-chrome/tasks.md",
+      "role": "gui-background",
+      "owner": "gui-background",
+      "mode": "browser_interaction",
+      "required": true,
+      "preconditions": [
+        "Use the exact candidate and isolated registered paged-chrome and paged-flow fixtures. Confirm the serving engine SHA-256 matches the bound artifact. Record a fresh screenshot for this case."
+      ],
+      "steps": [
+        "Use the keyboard to open the outline, dismiss it, reopen and jump to two bookmarks. Repeat after changing theme, viewport width and zoom."
+      ],
+      "expected": [
+        "Opening and dismissing preserve the viewport and restore focus. Each jump shows the heading and its context clear of the toolbar."
+      ]
+    },
+    {
+      "id": "paged-navigator",
+      "feature_id": "navigator",
+      "task_ref": "reuse-paged-reader-chrome/tasks.md",
+      "role": "gui-background",
+      "owner": "gui-background",
+      "mode": "browser_interaction",
+      "required": true,
+      "preconditions": [
+        "Use the exact candidate and isolated registered paged-chrome and paged-flow fixtures. Confirm the serving engine SHA-256 matches the bound artifact. Record a fresh screenshot for this case."
+      ],
+      "steps": [
+        "Select a page by number, use previous and next, then zoom. Repeat on a narrow document with two visible pages and no scroll range."
+      ],
+      "expected": [
+        "The indicator tracks the selected and total pages even without scrolling. PDF geometry is preserved and controls fit."
+      ]
+    },
+    {
+      "id": "paged-escape",
+      "feature_id": "escape",
+      "task_ref": "reuse-paged-reader-chrome/tasks.md",
+      "role": "gui-background",
+      "owner": "gui-background",
+      "mode": "browser_interaction",
+      "required": true,
+      "preconditions": [
+        "Use the exact candidate and isolated registered paged-chrome and paged-flow fixtures. Confirm the serving engine SHA-256 matches the bound artifact. Record a fresh screenshot for this case."
+      ],
+      "steps": [
+        "Dock Flow, enter an invalid page draft, focus the paged preview and press Escape."
+      ],
+      "expected": [
+        "The navigator closes, the draft clears and focus returns to the page indicator. Flow remains open."
+      ]
+    },
+    {
+      "id": "paged-frame",
+      "feature_id": "frame",
+      "task_ref": "reuse-paged-reader-chrome/tasks.md",
+      "role": "gui-background",
+      "owner": "gui-background",
+      "mode": "browser_interaction",
+      "required": true,
+      "preconditions": [
+        "Use the exact candidate and isolated registered paged-chrome and paged-flow fixtures. Confirm the serving engine SHA-256 matches the bound artifact. Record a fresh screenshot for this case."
+      ],
+      "steps": [
+        "Leave a page draft, resize the window and replace the frame with a shorter document."
+      ],
+      "expected": [
+        "The visible page and indicator reconcile with the new frame and invalid drafts cannot navigate."
+      ]
+    },
+    {
+      "id": "paged-flow",
+      "feature_id": "flow",
+      "task_ref": "reuse-paged-reader-chrome/tasks.md",
+      "role": "gui-background",
+      "owner": "gui-background",
+      "mode": "browser_interaction",
+      "required": true,
+      "preconditions": [
+        "Use the exact candidate and isolated registered paged-chrome and paged-flow fixtures. Confirm the serving engine SHA-256 matches the bound artifact. Record a fresh screenshot for this case."
+      ],
+      "steps": [
+        "Open matching Flow, jump from the drawer, scroll back in the document and inspect the active entry."
+      ],
+      "expected": [
+        "Forward and reverse positions agree with the rendered target and jumps clear the toolbar."
+      ]
+    },
+    {
+      "id": "paged-stale",
+      "feature_id": "stale",
+      "task_ref": "reuse-paged-reader-chrome/tasks.md",
+      "role": "gui-background",
+      "owner": "gui-background",
+      "mode": "browser_interaction",
+      "required": true,
+      "preconditions": [
+        "Use the exact candidate and isolated registered paged-chrome and paged-flow fixtures. Confirm the serving engine SHA-256 matches the bound artifact. Record a fresh screenshot for this case."
+      ],
+      "steps": [
+        "Replace the source while a Flow jump is pending, then try a mismatched entry, stale token and a project without Flow."
+      ],
+      "expected": [
+        "Stale replies cannot move the page. Absent or mismatched Flow is unavailable and ordinary page navigation still works."
+      ]
+    },
+    {
+      "id": "paged-palette",
+      "feature_id": "palette",
+      "task_ref": "reuse-paged-reader-chrome/tasks.md",
+      "role": "gui-background",
+      "owner": "gui-background",
+      "mode": "web_visual",
+      "required": true,
+      "preconditions": [
+        "Use the exact candidate and isolated registered paged-chrome and paged-flow fixtures. Confirm the serving engine SHA-256 matches the bound artifact. Record a fresh screenshot for this case."
+      ],
+      "steps": [
+        "Inspect page fills, PDF focus, toolbar and selected controls in light and dark themes at wide and narrow widths."
+      ],
+      "expected": [
+        "Page fills follow the rendered document. Controls, focus and selection remain legible."
+      ]
+    },
+    {
+      "id": "paged-entrypoints",
+      "feature_id": "entrypoints",
+      "task_ref": "reuse-paged-reader-chrome/tasks.md",
+      "role": "gui-background",
+      "owner": "gui-background",
+      "mode": "browser_interaction",
+      "required": true,
+      "preconditions": [
+        "Use the exact candidate and isolated registered paged-chrome and paged-flow fixtures. Confirm the serving engine SHA-256 matches the bound artifact. Record a fresh screenshot for this case."
+      ],
+      "steps": [
+        "Open standalone, embedded and slide previews. Navigate with their existing controls."
+      ],
+      "expected": [
+        "Each retains its own navigation and unsupported registered controls stay unavailable."
+      ]
+    }
+  ]
+}
