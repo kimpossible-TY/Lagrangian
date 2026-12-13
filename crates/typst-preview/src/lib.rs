@@ -7,6 +7,8 @@ mod debug_loc;
 mod demand;
 mod focus;
 mod outline;
+mod paged_flow;
+pub use paged_flow::{FlowResolution, FlowTarget, PreparedPagedFlow};
 pub mod protocol;
 mod source_change;
 
@@ -207,6 +209,7 @@ impl Previewer {
                 }
                 let actor::webview::Channels { svg } =
                     actor::webview::WebviewActor::<'_, C>::set_up_channels();
+                let flow_frames = Arc::new(paged_flow::FlowFrames::default());
                 let webview_actor = actor::webview::WebviewActor::new(
                     conn,
                     svg.1,
@@ -217,7 +220,8 @@ impl Previewer {
                     h.focus_store
                         .clone()
                         .map(|store| (store, h.doc_sender.clone())),
-                );
+                )
+                .with_flow_frames(flow_frames.clone(), h.doc_sender.clone());
                 match h.format {
                     ExportTarget::Paged => {
                         let render_actor = actor::render::RenderActor::new(
@@ -228,7 +232,8 @@ impl Previewer {
                             h.webview_tx,
                             h.focus_store.is_some(),
                             h.change_tracker.clone(),
-                        );
+                        )
+                        .with_flow_frames(flow_frames);
                         render_tasks.spawn(render_actor.run());
                         let outline_render_actor = actor::render::OutlineRenderActor::new(
                             h.renderer_tx.subscribe(),
@@ -625,6 +630,14 @@ mod tests {
             .unwrap();
         assert!(
             matches!(capability, WsMessage::Binary(bytes) if bytes.as_ref() == b"keepalive,true")
+        );
+        let flow_capability =
+            tokio::time::timeout(std::time::Duration::from_secs(2), messages.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(
+            matches!(flow_capability, WsMessage::Binary(bytes) if bytes.as_ref() == b"paged-flow-capability,v1")
         );
         assert!(matches!(
             render_requests.recv().await.unwrap(),
@@ -1028,6 +1041,11 @@ pub trait CompileView: Send + Sync {
     /// Unlike rendered page hashes, this remains comparable across compiler
     /// restarts and upgrades, so rendering changes alone do not imply an edit.
     fn preview_source_fingerprint(&self) -> Option<String> {
+        None
+    }
+
+    /// Prepare accepted input evidence and exact position queries for this frame.
+    fn prepare_paged_flow(&self) -> Option<PreparedPagedFlow> {
         None
     }
 

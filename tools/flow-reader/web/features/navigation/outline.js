@@ -1,32 +1,11 @@
+import { createOutlineList } from "../../reader-common/chrome/outline-list.js";
 import { setLanguage } from "../../ui/language.js";
 
 export function createOutline(article, outline, readManifest) {
-  function index(nextManifest) {
-    outline.replaceChildren();
-    const rootLevel = nextManifest.outline.reduce(
-      (level, node) => Math.min(level, node.level),
-      Infinity,
-    );
-    const occurrences = new Map();
-    for (const node of nextManifest.outline) {
-      const link = document.createElement("a");
-      link.href = `#${encodeURIComponent(node.id)}`;
-      link.textContent = node.title;
-      link.dataset.level = node.level;
-      link.dataset.outlineTitle = node.title;
-      const key = JSON.stringify([node.level, node.title]);
-      const occurrence = occurrences.get(key) ?? 0;
-      link.dataset.outlineOccurrence = occurrence;
-      occurrences.set(key, occurrence + 1);
-      link.style.setProperty("--outline-depth", node.level - rootLevel);
-      setLanguage(link, nextManifest.language ?? "");
-      outline.append(link);
-    }
-  }
+  const location = createOutlineList(outline, setLanguage);
 
   function updateLocation() {
     let current = null;
-    let selected = null;
     let readingSection = null;
     const readingLine = 120;
     for (const section of article.querySelectorAll("[data-reader-section]")) {
@@ -51,19 +30,8 @@ export function createOutline(article, outline, readManifest) {
         if (rect?.height && rect.top <= readingLine) current = heading.id;
       } else break;
     }
-    for (const link of outline.querySelectorAll("a")) {
-      if (decodeURIComponent(link.hash.slice(1)) === current) {
-        link.setAttribute("aria-current", "location");
-        selected = link;
-      } else link.removeAttribute("aria-current");
-    }
-    if (selected) {
-      selected.focus({ preventScroll: true });
-      const list = outline.getBoundingClientRect();
-      const item = selected.getBoundingClientRect();
-      outline.scrollTop += item.top - list.top - (list.height - item.height) / 2;
-    }
+    location.reveal(current);
   }
 
-  return { index, updateLocation };
+  return { index: location.index, updateLocation };
 }

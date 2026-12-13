@@ -115,6 +115,18 @@ pub trait FsProvider {
     fn read_source(&self, id: FileId) -> FileResult<Source>;
 }
 
+/// A system file read with a verified canonical path, retained by the VFS.
+pub struct ObservedFile {
+    /// Resolved path passed to the system access model at read time.
+    pub requested: ImmutPath,
+    /// Canonical path verified against the open file when its bytes were read.
+    pub path: ImmutPath,
+    /// Original bytes shared by parsed and binary reads.
+    pub bytes: Bytes,
+    /// Parsed source, if the compiler has already parsed this file.
+    pub source: Option<Source>,
+}
+
 struct SourceEntry {
     last_accessed_rev: NonZeroUsize,
     source: FileResult<Source>,
@@ -358,6 +370,32 @@ impl<M: PathAccessModel + Sized> Vfs<M> {
         let bytes = self.managed.lock().slot(fid, |entry| entry.bytes.clone());
 
         self.read_content(&bytes, fid).clone()
+    }
+
+    /// Gets verified evidence from a cached system read without another filesystem lookup.
+    pub fn observed_file(&self, id: FileId) -> Option<ObservedFile> {
+        #[cfg(feature = "system")]
+        {
+            let managed = self.managed.lock();
+            let entry = managed.entries.get(&EntryMap::key(id))?;
+            let (requested, _, content) = entry.bytes.get()?;
+            let bytes = content.as_ref().ok()?;
+            Some(ObservedFile {
+                path: system::SystemAccessModel::observed_path(requested.as_deref()?, bytes)?,
+                requested: requested.clone()?,
+                bytes: bytes.clone(),
+                source: entry
+                    .source
+                    .get()
+                    .and_then(|source| source.as_ref().ok())
+                    .cloned(),
+            })
+        }
+        #[cfg(not(feature = "system"))]
+        {
+            let _ = id;
+            None
+        }
     }
 
     /// Reads a source file by id. It is preferred to be used for source files

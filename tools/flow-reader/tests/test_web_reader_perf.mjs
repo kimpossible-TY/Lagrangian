@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { ReaderRecovery, sameSnapshot, sameSession } from "../web/features/session/recovery.js";
@@ -1088,6 +1089,36 @@ test("transport RTT uses Date.now when the performance clock is unavailable", as
   });
   assert.equal(await transport.get("api/sections/a", { format: "text" }), "body");
   assert.equal(transport.rttMs, 40);
+  transport.dispose();
+});
+
+test("transport releases unread HTTP error bodies and removes abort and timeout resources", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const caller = new AbortController();
+  let cancelled = 0;
+  let fetchSignal;
+  const response = new Response(new ReadableStream({
+    cancel() {
+      cancelled++;
+      assert.equal(getEventListeners(caller.signal, "abort").length, 1);
+      return new Promise(() => {});
+    },
+  }), { status: 503 });
+  const transport = new ReaderTransport(async (_path, options) => {
+    fetchSignal = options.signal;
+    return response;
+  });
+  await assert.rejects(transport.get("api/state", { signal: caller.signal, timeout: 1000 }), {
+    message: "Reader HTTP 503",
+  });
+  assert.equal(cancelled, 1);
+  assert.equal(response.bodyUsed, true);
+  assert.equal(getEventListeners(caller.signal, "abort").length, 0);
+  assert.equal(transport.pending.size, 0);
+  assert.equal(transport.rttMs, null);
+  t.mock.timers.tick(1000);
+  caller.abort();
+  assert.equal(fetchSignal.aborted, false);
   transport.dispose();
 });
 

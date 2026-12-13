@@ -60,6 +60,10 @@ pub struct WebviewActor<'a, C> {
     compile_status: tokio::sync::watch::Receiver<Option<CompileStatus>>,
     focus: Option<FocusConnection>,
     viewer_id: u64,
+    flow_frames: Option<(
+        Arc<crate::paged_flow::FlowFrames>,
+        crate::paged_flow::CompileSnapshot,
+    )>,
 }
 
 pub struct Channels {
@@ -102,7 +106,58 @@ where
             compile_status,
             focus,
             viewer_id: NEXT_VIEWER_ID.fetch_add(1, Ordering::Relaxed),
+            flow_frames: None,
         }
+    }
+
+    pub fn with_flow_frames(
+        mut self,
+        frames: Arc<crate::paged_flow::FlowFrames>,
+        latest: crate::paged_flow::CompileSnapshot,
+    ) -> Self {
+        self.flow_frames = Some((frames, latest));
+        self
+    }
+
+    async fn resolve_flow(&mut self, raw: &str) -> bool {
+        use crate::paged_flow::FlowRequest;
+        let Some(request) = FlowRequest::parse(raw) else {
+            return true;
+        };
+        let Some((frames, latest)) = &self.flow_frames else {
+            return true;
+        };
+        let frame = frames.current.read().clone();
+        let matches = |frame: &crate::paged_flow::FlowFrame| {
+            request.frame == frame.identity.frame
+                && request.proof == frame.identity.proof
+                && frames
+                    .current
+                    .read()
+                    .as_ref()
+                    .is_some_and(|newest| newest.identity.frame == request.frame)
+                && latest
+                    .read()
+                    .as_ref()
+                    .is_some_and(|view| Arc::ptr_eq(view, &frame.view))
+                && matches!(
+                    *self.compile_status.borrow(),
+                    Some(CompileStatus::CompileSuccess)
+                )
+        };
+        let result = frame
+            .as_ref()
+            .filter(|frame| matches(frame))
+            .map(|frame| frame.resolve(&request.targets))
+            .filter(|_| frame.as_ref().is_some_and(matches));
+        let payload = serde_json::json!({
+            "request": request.request, "frame": request.frame, "proof": request.proof, "results": result
+        });
+        self.send_message(
+            WsMessage::Binary(format!("paged-flow,{payload}").into()),
+            "ResolvePagedFlow",
+        )
+        .await
     }
 
     async fn send_message(&mut self, message: WsMessage, label: &'static str) -> bool {
@@ -368,13 +423,25 @@ where
                             break;
                         }
                     };
-                    if msg == "current" {
+                    if matches!(msg.as_str(), "current" | "current paged-flow-v1") {
+                        if let Some((frames, _)) = &self.flow_frames {
+                            frames.enabled.store(msg != "current", Ordering::Relaxed);
+                        }
                         if !self.send_message(WsMessage::Binary("keepalive,true".into()), "WebViewActor").await {
+                            break;
+                        }
+                        if msg == "current" && self.flow_frames.is_some()
+                            && !self.send_message(WsMessage::Binary("paged-flow-capability,v1".into()), "WebViewActor").await
+                        {
                             break;
                         }
                         self.render_sender.send(RenderActorRequest::RenderFullLatest).log_error("WebViewActor");
                     } else if msg == "ping" {
                         if !self.send_message(WsMessage::Binary("pong,".into()), "WebViewActor").await {
+                            break;
+                        }
+                    } else if let Some(request) = msg.strip_prefix("paged-flow ") {
+                        if !self.resolve_flow(request).await {
                             break;
                         }
                     } else if msg.starts_with("srclocation") {

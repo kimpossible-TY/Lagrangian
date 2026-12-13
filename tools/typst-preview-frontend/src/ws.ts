@@ -31,6 +31,11 @@ import {
 } from "./features/editor-sync/editor-navigation";
 import { PreviewConnection } from "./features/session/preview-connection";
 import { ReadingRecovery } from "./features/session/reading-recovery";
+import {
+  readPagedChromeFrame,
+  type PagedChrome,
+  type PagedChromeFrame,
+} from "./features/chrome/paged-chrome";
 export { PreviewMode } from "typst-dom/typst-doc.mjs";
 
 // for debug propose
@@ -48,6 +53,7 @@ export interface WsArgs {
   onToggleTheme?: () => void;
   readingState?: ReadingState;
   onDidRender?: (context: ReadingContext) => void;
+  chrome?: PagedChrome;
 }
 
 export async function wsMain({
@@ -58,6 +64,7 @@ export async function wsMain({
   onToggleTheme,
   readingState,
   onDidRender,
+  chrome,
 }: WsArgs) {
   if (!url) {
     const status = document.getElementById("typst-preview-status");
@@ -84,6 +91,7 @@ export async function wsMain({
   });
   let disposed = false;
   let connection: PreviewConnection | undefined;
+  let activeSocket: Pick<WebSocket, "readyState"> | undefined;
   const sendInteractive = (message: string) => {
     windowElem.typstWebsocket.send(message);
     connection?.notifyActivity();
@@ -97,6 +105,16 @@ export async function wsMain({
   let pendingFocusDocument: string | undefined;
   let queuedFocusRevision: string | undefined;
   let queuedFocusDocument: string | undefined;
+  let pendingChrome: PagedChromeFrame | undefined;
+  let queuedChrome: { message: object; frame: PagedChromeFrame | undefined } | undefined;
+  let mergedChrome: typeof queuedChrome;
+  let flowProtocol = false;
+  let recoveringRender = false;
+  const clearFrameChrome = () => {
+    pendingChrome = queuedChrome = mergedChrome = undefined;
+    chrome?.suspend();
+  };
+  const requestCurrent = () => sendInteractive(flowProtocol ? "current paged-flow-v1" : "current");
   let focusStatus: HTMLDivElement | undefined;
   let focusEnabled = false;
   let selectionActions: SelectionActions | undefined;
@@ -142,6 +160,7 @@ export async function wsMain({
       kModule,
       previewMode,
       isContentPreview,
+      isKeyboardNavigationBlocked: chrome && (() => chrome.modal),
       // set rescale target to `body`
       retrieveDOMState() {
         return {
@@ -162,6 +181,7 @@ export async function wsMain({
         resizeTarget,
         preserveReadingState: Boolean(readingState),
         viewportChanged: () => svgDoc.addViewportChange(),
+        onNavigate: chrome?.cancelFlowNavigation,
       });
       queueChangedLocation = navigation.queue;
       clearChangedLocation = navigation.clear;
@@ -184,9 +204,7 @@ export async function wsMain({
         return;
       const request = pendingEditorScroll;
       pendingEditorScroll = undefined;
-      sendInteractive(
-        `editor ${JSON.stringify({ ...request, revision: focusRevision })}`,
-      );
+      sendInteractive(`editor ${JSON.stringify({ ...request, revision: focusRevision })}`);
     };
     const previousOnDidRender = svgDoc.impl.onDidRender;
     if (previewMode === PreviewMode.Doc && !isContentPreview) {
@@ -204,11 +222,20 @@ export async function wsMain({
     let restoreReadingState = readingState;
     const recovery = new ReadingRecovery(resizeTarget, hookedElem);
     svgDoc.impl.onBeforeDocumentReset = () => recovery.beforeReset();
+    if (chrome) {
+      svgDoc.impl.onDidMergeDocument = (frame) => {
+        if (queuedChrome?.message === frame) {
+          mergedChrome = queuedChrome;
+          queuedChrome = undefined;
+        }
+      };
+    }
     svgDoc.impl.disposeList.push(() => recovery.dispose());
     svgDoc.impl.onDidRender = () => {
       // Viewport callbacks before the first document (or during reconnect) do
       // not consume initial restoration or hints waiting for that document.
       if (!svgDoc.impl.moduleInitialized || awaitingFullFrame) return;
+      recoveringRender = false;
       updateActivity(() => activity.state.didRender());
       // A viewport render must not adopt a hint before its document frame arrives.
       focusRevision =
@@ -228,6 +255,11 @@ export async function wsMain({
         resizeTarget.scrollTo({ top: state.top, left: state.left, behavior: "instant" });
         svgDoc.addViewportChange();
       }
+      if (mergedChrome && !queuedChrome) {
+        chrome?.accept(mergedChrome.frame, sendInteractive);
+        mergedChrome = undefined;
+      }
+      chrome?.afterViewport();
       // Capture eligibility follows both rendering and initial navigation.
       onDidRender?.(svgDoc.impl);
     };
@@ -235,6 +267,13 @@ export async function wsMain({
       updateActivity(() => activity.state.renderActivity(phase));
     svgDoc.impl.onRenderError = () => {
       updateActivity(() => activity.state.renderError());
+      if (!chrome) return;
+      awaitingFullFrame = true;
+      clearFrameChrome();
+      if (!recoveringRender && activeSocket?.readyState === WebSocket.OPEN) {
+        recoveringRender = true;
+        requestCurrent();
+      }
     };
     svgDoc.impl.disposeList.push(() => {
       windowElem.onPreviewFocus = undefined;
@@ -291,6 +330,7 @@ export async function wsMain({
     );
 
     const focusInput = () => {
+      if (chrome) return chrome.pages.focus();
       const inpPageSelector = document.getElementById("typst-page-selector") as
         | HTMLSelectElement
         | undefined;
@@ -309,6 +349,10 @@ export async function wsMain({
     };
 
     const updateDiff = (diff: number) => () => {
+      if (chrome) {
+        chrome.pages.select(chrome.pages.current + diff);
+        return;
+      }
       const pageSelector = document.getElementById("typst-page-selector") as
         | HTMLSelectElement
         | undefined;
@@ -398,9 +442,18 @@ export async function wsMain({
     helpButton?.addEventListener("click", toggleHelp);
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || chrome?.modal) return;
+      if (chrome && e.target instanceof HTMLInputElement && e.target.id === "typst-page-selector") {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          chrome.pages.commit();
+        }
+        return;
+      }
       if (
         e.target instanceof HTMLElement &&
-        e.target.matches("input, select, textarea, [contenteditable]")
+        (e.target.matches("input, select, textarea, [contenteditable]") ||
+          (e.key === " " && e.target.closest("button, a[href]")))
       )
         return;
       let handled = true;
@@ -423,18 +476,22 @@ export async function wsMain({
             blurInput();
             removeHelp();
             updateNext();
-          }
+          } else if (e.key === " ") handled = false;
           break;
         case "j":
+          chrome?.cancelFlowNavigation();
           resizeTarget.scrollBy({ top: +scrollDelta, behavior: "instant" });
           break;
         case "k":
+          chrome?.cancelFlowNavigation();
           resizeTarget.scrollBy({ top: -scrollDelta, behavior: "instant" });
           break;
         case "h":
+          chrome?.cancelFlowNavigation();
           resizeTarget.scrollBy({ top: -scrollDelta * 10, behavior: "smooth" });
           break;
         case "l":
+          chrome?.cancelFlowNavigation();
           resizeTarget.scrollBy({ top: +scrollDelta * 10, behavior: "smooth" });
           break;
         case "?":
@@ -447,7 +504,8 @@ export async function wsMain({
           break;
         case "Escape":
           removeHelp();
-          blurInput();
+          if (chrome) chrome.pages.dismiss();
+          else blurInput();
           handled = false;
           break;
         case "t":
@@ -478,25 +536,31 @@ export async function wsMain({
       opened: (sock) => {
         if (disposed) return;
         awaitingFullFrame = true;
+        flowProtocol = recoveringRender = false;
         updateActivity(() => activity.state.opened());
         console.log("WebSocket connection opened", sock);
+        activeSocket = sock;
         windowElem.typstWebsocket = sock as any;
         clearChangedLocation?.();
         focusRevision = pendingFocusRevision = undefined;
         pendingFocusDocument = undefined;
         queuedFocusRevision = queuedFocusDocument = undefined;
         focusEnabled = false;
+        clearFrameChrome();
         selectionActions?.setEnabled(false);
         windowElem.onPreviewFocus = undefined;
-        sendInteractive("current");
+        requestCurrent();
       },
       message: (data, socket) => batchMessageChannel.next({ data, socket }),
       disconnected: () => {
         if (disposed) return;
         updateActivity(() => activity.state.disconnected());
+        activeSocket = undefined;
         windowElem.typstWebsocket = undefined as any;
         focusRevision = pendingFocusRevision = undefined;
         focusEnabled = false;
+        awaitingFullFrame = true;
+        clearFrameChrome();
         selectionActions?.connectionLost();
         if (focusStatus)
           showFocusStatus(
@@ -508,6 +572,7 @@ export async function wsMain({
 
     const dispose = () => {
       disposed = true;
+      chrome?.suspend();
       activity.dispose();
       connection?.dispose();
       editorNavigation.dispose();
@@ -562,8 +627,28 @@ export async function wsMain({
         return;
       }
       if (message[0] === "pong") return;
+      if (message[0] === "paged-flow-capability") {
+        if (chrome && !flowProtocol && dec.decode(message[1]) === "v1") {
+          flowProtocol = true;
+          requestCurrent();
+        }
+        return;
+      }
+      if (message[0] === "paged-chrome") {
+        if (chrome) {
+          pendingChrome = readPagedChromeFrame(dec.decode(message[1]));
+          if (pendingChrome && !flowProtocol) pendingChrome.flow = undefined;
+        }
+        return;
+      }
+      if (message[0] === "paged-flow") {
+        chrome?.flowResponse(dec.decode(message[1]));
+        return;
+      }
       if (message[0] === "compile-status") {
-        updateActivity(() => activity.state.compile(dec.decode(message[1] as Uint8Array)));
+        const status = dec.decode(message[1]);
+        if (status !== "success") chrome?.suspendFlow();
+        updateActivity(() => activity.state.compile(status));
         return;
       }
       if (message[0] === "focus-enabled") {
@@ -721,6 +806,7 @@ export async function wsMain({
         }
 
         if (rootElem) {
+          chrome?.cancelFlowNavigation();
           /// Note: when it is really scrolled, it will trigger `svgDoc.addViewportChange`
           /// via `window.onscroll` event
           windowElem.handleTypstLocation(rootElem, pageToJump, x, y);
@@ -770,7 +856,14 @@ export async function wsMain({
         if (awaitingFullFrame && message[0] === "diff-v1") {
           clearChangedLocation?.();
           pendingFocusDocument = undefined;
+          pendingChrome = undefined;
           return;
+        }
+        if (chrome) {
+          chrome.pauseNavigation();
+          queuedChrome = { message, frame: pendingChrome };
+          mergedChrome = undefined;
+          pendingChrome = undefined;
         }
         awaitingFullFrame = false;
         updateActivity(() => activity.state.frame());

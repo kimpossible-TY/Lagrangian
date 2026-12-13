@@ -29,6 +29,7 @@ from flow_reader.services.html_kernel import HtmlKernelError, validate_normalize
 
 PROTOCOL_VERSION = "reader-compile-v1"
 SOURCE_MAP_OPERATION = "compile-source-map"
+INPUT_EVIDENCE_OPERATION = "compile-and-audit-input-evidence"
 DEFAULT_IDLE_TIMEOUT_SECONDS = 300.0
 DEFAULT_MAX_UNIVERSES = 4
 DEFAULT_MAX_RSS_MB = 2560
@@ -351,7 +352,7 @@ class ResidentCompileDaemon:
             try:
                 if self._engine_identity() != self._process_identity:
                     raise ResidentCompileError("The reader-compile engine changed during the request")
-                if payload["op"] in {"compile", "compile-and-audit", "compile-source-map"}:
+                if payload["op"] in {"compile", "compile-and-audit", SOURCE_MAP_OPERATION, INPUT_EVIDENCE_OPERATION}:
                     validate_compile_response(response)
                 if validate is not None:
                     validate(response)
@@ -444,15 +445,17 @@ class ResidentCompileDaemon:
         if request.target != "html":
             raise ValueError("compile_and_audit only supports HTML targets")
         started = time.monotonic()
+        operations = self._operations()
+        capture = request.capture_input_evidence and INPUT_EVIDENCE_OPERATION in operations
         payload = {
-            "op": "compile-and-audit",
+            "op": INPUT_EVIDENCE_OPERATION if capture else "compile-and-audit",
             **self._build_common_fields(request),
             "normalizedOutputPath": str(normalized_output),
             "validateOnly": bool(validate_only),
         }
         preliminary_path = None
         preliminary = {}
-        if self.supports_source_maps and not request.overlays and not validate_only:
+        if SOURCE_MAP_OPERATION in operations and not request.overlays and not validate_only:
             preliminary_path = normalized_output.with_name("preliminary-source-map.json")
             payload["preliminaryMapPath"] = str(preliminary_path)
 
@@ -494,13 +497,16 @@ class ResidentCompileDaemon:
             dependencies=tuple(response["dependencies"]),
             elapsed_seconds=compile_seconds or (time.monotonic() - started),
             executor="resident",
+            input_evidence=response.get("inputEvidence") if capture else None,
         )
         return result, revision, audit_report, audit_seconds
 
+    def _operations(self):
+        return engine_operations(self.executable, "reader-compile", PROTOCOL_VERSION, describe=True) or ()
+
     @property
     def supports_source_maps(self) -> bool:
-        operations = engine_operations(self.executable, "reader-compile", PROTOCOL_VERSION, describe=True)
-        return SOURCE_MAP_OPERATION in (operations or ())
+        return SOURCE_MAP_OPERATION in self._operations()
 
     def compile_source_map(self, request, sources, carriers, baseline_path, work):
         """Compile carriers in an isolated warm universe and extract the map in memory."""

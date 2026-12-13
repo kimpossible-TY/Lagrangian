@@ -48,6 +48,7 @@ pub struct RenderActor {
     previous_view: Option<Arc<dyn CompileView>>,
     previous_page_hashes: Option<Vec<u64>>,
     has_sent_full: bool,
+    flow_frames: Arc<crate::paged_flow::FlowFrames>,
     focus_enabled: bool,
     change_tracker: Option<Arc<crate::change::ChangeTracker>>,
 }
@@ -72,9 +73,15 @@ impl RenderActor {
             previous_view: None,
             previous_page_hashes: None,
             has_sent_full: false,
+            flow_frames: Default::default(),
             focus_enabled,
             change_tracker,
         }
+    }
+
+    pub fn with_flow_frames(mut self, frames: Arc<crate::paged_flow::FlowFrames>) -> Self {
+        self.flow_frames = frames;
+        self
     }
 
     fn new_renderer() -> IncrSvgDocServer {
@@ -139,6 +146,9 @@ impl RenderActor {
             // if a full render is requested, we render the latest document
             // otherwise, we render the incremental changes for only once
             let has_full_render = has_full_render;
+            if !has_full_render && !has_incremental_render {
+                continue;
+            }
             // A demand-driven compiler may not have produced its first document
             // when the viewer asks for `current`. Keep that request so the first
             // successful compile includes the full frame and saved resume hint.
@@ -188,7 +198,7 @@ impl RenderActor {
                 } else {
                     None
                 };
-                self.previous_view = Some(view);
+                self.previous_view = Some(view.clone());
                 self.previous_page_hashes = page_hashes;
                 location
             } else {
@@ -205,6 +215,29 @@ impl RenderActor {
                 if self.svg_sender.send(hint).is_err() {
                     log::info!("RenderActor: svg_sender is dropped");
                     break;
+                }
+            }
+            // This describes only the following vector frame, from the very
+            // same compiled document. Older clients ignore the extra packet.
+            {
+                let flow = self
+                    .flow_frames
+                    .enabled
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .then(|| crate::paged_flow::FlowFrame::new(view))
+                    .flatten();
+                let mut current = self.flow_frames.current.write();
+                *current = flow;
+                if let Some(mut chrome) = crate::outline::paged_chrome(&document) {
+                    chrome.flow = current.as_ref().map(|frame| frame.identity.clone());
+                    if let Ok(payload) = serde_json::to_string(&chrome)
+                        && self
+                            .svg_sender
+                            .send(format!("paged-chrome,{payload}").into_bytes())
+                            .is_err()
+                    {
+                        break;
+                    }
                 }
             }
             let Ok(_) = self.svg_sender.send(data) else {
@@ -627,6 +660,13 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        let chrome: serde_json::Value =
+            serde_json::from_slice(frame.strip_prefix(b"paged-chrome,").unwrap()).unwrap();
+        assert_eq!(
+            chrome["pageFills"],
+            serde_json::json!(["#ffffff", "#ffffff"])
+        );
+        let frame = frames.recv().await.unwrap();
         assert!(frame.starts_with(protocol::NEW_PREFIX));
         assert!(frame.len() > protocol::NEW_PREFIX.len());
         drop(signal);
@@ -665,6 +705,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        assert!(frame.starts_with(b"paged-chrome,"));
+        let frame = frames.recv().await.unwrap();
         assert!(frame.starts_with(protocol::NEW_PREFIX));
         assert!(frame.len() > protocol::NEW_PREFIX.len());
         assert!(frames.try_recv().is_err());

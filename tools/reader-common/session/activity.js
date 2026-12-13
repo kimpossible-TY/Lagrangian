@@ -1,3 +1,32 @@
+/** Bound reader requests through body decoding, including deferred error bodies. */
+export async function requestReaderBody(
+  request,
+  { signal, timeout, format = "json", controller = new AbortController(), onHttpError },
+) {
+  const abort = () => controller.abort();
+  if (signal?.aborted) abort();
+  else signal?.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(abort, timeout);
+  const checkAbort = () => {
+    if (controller.signal.aborted) throw new DOMException("Request aborted", "AbortError");
+  };
+  try {
+    const response = await request(controller.signal);
+    if (!response.ok || controller.signal.aborted) {
+      // Release unread bodies without waiting for the producer.
+      void response.body?.cancel().catch(() => {});
+      checkAbort();
+      return onHttpError(response.status);
+    }
+    const result = await response[format]();
+    checkAbort();
+    return result;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
+}
+
 /** Compiler success and obsolete rendering must not masquerade as a ready document. */
 export function activityPhase({ connection, error, compiler, pending, rendered }) {
   if (connection === "reconnecting") return "reconnecting";

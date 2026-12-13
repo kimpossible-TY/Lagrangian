@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
-import { buildFlowIndex, FlowExpansionState, tokenizeFlowText, formatFlowFooter } from '../web/features/flow/model.js';
+import { buildFlowIndex, FlowExpansionState, tokenizeFlowText, formatFlowFooter } from '../../reader-common/flow/model.js';
 
 const node = (id, kind, lines, keys = ['p'], children = []) => ({ id, kind, lines, keys, children });
 const step = node('step', 'proof_step', [969, 999]);
@@ -205,7 +205,7 @@ test('footer gives recursive proof ordinal, exact ranges, pending fallback and o
 });
 
 test('model executes with no DOM, browser or Node host globals', async () => {
-  const source = await readFile(new URL('../web/features/flow/model.js', import.meta.url), 'utf8');
+  const source = await readFile(new URL('../../reader-common/flow/model.js', import.meta.url), 'utf8');
   const context = vm.createContext({});
   vm.runInContext(source.replaceAll('export ', '') + '\nthis.result = [buildFlowIndex(null).sections.length, tokenizeFlowText("M_p").length, new FlowExpansionState().isExpanded("b"), formatFlowFooter(null, null).lineText];', context);
   assert.equal(JSON.stringify(context.result), '[0,2,false,""]');

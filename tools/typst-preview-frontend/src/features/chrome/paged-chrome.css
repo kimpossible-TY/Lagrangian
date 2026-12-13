@@ -1,0 +1,86 @@
+[data-paged-reader-chrome] {
+  --paged-chrome-fill: var(--paged-accepted-fill, var(--surface));
+  --paged-chrome-ink: var(--paged-accepted-ink, var(--ink));
+  --paged-chrome-tint: var(--paged-accepted-tint, var(--wash));
+}
+[data-paged-reader-chrome] :is(.reader-toolbar, #reader-navigation, .reader-navigation-visual, #reader-flow) {
+  --surface: var(--paged-chrome-fill);
+  --ink: var(--paged-chrome-ink);
+  --color-text: var(--paged-chrome-ink);
+  --color-surface: var(--paged-chrome-fill);
+  --color-action: var(--paged-chrome-ink);
+  --color-subtle: var(--paged-chrome-ink);
+  --color-border: color-mix(in srgb, var(--color-text) 60%, var(--color-surface));
+  --glass-solid: var(--color-surface);
+  --glass-fill: color-mix(
+    in srgb,
+    var(--color-surface) var(--paged-accepted-opacity, 98%),
+    transparent
+  );
+  --glass-edge: var(--color-border);
+  --color-tint: color-mix(in srgb, var(--color-surface) 94%, var(--paged-chrome-tint));
+  --wash: var(--color-tint);
+  --paper: var(--surface);
+  --accent: var(--ink);
+  --muted: var(--ink);
+  --warning: var(--ink);
+  --line: var(--color-border);
+  --highlight: var(--color-tint);
+  --highlight-edge: var(--color-border);
+}
+[data-paged-reader-chrome] :is(.reader-toolbar, #reader-navigation, .reader-navigation-visual, #reader-flow) *,
+[data-paged-reader-chrome] .reader-drawer-panel {
+  box-sizing: border-box;
+}
+[data-paged-reader-chrome] .reader-toolbar {
+  flex: none;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  padding-top: max(0.35rem, env(safe-area-inset-top));
+}
+[data-paged-reader-chrome] #typst-container.mode-doc {
+  flex: 1;
+  min-height: 0;
+}
+#paged-reader-pages {
+  justify-self: center;
+}
+#paged-reader-pages summary {
+  min-height: 44px;
+  padding-inline: 0.5rem;
+  border-radius: var(--radius-small);
+  color: var(--ink);
+  cursor: pointer;
+  line-height: 44px;
+  white-space: nowrap;
+}
+#paged-reader-pages :is(summary, [role="button"]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+#paged-reader-pages #typst-top-toolbar-end {
+  position: absolute;
+  flex-direction: row;
+  overflow: visible;
+  inset-block-start: 100%;
+  inset-inline: 0;
+  width: max-content;
+  margin-inline: auto;
+  padding: 0.35rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--surface);
+}
+[data-paged-reader-chrome] .reader-toolbar .typst-theme-selector {
+  position: static;
+  color: var(--color-text);
+  background: var(--color-tint);
+  border-color: var(--color-border);
+  box-shadow: none;
+  touch-action: manipulation;
+}
+[data-paged-reader-chrome] #typst-help-panel {
+  z-index: 4;
+}
+[data-paged-reader-chrome] #typst-preview-status {
+  --reader-activity-top-offset: 58px;
+}

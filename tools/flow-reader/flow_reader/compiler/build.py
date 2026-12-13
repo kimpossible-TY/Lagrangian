@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 from flow_reader.compiler.audit import audit_compiled_html
+from flow_reader.compiler.inputs import evidence_fingerprint
 from flow_reader.compiler.project import Project
 from flow_reader.compiler.execution import CompileRequest
 from flow_reader.compiler.packages import ensure_prepared_packages, prepare_packages
@@ -121,7 +122,8 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
                     canvases: dict | None = None, decorations: dict | None = None,
                     overlays: tuple[tuple[str, bytes], ...] = (),
                     package_cache_dir: Path | None = None,
-                    map_sources: bool = True, cancellation=None) -> dict:
+                    map_sources: bool = True, cancellation=None,
+                    capture_input_evidence: bool = False) -> dict:
     if cancellation is not None:
         cancellation.check()
     root = project.root.resolve()
@@ -132,8 +134,9 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
     with document_request(project, output, geometry=geometry, canvases=canvases,
                           decorations=decorations, overlays=overlays,
                           package_cache_dir=package_cache_dir) as (request, work):
-        if cancellation is not None:
-            request = replace(request, cancellation=cancellation)
+        if cancellation is not None or capture_input_evidence:
+            request = replace(request, cancellation=cancellation,
+                              capture_input_evidence=capture_input_evidence)
         compile_started = time.monotonic()
         pre_audited = None
         compile_and_audit = getattr(executor, "compile_and_audit", None)
@@ -166,7 +169,11 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
                                      if line.startswith("warning:"))),
             "timings": timings,
         }
-        dependencies = {str((root / entry).resolve())}
+        entry_path = str((root / entry).resolve())
+        dependencies = {entry_path}
+        dependency_paths = {}
+        evidence = result.input_evidence
+        observed_paths = evidence.get("observedPaths") if isinstance(evidence, dict) else None
         overlay_root = request.packages.resolve()
         for filename in result.dependencies:
             path = Path(filename)
@@ -175,13 +182,21 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
             if not path.is_absolute():
                 path = root / path
             # Map the prepared overlay back to the maintained package files.
+            compiler_path = path
             path = path.resolve()
+            observed = isinstance(observed_paths, dict) and observed_paths.get(filename) == str(path)
             if path.is_relative_to(overlay_root):
                 relative = path.relative_to(overlay_root)
                 adapter = HERE / "packages" / relative
                 adapter_manifest = HERE / "packages" / Path(*relative.parts[:3]) / "typst.toml"
                 path = adapter if adapter_manifest.exists() else project.packages / relative
-            dependencies.add(str(path.resolve()))
+            canonical = str(path.resolve())
+            dependencies.add(canonical)
+            # The persisted graph has canonical paths only. A later scan
+            # cannot attest to a workspace alias used by the compiler.
+            if capture_input_evidence and observed and (
+                    not compiler_path.is_relative_to(root) or str(compiler_path) == canonical):
+                dependency_paths[filename] = canonical
         report["dependencies"] = sorted(dependencies)
         if result.returncode == 0:
             if pre_audited is not None:
@@ -217,6 +232,15 @@ def compile_project(project: Project, output: Path, *, geometry: dict | None = N
             (work / "document.html").replace(output / "document.html")
         report.update(elapsedSeconds=round(time.monotonic() - started, 3), compiledAt=time.time())
         (output / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+        if (capture_input_evidence and callable(compile_and_audit) and not request.overlays
+                and report.get("contentGatePassed") and entry_path in dependency_paths.values()):
+            fingerprint = evidence_fingerprint(
+                {name: value for name, value in evidence.items() if name != "observedPaths"},
+                dependency_paths,
+            )
+            if fingerprint is not None:
+                # Only this invocation can hand its evidence to the publisher.
+                return {**report, "pagedInputFingerprint": fingerprint}
         return report
 
 

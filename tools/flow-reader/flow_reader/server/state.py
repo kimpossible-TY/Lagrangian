@@ -10,7 +10,9 @@ import threading
 import time
 from flow_reader.compiler.build import compile_document_source_map, compile_project
 from flow_reader.compiler.execution import CompileCancellation, CompileCancelled, local_compile
-from flow_reader.compiler.inputs import artifact_signature, input_fingerprint, source_signature
+from flow_reader.compiler.inputs import (
+    HTML_INPUT_LIMITS, MetadataBudget, artifact_signature, input_fingerprint, source_signature,
+)
 from flow_reader.compiler.project import document_identity
 from flow_reader.compiler.source_map import SourceCarrierCache
 from flow_reader.document.sections import BodyIndex, attach_source_map, split_document
@@ -25,6 +27,7 @@ from flow_reader.services.edit_location import SharedEditLocation
 from flow_reader.services.source_history import source_snapshots
 from flow_reader.services.source_mapping import edit_location
 from flow_reader.services.accepted_snapshot import AcceptedSnapshot
+from flow_reader.services.paged_flow import accepted_paged_inputs, paged_payload
 from flow_reader.services.chapter_flow import ChapterFlowStore, resolve_flow_map
 from flow_reader.services.cross_project_refs import CatalogAvailability, PreviewImportCache
 from flow_reader.services.html_kernel import resolve_kernel
@@ -85,6 +88,8 @@ class ReaderState:
         self._paragraph_chat = None
         self.chat_provider, self.chat_data = chat_provider, chat_data
         self.accepted_inputs = None
+        self.paged_inputs = None
+        self.paged_flow_enabled = False
         self.report = {}
         self.document = None
         self.compressed = None
@@ -275,11 +280,10 @@ class ReaderState:
             gzip.compress(manifest, compresslevel=6, mtime=0),
         )
 
-    def _snapshot_artifact_digest(self, dependencies):
+    def _snapshot_artifact_digest(self, inputs, source_stamp):
         """Bind persisted snapshots to full artifact_signature plus compiler/reader config."""
-        sig = artifact_signature(self.project, dependencies)
         payload = {
-            "artifact": sig,
+            "artifact": (inputs, source_stamp),
             "semanticCanvases": bool(self.project.semantic_canvases),
             "allowIncomplete": bool(self.allow_incomplete),
             "compiler": str(self.project.compiler),
@@ -288,7 +292,7 @@ class ReaderState:
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
-    def load_result(self, source_stamp, *, dependencies=None, persisted=None):
+    def load_result(self, source_stamp, *, dependencies=None, persisted=None, paged_fingerprint=None):
         active_deps = self.dependencies if dependencies is None else set(dependencies)
         report = json.loads((self.output / "report.json").read_text())
         accepted = report["exitCode"] == 0 and (report["contentGatePassed"] or self.allow_incomplete)
@@ -304,13 +308,16 @@ class ReaderState:
             inputs = input_fingerprint(self.project, active_deps)
             snapshot = {
                 "schemaVersion": 3,
-                "artifactDigest": self._snapshot_artifact_digest(active_deps),
+                "artifactDigest": self._snapshot_artifact_digest(inputs, source_stamp),
                 "contentRevision": report["contentRevision"],
                 "documentSHA256": hashlib.sha256(document).hexdigest(),
                 "dependencies": sorted(active_deps),
             }
-            if persisted is not None and snapshot != persisted:
-                return False
+            if persisted is not None:
+                html_metadata = dict(persisted)
+                paged_fingerprint = html_metadata.pop("pagedInputFingerprint", None)
+                if snapshot != html_metadata:
+                    return False
             if source_stamp != source_signature(self.project, active_deps):
                 raise ValueError("Sources changed before Reader publication")
             if self.source_history:
@@ -340,6 +347,12 @@ class ReaderState:
                 }
             if source_stamp != source_signature(self.project, active_deps):
                 raise ValueError("Sources changed before Reader navigation publication")
+            paged_inputs = None
+            if self.paged_flow_enabled and report["contentGatePassed"]:
+                paged_inputs = accepted_paged_inputs(
+                    self.project, active_deps, source_stamp, paged_fingerprint)
+                if paged_inputs is not None:
+                    snapshot["pagedInputFingerprint"] = paged_inputs.fingerprint
         with self.lock:
             cancellation = self._cancel_source_map_recovery()
             self.report = report
@@ -367,6 +380,7 @@ class ReaderState:
                 self.source_map_attempted.intersection_update({(self.revision, self.source_stamp)})
                 self.accepted_dependencies = set(active_deps)
                 self.accepted_inputs = inputs
+                self.paged_inputs = paged_inputs
                 self.graphics = report.get("graphics", {})
                 self.canvases = report.get("canvases", [])
                 self.decorations = report.get("decorations", {})
@@ -587,7 +601,10 @@ class ReaderState:
                     self.load_result(after)
                     self.watch_stamp = after
                     break
-                report = compile_project(self.project, self.output, map_sources=False, cancellation=cancellation)
+                options = {"capture_input_evidence": True} if self.paged_flow_enabled else {}
+                report = compile_project(
+                    self.project, self.output, map_sources=False, cancellation=cancellation, **options)
+                paged_fingerprint = report.pop("pagedInputFingerprint", None)
                 if cancellation is not None:
                     cancellation.check()
                 discovered = set(report.get("dependencies", []))
@@ -612,7 +629,7 @@ class ReaderState:
                 self.watch_stamp = before
                 if before != after:
                     raise ValueError("Sources changed during compilation; waiting for a stable save")
-                self.load_result(after)
+                self.load_result(after, paged_fingerprint=paged_fingerprint)
                 self.watch_stamp = after
                 break
             else:
@@ -744,6 +761,39 @@ class ReaderState:
             if current and cacheable:
                 self._flow_cache = (key, data, compressed, etag)
             return data, compressed, etag
+
+    def paged_flow_payload(self, proof):
+        """Serve the exact accepted project independently of HTML anchor fallbacks."""
+        with self.lock:
+            inputs = self.paged_inputs
+            if self.closed or inputs is None or proof != inputs.proof or not self.report.get("contentGatePassed"):
+                return None
+            snapshot = AcceptedSnapshot.capture(self, self.revision)
+            if snapshot is None:
+                return None
+        with self._flow_lock:
+            self.flow.refresh()
+            token, flow = self.flow.token, self.flow.data
+        if token is None:
+            return None
+        data = paged_payload(inputs, token, flow)
+        if data is None:
+            return None
+        # Validate the complete HTML inputs, including presentation packages,
+        # after projection. Requests never read source bytes under either lock.
+        try:
+            with MetadataBudget(HTML_INPUT_LIMITS[0]) as budget:
+                if not snapshot.paged_current(self, inputs.fingerprint, budget):
+                    return None
+                budget.recheck()
+        except (OSError, ValueError, RuntimeError, NotImplementedError):
+            return None
+        with self.lock, self._flow_lock:
+            if (not self.closed and self.paged_inputs is inputs
+                    and snapshot.matches_publication(self) and self.report.get("contentGatePassed")
+                    and self.flow.current(token)):
+                return data
+        return None
 
     def viewer_capabilities(self, packages=None):
         return {"name": "Lagrangian Web Viewer",

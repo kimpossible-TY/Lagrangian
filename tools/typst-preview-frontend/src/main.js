@@ -10,6 +10,7 @@ import "../../reader-common/source-highlight/optimistic.css";
 
 import { wsMain, PreviewMode } from "./ws";
 import { setupDrag } from "./drag";
+import { mountPagedChrome } from "./features/chrome/paged-chrome";
 import { hasPreviewSelection } from "typst-dom/touch-selection.mjs";
 import {
   DocumentThemeController,
@@ -28,7 +29,9 @@ function main() {
   const wsArgs = retrieveWsArgs();
   const { nextWs } = buildWs();
   window.onload = () => {
-    if (!wsArgs.nativeTheme) return nextWs(wsArgs);
+    const chrome = wsArgs.previewMode === PreviewMode.Doc && mountPagedChrome();
+    const connectionArgs = chrome ? { ...wsArgs, chrome } : wsArgs;
+    if (!wsArgs.nativeTheme) return nextWs(connectionArgs);
     const select = document.createElement("select");
     select.className = "typst-theme-selector";
     const korean = navigator.language.startsWith("ko");
@@ -40,7 +43,8 @@ function main() {
     ]) {
       select.add(new Option(label, value));
     }
-    document.body.appendChild(select);
+    if (chrome) chrome.setThemeControl(select);
+    else document.body.appendChild(select);
     const controller = new DocumentThemeController(
       window.matchMedia("(prefers-color-scheme: dark)"),
       document,
@@ -49,7 +53,7 @@ function main() {
         document.documentElement.dataset.documentTheme = theme;
         document.documentElement.style.removeProperty("--typst-preview-background-color");
         nextWs({
-          ...wsArgs,
+          ...connectionArgs,
           url: themeWebSocketUrl(wsArgs.url, theme),
           onToggleTheme: () => {
             select.value =

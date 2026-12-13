@@ -131,6 +131,70 @@ EXTRACTED_SVG_LAYOUT = '502c9375a97ee1e7e9e8085e370a3ec7bebe1512'
 COMPILER_DARWIN_EXIT = '269f0cf63fa76994589f0b8e7714b686132f929b'
 RETIRE_READER_DEVICE_COMPILER = '0152ab9adfe4bca6da8b6133e4029edf93db807f'
 READER_FLOW_DRAWER = '7682c681f2bc9bccb49c573aa243d5c67abf7b74'
+PAGED_READER_CHROME = '5976e828dab1529a2969dc64346ddffceac5d016'
+PAGED_READER_CHROME_FIXTURE = 'b1cf72436a2eff72bce6e300100b5d00a080d7a9'
+PAGED_READER_CHROME_REVIEW_FIXES = '329410ca28da5cd4d59afbe3df7257c41619a055'
+PAGED_READER_CHROME_DARK_FIXTURE = 'a81b378cd2d27bbec2af301ef303fe84690f4da4'
+PAGED_READER_INTEGRATION = 'e88f78866789c1f245c4bc0c4036daca1ae0571c'
+PAGED_FLOW_FIXTURE_RECOVERY = 'a376249683a21784b578cfbe2947227849abe5b8'
+PAGED_FLOW_WORKSPACE_RESOLUTION = '4829924484138aa1e6344f1258d325301b502baf'
+PAGED_FLOW_BROWSER_ACCEPTANCE = 'fe8ab5521521e529291cfa4d1326f109b21912c4'
+PAGED_FLOW_DARK_JUMP = '724000299c2abefaee513c654fb9b8249bd1e53e'
+PAGED_CHROME_ZOOM_REVIEW = 'bd7068992fc436edc370c917d8e0fb57031c6351'
+PAGED_CHROME_RECOVERY_EVIDENCE = '83e8616a9e4b27b8dfd8b47e52e0d79b9dc779cc'
+PAGED_REVIEW_CLOSEOUT = '57b3ffbe84e9f9e9ef5bb863fafcac940e6745fa'
+PAGED_JUMP_CLEARANCE = '9dc129fe395bbc07cec9d23ce2b74878b4ae8d76'
+PAGED_DOCUMENT_NAVIGATOR = '16b658d38b6082faea2ac0fbc8709d12cb164da6'
+PAGED_READER_INDEPENDENT_FINDINGS = '17c538e6a5a7d1d2a0c161f62f0c81ffc9456d8b'
+PAGED_COMPILER_PROOF_BASE = '0db255e86075d064a4c38322d0ec004942ed0ef5'
+PAGED_COMPILER_PROOF = '1a857fbc768d2ec6757c6cd10c7b566235e2491a'
+PAGED_INPUT_DESCRIPTOR_FIX = '141653c32c693af727a7189d24a7c85ec0870b19'
+PAGED_FRAME_PROOF_BASE = '885ca13b7d620b517f8b80d0cf7c681f6251c424'
+PAGED_FRAME_PROOF = 'b92565706b39a22780bbe70af3613aa3b8aa0829'
+PAGED_FRAME_PROOF_OPENSPEC = '1681edfb029dc35726eaa9aa2ee461d13dac0445'
+PAGED_FLOW_ORIGIN_BASE = '99a3dea764fbfce461e487c9ce6c8dd048b00237'
+PAGED_FLOW_ORIGIN = '666a69dd6f14b186284980fc638dc8521ed9ffa3'
+PAGED_FLOW_UTF8_BASE = '85518064c707ce8943ab09fa357210642799d37c'
+PAGED_FLOW_UTF8_FIX = '564ae57643b4b0bbbd09c4e187589e398d19c096'
+PAGED_FLOW_ARCHITECTURE_DOCS = 'a853534f85d83c332e0a57fc3cce10fbb35173b7'
+PAGED_FLOW_UTF8_OPENSPEC = 'db6626cdeb71c7c4b609de341f74b80b27d6dd40'
+# OpenSpec-only follow-ups after the Phase 8 origin diff; each binds changed blobs only.
+PHASE8_SCOPE_CORRECTIONS = (
+    '56a848fb721f34e0a40181de7e3661eebcf4cb5b',
+    '69ba2d0582bd852ef60252f948a40a539220fcc6',
+    'a2ea8a85e3daf20de9c552ce16a58c7b24944467',
+    '53dc40a15a497fca95d5a386100a0840268fe4c3',
+    'c63d7b5209f4713f7fe58adec6502ba93d83d577',
+    '42233f948c648113823f264ebec512c2200b7a65',
+    '7dec39e0847892f2445b741b2e129690dab7fbda',
+    'df04a516d1357260ef048337dfff404647b75e7f',
+    '99f84c9b6489c7984b9f1bf5fd9c199035d8c03f',
+    'ca8ef1b4083ef7aa94edeb25a53ec7d41170f301',
+    '2ab7ed6fd53b6137b8ba91e78a1368779b5b4ee0',
+    '72a58e5773e2140700a874ef96f7c2c05e24999d',
+)
+# Paged delivery docs: the design record and its corrective re-binding commit.
+UTF8_ENVELOPE_FIXTURE = 'a51c7840442d7164e0edf25e808bc1c178d5fe54'
+READER_COMPILE_INPUT_FIXTURE = 'eb89ea66bc2fa4eecff6f53e1acbcd86a76994e6'
+PAGED_DELIVERY_DOCS = 'c598cc9630f947192ffb766fd55764adbea1bf42'
+PAGED_DELIVERY_DOCS_BASE = '37a0dcf366f00853d9dccc3db604ab0db853cca2'
+PAGED_DELIVERY_REBIND = '76d5bc9f0cfa27b752c4efbe074dd15a85a3d427'
+PAGED_DELIVERY_HISTORY = 'aaf0a9325f3a8526229d3dddb9165d0e284a8c99'
+PAGED_DELIVERY_HISTORY_BASE = 'a427d5c847970bc051d9bec5e8f3a60e2cc982d8'
+# Paged Flow protocol documentation revision and its fixed direct parent.
+PAGED_FLOW_PROTOCOL_DOCS = '84d54ef03efd64de78406a5549e87800e3c5ca96'
+PAGED_FLOW_PROTOCOL_DOCS_BASE = 'abb3c9c77a1b83803b5ce08a2bbdbbd16f864858'
+# Later single-parent documentation corrections keep that exact direct parent.
+PAGED_FLOW_PROTOCOL_ANCHOR = '32b9c85ffa1872352755197ce1c1aab17cb8fd91'
+PAGED_FLOW_PROTOCOL_ANCHOR_BASE = 'da200f68e57e2e3d6f64e3615775fc124dc23424'
+PAGED_FLOW_PROTOCOL_EVIDENCE = 'e90b70575467ade04b5ee52b9805f980c8a3481d'
+# The evidence correction's own owner record keeps the exact direct parent.
+PAGED_FLOW_PROTOCOL_RECOVERY = '36193365770afa53396ceaeeb2056ad871a4330a'
+PAGED_FLOW_PROTOCOL_RECOVERY_BASE = 'f611b59b60de7aa1b2d5eb0c374e241674a69163'
+# The fill-color/reverse-tracking documentation revision keeps that recovery
+# record's own test commit as its exact direct parent.
+PAGED_FLOW_PROTOCOL_FILL_COLOR = 'e85e034400ac254e9c4e6bc8a22df5760b551e58'
+PAGED_FLOW_PROTOCOL_FILL_COLOR_BASE = 'b7b19e8c72be65a8f85c72d90ad3d339a626a08b'
 # Settings merge registrations live in sibling feature and main-line chains; a
 # main descendant keeps the main record even though the feature registration is
 # also an ancestor, while feature-only descendants keep the feature record.
@@ -142,6 +206,14 @@ CMT82_MAIN_MERGE = '50309f1eea5f177717b7dba3f2625aeeae2727f3'
 # A later main-line head that descends from both registrations; the feature
 # registration must not add a second required record there.
 CMT82_MAIN_DESCENDANT = '1d776ea38aa1a372e26f7344fe4f434deba250fb'
+# Phase 8 merged CMT82 main, inheriting two delivery files byte-for-byte. Those
+# paths stay bound by their own owner corrections instead of the feature scope.
+PHASE8_INTEGRATION = 'a427d5c847970bc051d9bec5e8f3a60e2cc982d8'
+CMT82_MAIN = '4337175746de6001dea44a75f7fc68f5ff033f8a'
+CMT82_INHERITED_DELIVERY_PATHS = (
+    'docs/tinymist/dev/native-reader-delivery.typ',
+    'scripts/stage-native-reader-delivery.py',
+)
 spec = importlib.util.spec_from_file_location('native_source_binding', ROOT/'scripts/stage-native-reader-delivery.py')
 owner = importlib.util.module_from_spec(spec); spec.loader.exec_module(owner)
 
@@ -253,9 +325,57 @@ class FixedSourceBinding(unittest.TestCase):
         self.assertEqual(c['revision'],CORRECTION);self.assertEqual(c['baseRevision'],BASE)
         self.assertEqual(len(c['files']),30)
         current=next(x for x in m['ownerCorrections'] if x['revision']==CURRENT_CORRECTION)
-        self.assertEqual([x['revision'] for x in m['ownerCorrections']],[CORRECTION,'8744c1b3db0b494f2e36529df281be993ccf11b4','f510fe32337b16906ef355f327e88a8d37fb1b94',CURRENT_CORRECTION,DOCS_CORRECTION,CHAT_CORRECTION,RUNNER_CORRECTION,FIXTURE_CORRECTION,REVIEW_CODE,REVIEW_INPUT,REVIEW_DOCS,REPAIR3_CODE,REPAIR3_DOCS,REPAIR3_SWIFT,REPAIR3_REWORK_SWIFT,REPAIR3_C6_SWIFT,REPAIR3_C7_SWIFT,REPAIR3_C8_SWIFT,REPAIR3_C9A_SWIFT,REPAIR3_C9B_SWIFT,REPAIR3_C10_SWIFT,REPAIR3_C11_SWIFT,REPAIR3_C12_SWIFT,REPAIR3_C13_SWIFT,REPAIR3_C14_SWIFT,REPAIR3_C15_SWIFT,FOOTNOTE_MERGE,PR31_MAC_AUTOUPDATE,MINIMAL_REDESIGN_R04,MINIMAL_REDESIGN_R04_V3,MINIMAL_REDESIGN_R04_V4,MINIMAL_REDESIGN_R04_V5,MINIMAL_REDESIGN_R04_V6,RELEASE_RETENTION,FLOW_READER_SELECTION,PR32_MAC_UPDATER,FLOW_READER_FOLLOWUP,HOME_PDE_INTEGRATION,XREF_INTEGRATION,POSTREVIEW_CORRECTION,POSTREVIEW_MATH_CHUNK,PR33_REREVIEW,NATIVE_MATH_RENDER_FIX,WEB_VIEWER_UNIFY,NATIVE_DESIGN_PARITY,TRANSIENT_OBJECT_CLASSIFICATION,PR34_REVIEW_FOLLOWUP,PR34_TIMEOUT_BUDGET,PR34_THIRD_REVIEW,PR34_RESIZE_FIXTURE,SOURCEMAP_TIMEOUT_RECOVERY,PR35_MERGE_MAIN,PR3_DESIGN_PARITY_FIX,PR36_SF1_LINK_HOVER,UPDATER_DETECTION,READER_SIDENOTE_ZOOM,PARALLEL_DOWNLOAD_REVIEW,UPDATER_SIGNAL_CLEANUP,UPDATER_SIGNAL_FORWARD,UPDATER_LAUNCH_WINDOW,PR39_UNIFY_HOME,GCP_LINUX_RUST_CHECK_WORKFLOW,PR40_MERGE_MAIN,SOURCE_MAP_RECOVERY_CANCEL,PR40_REVIEW_S1_S5,E20D008C_REVIEW_FIX,INLINE_ASK_FLOATING_CAPSULE,WEB_READER_ENDNOTES_NAV_FIX,FOOTNOTE_MARGIN_ONLY_LAYOUT,INLINE_ASK_STREAMING_UX_POLISH,READER_HIGHLIGHT_ASYNC_SOURCEMAP,READER_HTML_RUST_KERNEL,HOMEPAGE_UX_INTEGRATION,HOMEPAGE_UX_REVIEW_FIX,HOMEPAGE_REFRESH_DISCOVERY,HOMEPAGE_SEARCH_WARMUP,HOMEPAGE_NATIVE_METADATA_PARITY,HOMEPAGE_READER_DESTINATIONS,HOMEPAGE_SHARED_GRAPH,HOMEPAGE_PUBLISHED_ANCHOR,HOMEPAGE_PDF_AND_WORKERS,HOMEPAGE_RAW_DELIMITERS,HOMEPAGE_GRAPH_ENTRY,HOMEPAGE_SEARCH_MATCH_SPAN,HOMEPAGE_COMPILE_CANCELLATION,HOMEPAGE_UPDATER_INVENTORY,HOMEPAGE_PREF_GRAPH,HOMEPAGE_PROSE_PREF_GRAPH,HOMEPAGE_PROSE_PREF_SPEC,HOMEPAGE_PROSE_PREF_CANVAS,READER_LAYOUT_WARNINGS,READER_LAYOUT_SPEC,READER_LAYOUT_FIDELITY,HOMEPAGE_GRAPH_FOCUS,HOMEPAGE_GRAPH_GRID,HOMEPAGE_GRAPH_EVENTS,RESIDENT_READER_COMPILER,RESIDENT_READER_RECOVERY,RESIDENT_READER_VALIDATION,RESIDENT_READER_RESPONSE_SCHEMA,RESIDENT_READER_INPUT_COMPATIBILITY,MACOS_READER_PROCESS_EXIT,RESIDENT_READER_ENGINE_IDENTITY,COMPILER_TEARDOWN_TEST_HOOK,RESIDENT_READER_COMPILER_PARITY,CLI_READER_OVERLAY_ENTRY,RESIDENT_READER_ALIAS_AND_FRAMING,READER_COMPILER_ASSET_CACHE,INCREMENTAL_READER_SOURCE_MAP,INCREMENTAL_READER_REVISIONS,EXTRACTED_SVG_LAYOUT,COMPILER_DARWIN_EXIT,RETIRE_READER_DEVICE_COMPILER,READER_FLOW_DRAWER])
-        for revision, count in [(POSTREVIEW_CORRECTION, 27), (POSTREVIEW_MATH_CHUNK, 2), (NATIVE_MATH_RENDER_FIX, 7), (NATIVE_DESIGN_PARITY, 21), (TRANSIENT_OBJECT_CLASSIFICATION, 7), (PR34_REVIEW_FOLLOWUP, 8), (PR34_TIMEOUT_BUDGET, 5), (PR34_THIRD_REVIEW, 5), (PR34_RESIZE_FIXTURE, 1), (SOURCEMAP_TIMEOUT_RECOVERY, 9), (PR35_MERGE_MAIN, 17), (PR3_DESIGN_PARITY_FIX, 13), (PR36_SF1_LINK_HOVER, 3), (UPDATER_DETECTION, 2), (READER_SIDENOTE_ZOOM, 13), (PARALLEL_DOWNLOAD_REVIEW, 1), (UPDATER_SIGNAL_CLEANUP, 3), (UPDATER_SIGNAL_FORWARD, 3), (UPDATER_LAUNCH_WINDOW, 3), (PR39_UNIFY_HOME, 21), (GCP_LINUX_RUST_CHECK_WORKFLOW, 1), (PR40_MERGE_MAIN, 33), (SOURCE_MAP_RECOVERY_CANCEL, 8), (PR40_REVIEW_S1_S5, 12), (E20D008C_REVIEW_FIX, 10), (INLINE_ASK_FLOATING_CAPSULE, 14), (WEB_READER_ENDNOTES_NAV_FIX, 9), (FOOTNOTE_MARGIN_ONLY_LAYOUT, 9), (INLINE_ASK_STREAMING_UX_POLISH, 13), (READER_HIGHLIGHT_ASYNC_SOURCEMAP, 23), (READER_HTML_RUST_KERNEL, 36), (HOMEPAGE_UX_INTEGRATION, 60), (HOMEPAGE_UX_REVIEW_FIX, 17), (HOMEPAGE_REFRESH_DISCOVERY, 12), (HOMEPAGE_SEARCH_WARMUP, 5), (HOMEPAGE_NATIVE_METADATA_PARITY, 6), (HOMEPAGE_READER_DESTINATIONS, 17), (HOMEPAGE_SHARED_GRAPH, 8), (HOMEPAGE_PUBLISHED_ANCHOR, 4), (HOMEPAGE_PDF_AND_WORKERS, 13), (HOMEPAGE_RAW_DELIMITERS, 5), (HOMEPAGE_GRAPH_ENTRY, 5), (HOMEPAGE_SEARCH_MATCH_SPAN, 4), (HOMEPAGE_COMPILE_CANCELLATION, 6), (HOMEPAGE_UPDATER_INVENTORY, 3), (HOMEPAGE_PREF_GRAPH, 11), (HOMEPAGE_PROSE_PREF_GRAPH, 12), (HOMEPAGE_PROSE_PREF_SPEC, 1), (HOMEPAGE_PROSE_PREF_CANVAS, 2), (READER_LAYOUT_WARNINGS, 2), (READER_LAYOUT_SPEC, 5), (READER_LAYOUT_FIDELITY, 7), (HOMEPAGE_GRAPH_FOCUS, 9), (HOMEPAGE_GRAPH_GRID, 2), (HOMEPAGE_GRAPH_EVENTS, 1), (RESIDENT_READER_COMPILER, 24), (RESIDENT_READER_RECOVERY, 7), (RESIDENT_READER_VALIDATION, 11), (RESIDENT_READER_RESPONSE_SCHEMA, 4), (RESIDENT_READER_INPUT_COMPATIBILITY, 4), (MACOS_READER_PROCESS_EXIT, 1), (RESIDENT_READER_ENGINE_IDENTITY, 4), (COMPILER_TEARDOWN_TEST_HOOK, 1), (RESIDENT_READER_COMPILER_PARITY, 6), (CLI_READER_OVERLAY_ENTRY, 1), (RESIDENT_READER_ALIAS_AND_FRAMING, 4), (READER_COMPILER_ASSET_CACHE, 2), (INCREMENTAL_READER_SOURCE_MAP, 17), (INCREMENTAL_READER_REVISIONS, 15), (EXTRACTED_SVG_LAYOUT, 2), (COMPILER_DARWIN_EXIT, 2), (RETIRE_READER_DEVICE_COMPILER, 55), (READER_FLOW_DRAWER, 26)]:
+        self.assertEqual([x['revision'] for x in m['ownerCorrections']],[CORRECTION,'8744c1b3db0b494f2e36529df281be993ccf11b4','f510fe32337b16906ef355f327e88a8d37fb1b94',CURRENT_CORRECTION,DOCS_CORRECTION,CHAT_CORRECTION,RUNNER_CORRECTION,FIXTURE_CORRECTION,REVIEW_CODE,REVIEW_INPUT,REVIEW_DOCS,REPAIR3_CODE,REPAIR3_DOCS,REPAIR3_SWIFT,REPAIR3_REWORK_SWIFT,REPAIR3_C6_SWIFT,REPAIR3_C7_SWIFT,REPAIR3_C8_SWIFT,REPAIR3_C9A_SWIFT,REPAIR3_C9B_SWIFT,REPAIR3_C10_SWIFT,REPAIR3_C11_SWIFT,REPAIR3_C12_SWIFT,REPAIR3_C13_SWIFT,REPAIR3_C14_SWIFT,REPAIR3_C15_SWIFT,FOOTNOTE_MERGE,PR31_MAC_AUTOUPDATE,MINIMAL_REDESIGN_R04,MINIMAL_REDESIGN_R04_V3,MINIMAL_REDESIGN_R04_V4,MINIMAL_REDESIGN_R04_V5,MINIMAL_REDESIGN_R04_V6,RELEASE_RETENTION,FLOW_READER_SELECTION,PR32_MAC_UPDATER,FLOW_READER_FOLLOWUP,HOME_PDE_INTEGRATION,XREF_INTEGRATION,POSTREVIEW_CORRECTION,POSTREVIEW_MATH_CHUNK,PR33_REREVIEW,NATIVE_MATH_RENDER_FIX,WEB_VIEWER_UNIFY,NATIVE_DESIGN_PARITY,TRANSIENT_OBJECT_CLASSIFICATION,PR34_REVIEW_FOLLOWUP,PR34_TIMEOUT_BUDGET,PR34_THIRD_REVIEW,PR34_RESIZE_FIXTURE,SOURCEMAP_TIMEOUT_RECOVERY,PR35_MERGE_MAIN,PR3_DESIGN_PARITY_FIX,PR36_SF1_LINK_HOVER,UPDATER_DETECTION,READER_SIDENOTE_ZOOM,PARALLEL_DOWNLOAD_REVIEW,UPDATER_SIGNAL_CLEANUP,UPDATER_SIGNAL_FORWARD,UPDATER_LAUNCH_WINDOW,PR39_UNIFY_HOME,GCP_LINUX_RUST_CHECK_WORKFLOW,PR40_MERGE_MAIN,SOURCE_MAP_RECOVERY_CANCEL,PR40_REVIEW_S1_S5,E20D008C_REVIEW_FIX,INLINE_ASK_FLOATING_CAPSULE,WEB_READER_ENDNOTES_NAV_FIX,FOOTNOTE_MARGIN_ONLY_LAYOUT,INLINE_ASK_STREAMING_UX_POLISH,READER_HIGHLIGHT_ASYNC_SOURCEMAP,READER_HTML_RUST_KERNEL,HOMEPAGE_UX_INTEGRATION,HOMEPAGE_UX_REVIEW_FIX,HOMEPAGE_REFRESH_DISCOVERY,HOMEPAGE_SEARCH_WARMUP,HOMEPAGE_NATIVE_METADATA_PARITY,HOMEPAGE_READER_DESTINATIONS,HOMEPAGE_SHARED_GRAPH,HOMEPAGE_PUBLISHED_ANCHOR,HOMEPAGE_PDF_AND_WORKERS,HOMEPAGE_RAW_DELIMITERS,HOMEPAGE_GRAPH_ENTRY,HOMEPAGE_SEARCH_MATCH_SPAN,HOMEPAGE_COMPILE_CANCELLATION,HOMEPAGE_UPDATER_INVENTORY,HOMEPAGE_PREF_GRAPH,HOMEPAGE_PROSE_PREF_GRAPH,HOMEPAGE_PROSE_PREF_SPEC,HOMEPAGE_PROSE_PREF_CANVAS,READER_LAYOUT_WARNINGS,READER_LAYOUT_SPEC,READER_LAYOUT_FIDELITY,HOMEPAGE_GRAPH_FOCUS,HOMEPAGE_GRAPH_GRID,HOMEPAGE_GRAPH_EVENTS,RESIDENT_READER_COMPILER,RESIDENT_READER_RECOVERY,RESIDENT_READER_VALIDATION,RESIDENT_READER_RESPONSE_SCHEMA,RESIDENT_READER_INPUT_COMPATIBILITY,MACOS_READER_PROCESS_EXIT,RESIDENT_READER_ENGINE_IDENTITY,COMPILER_TEARDOWN_TEST_HOOK,RESIDENT_READER_COMPILER_PARITY,CLI_READER_OVERLAY_ENTRY,RESIDENT_READER_ALIAS_AND_FRAMING,READER_COMPILER_ASSET_CACHE,INCREMENTAL_READER_SOURCE_MAP,INCREMENTAL_READER_REVISIONS,EXTRACTED_SVG_LAYOUT,COMPILER_DARWIN_EXIT,RETIRE_READER_DEVICE_COMPILER,READER_FLOW_DRAWER,PAGED_READER_CHROME,PAGED_READER_CHROME_FIXTURE,PAGED_READER_CHROME_REVIEW_FIXES,PAGED_READER_CHROME_DARK_FIXTURE,PAGED_READER_INTEGRATION,PAGED_FLOW_FIXTURE_RECOVERY,PAGED_FLOW_WORKSPACE_RESOLUTION,PAGED_FLOW_BROWSER_ACCEPTANCE,PAGED_FLOW_DARK_JUMP,PAGED_CHROME_ZOOM_REVIEW,PAGED_CHROME_RECOVERY_EVIDENCE,PAGED_REVIEW_CLOSEOUT,PAGED_JUMP_CLEARANCE,PAGED_DOCUMENT_NAVIGATOR,PAGED_READER_INDEPENDENT_FINDINGS,PAGED_COMPILER_PROOF,PAGED_INPUT_DESCRIPTOR_FIX,PAGED_FRAME_PROOF,PAGED_FRAME_PROOF_OPENSPEC,PAGED_FLOW_ORIGIN,PAGED_FLOW_UTF8_FIX,PAGED_FLOW_ARCHITECTURE_DOCS,PAGED_FLOW_UTF8_OPENSPEC,*PHASE8_SCOPE_CORRECTIONS,UTF8_ENVELOPE_FIXTURE,READER_COMPILE_INPUT_FIXTURE,PAGED_DELIVERY_DOCS,PAGED_DELIVERY_REBIND,PAGED_DELIVERY_HISTORY,PAGED_FLOW_PROTOCOL_DOCS,PAGED_FLOW_PROTOCOL_ANCHOR,PAGED_FLOW_PROTOCOL_EVIDENCE,PAGED_FLOW_PROTOCOL_RECOVERY,PAGED_FLOW_PROTOCOL_FILL_COLOR])
+        for revision, count in [(POSTREVIEW_CORRECTION, 27), (POSTREVIEW_MATH_CHUNK, 2), (NATIVE_MATH_RENDER_FIX, 7), (NATIVE_DESIGN_PARITY, 21), (TRANSIENT_OBJECT_CLASSIFICATION, 7), (PR34_REVIEW_FOLLOWUP, 8), (PR34_TIMEOUT_BUDGET, 5), (PR34_THIRD_REVIEW, 5), (PR34_RESIZE_FIXTURE, 1), (SOURCEMAP_TIMEOUT_RECOVERY, 9), (PR35_MERGE_MAIN, 17), (PR3_DESIGN_PARITY_FIX, 13), (PR36_SF1_LINK_HOVER, 3), (UPDATER_DETECTION, 2), (READER_SIDENOTE_ZOOM, 13), (PARALLEL_DOWNLOAD_REVIEW, 1), (UPDATER_SIGNAL_CLEANUP, 3), (UPDATER_SIGNAL_FORWARD, 3), (UPDATER_LAUNCH_WINDOW, 3), (PR39_UNIFY_HOME, 21), (GCP_LINUX_RUST_CHECK_WORKFLOW, 1), (PR40_MERGE_MAIN, 33), (SOURCE_MAP_RECOVERY_CANCEL, 8), (PR40_REVIEW_S1_S5, 12), (E20D008C_REVIEW_FIX, 10), (INLINE_ASK_FLOATING_CAPSULE, 14), (WEB_READER_ENDNOTES_NAV_FIX, 9), (FOOTNOTE_MARGIN_ONLY_LAYOUT, 9), (INLINE_ASK_STREAMING_UX_POLISH, 13), (READER_HIGHLIGHT_ASYNC_SOURCEMAP, 23), (READER_HTML_RUST_KERNEL, 36), (HOMEPAGE_UX_INTEGRATION, 60), (HOMEPAGE_UX_REVIEW_FIX, 17), (HOMEPAGE_REFRESH_DISCOVERY, 12), (HOMEPAGE_SEARCH_WARMUP, 5), (HOMEPAGE_NATIVE_METADATA_PARITY, 6), (HOMEPAGE_READER_DESTINATIONS, 17), (HOMEPAGE_SHARED_GRAPH, 8), (HOMEPAGE_PUBLISHED_ANCHOR, 4), (HOMEPAGE_PDF_AND_WORKERS, 13), (HOMEPAGE_RAW_DELIMITERS, 5), (HOMEPAGE_GRAPH_ENTRY, 5), (HOMEPAGE_SEARCH_MATCH_SPAN, 4), (HOMEPAGE_COMPILE_CANCELLATION, 6), (HOMEPAGE_UPDATER_INVENTORY, 3), (HOMEPAGE_PREF_GRAPH, 11), (HOMEPAGE_PROSE_PREF_GRAPH, 12), (HOMEPAGE_PROSE_PREF_SPEC, 1), (HOMEPAGE_PROSE_PREF_CANVAS, 2), (READER_LAYOUT_WARNINGS, 2), (READER_LAYOUT_SPEC, 5), (READER_LAYOUT_FIDELITY, 7), (HOMEPAGE_GRAPH_FOCUS, 9), (HOMEPAGE_GRAPH_GRID, 2), (HOMEPAGE_GRAPH_EVENTS, 1), (RESIDENT_READER_COMPILER, 24), (RESIDENT_READER_RECOVERY, 7), (RESIDENT_READER_VALIDATION, 11), (RESIDENT_READER_RESPONSE_SCHEMA, 4), (RESIDENT_READER_INPUT_COMPATIBILITY, 4), (MACOS_READER_PROCESS_EXIT, 1), (RESIDENT_READER_ENGINE_IDENTITY, 4), (COMPILER_TEARDOWN_TEST_HOOK, 1), (RESIDENT_READER_COMPILER_PARITY, 6), (CLI_READER_OVERLAY_ENTRY, 1), (RESIDENT_READER_ALIAS_AND_FRAMING, 4), (READER_COMPILER_ASSET_CACHE, 2), (INCREMENTAL_READER_SOURCE_MAP, 17), (INCREMENTAL_READER_REVISIONS, 15), (EXTRACTED_SVG_LAYOUT, 2), (COMPILER_DARWIN_EXIT, 2), (RETIRE_READER_DEVICE_COMPILER, 55), (READER_FLOW_DRAWER, 26), (PAGED_READER_CHROME, 29), (PAGED_READER_CHROME_FIXTURE, 3), (PAGED_READER_CHROME_REVIEW_FIXES, 9), (PAGED_READER_CHROME_DARK_FIXTURE, 2), (PAGED_READER_INTEGRATION, 43), (PAGED_FLOW_FIXTURE_RECOVERY, 7), (PAGED_FLOW_WORKSPACE_RESOLUTION, 4), (PAGED_FLOW_BROWSER_ACCEPTANCE, 2), (PAGED_FLOW_DARK_JUMP, 1), (PAGED_CHROME_ZOOM_REVIEW, 1), (PAGED_CHROME_RECOVERY_EVIDENCE, 1), (PAGED_REVIEW_CLOSEOUT, 22), (PAGED_JUMP_CLEARANCE, 8), (PAGED_DOCUMENT_NAVIGATOR, 9), (PAGED_READER_INDEPENDENT_FINDINGS, 11), (PAGED_COMPILER_PROOF, 17), (PAGED_INPUT_DESCRIPTOR_FIX, 3), (UTF8_ENVELOPE_FIXTURE, 1), (READER_COMPILE_INPUT_FIXTURE, 1),
+                        (PAGED_DELIVERY_DOCS, 1), (PAGED_DELIVERY_REBIND, 1), (PAGED_DELIVERY_HISTORY, 1),
+                        (PAGED_FLOW_PROTOCOL_DOCS, 2), (PAGED_FLOW_PROTOCOL_ANCHOR, 1),
+                        (PAGED_FLOW_PROTOCOL_EVIDENCE, 1), (PAGED_FLOW_PROTOCOL_RECOVERY, 1),
+                        (PAGED_FLOW_PROTOCOL_FILL_COLOR, 1)]:
             self.assertEqual(len(next(x for x in m['ownerCorrections'] if x['revision'] == revision)['files']), count)
+        design_path = 'openspec/changes/reuse-paged-reader-chrome/design.md'
+        for revision, base in ((PAGED_DELIVERY_DOCS, PAGED_DELIVERY_DOCS_BASE),
+                               (PAGED_DELIVERY_REBIND, PAGED_DELIVERY_DOCS),
+                               (PAGED_DELIVERY_HISTORY, PAGED_DELIVERY_HISTORY_BASE),
+                               (PAGED_FLOW_PROTOCOL_ANCHOR, PAGED_FLOW_PROTOCOL_ANCHOR_BASE),
+                               (PAGED_FLOW_PROTOCOL_EVIDENCE, PAGED_FLOW_PROTOCOL_ANCHOR),
+                               (PAGED_FLOW_PROTOCOL_RECOVERY, PAGED_FLOW_PROTOCOL_RECOVERY_BASE),
+                               (PAGED_FLOW_PROTOCOL_FILL_COLOR, PAGED_FLOW_PROTOCOL_FILL_COLOR_BASE)):
+            correction = next(x for x in m['ownerCorrections'] if x['revision'] == revision)
+            self.assertEqual(correction['baseRevision'], base)
+            self.assertEqual(self.git('rev-parse', revision + '^').strip(), base)
+            self.assertEqual(len(self.git('rev-list', '--parents', '-n', '1', revision).split()), 2)
+            self.assertEqual([f['path'] for f in correction['files']], [design_path])
+            item = correction['files'][0]
+            self.assertEqual(item['baseSHA256'], hashlib.sha256(self.git_bytes('show', base + ':' + design_path)).hexdigest())
+            self.assertEqual(item['sha256'], hashlib.sha256(self.git_bytes('show', revision + ':' + design_path)).hexdigest())
+            self.assertNotEqual(item['baseSHA256'], item['sha256'])
+            self.assertEqual(m['files'][design_path], self.latest_digest(m, design_path))
+        self.assertEqual([x['revision'] for x in m['ownerCorrections'][-7:]],
+                         [PAGED_DELIVERY_REBIND, PAGED_DELIVERY_HISTORY, PAGED_FLOW_PROTOCOL_DOCS,
+                          PAGED_FLOW_PROTOCOL_ANCHOR, PAGED_FLOW_PROTOCOL_EVIDENCE,
+                          PAGED_FLOW_PROTOCOL_RECOVERY, PAGED_FLOW_PROTOCOL_FILL_COLOR])
+        spec_path = 'openspec/changes/reuse-paged-reader-chrome/specs/paged-preview-chrome/spec.md'
+        protocol = next(x for x in m['ownerCorrections'] if x['revision'] == PAGED_FLOW_PROTOCOL_DOCS)
+        self.assertEqual(protocol['baseRevision'], PAGED_FLOW_PROTOCOL_DOCS_BASE)
+        self.assertEqual(self.git('rev-parse', PAGED_FLOW_PROTOCOL_DOCS + '^').strip(), PAGED_FLOW_PROTOCOL_DOCS_BASE)
+        self.assertEqual([f['path'] for f in protocol['files']], [design_path, spec_path])
+        for item in protocol['files']:
+            for field, revision in (('baseSHA256', PAGED_FLOW_PROTOCOL_DOCS_BASE), ('sha256', PAGED_FLOW_PROTOCOL_DOCS)):
+                self.assertEqual(item[field], hashlib.sha256(self.git_bytes('show', f'{revision}:{item["path"]}')).hexdigest())
+            self.assertNotEqual(item['baseSHA256'], item['sha256'])
+            self.assertEqual(m['files'][item['path']], self.latest_digest(m, item['path']))
+        self.assertEqual([x['revision'] for x in m['ownerCorrections'][-4:]],
+                         [PAGED_FLOW_PROTOCOL_ANCHOR, PAGED_FLOW_PROTOCOL_EVIDENCE,
+                          PAGED_FLOW_PROTOCOL_RECOVERY, PAGED_FLOW_PROTOCOL_FILL_COLOR])
+        self.assertEqual([[f['baseSHA256'], f['sha256']] for x in m['ownerCorrections'][-4:] for f in x['files']],
+                         [['043d2e295c42b1a55851669761f620a0dfe55f7414c14a529556d84e12ab6b28',
+                           '6de3c492b28dc2a8de60bd151f32c757758fa88bd996c47ca6972481df5d2cbf'],
+                          ['6de3c492b28dc2a8de60bd151f32c757758fa88bd996c47ca6972481df5d2cbf',
+                           '7af3a3745d1d58bedacbc778e5af3ba9242edb4f37730e925e013727ad9d16cb'],
+                          ['7af3a3745d1d58bedacbc778e5af3ba9242edb4f37730e925e013727ad9d16cb',
+                           '099853eedda1ca961005b84a3301c31425028b7d661af6663ff1c472a74c92fa'],
+                          ['099853eedda1ca961005b84a3301c31425028b7d661af6663ff1c472a74c92fa',
+                           '4b168ec60688a3a05e544c473c548ef023aad6715345756213e406b425a87edd']])
         self.assertEqual(current['baseRevision'],CURRENT_BASE)
         expected=set(self.git('diff','--no-renames','--name-only',CURRENT_BASE,CURRENT_CORRECTION).splitlines())
         self.assertEqual(len(expected),28);self.assertEqual({f['path'] for f in current['files']},expected)
@@ -275,6 +395,164 @@ class FixedSourceBinding(unittest.TestCase):
         self.assertNotEqual(gui['files'][path],m['files'][path])
         self.assertEqual(m['historicalBaseRevision'],'9b2dc87651eb16a809bb48dbe4539614cfe30d6a')
         self.assertNotIn('tests/flow-app/native-reader-app/test_original_pages.py',m['deliveryOwnedOverrides'])
+
+    def test_paged_compiler_proof_binds_the_exact_phase_scope(self):
+        binding = self.binding()
+        correction = next(c for c in binding['ownerCorrections'] if c['revision'] == PAGED_COMPILER_PROOF)
+        self.assertEqual(correction['baseRevision'], PAGED_COMPILER_PROOF_BASE)
+        files = {item['path']: item for item in correction['files']}
+        expected_paths = self.git(
+            'diff', '--no-renames', '--name-only', PAGED_COMPILER_PROOF_BASE, PAGED_COMPILER_PROOF,
+        ).splitlines()
+        self.assertEqual(sorted(files), expected_paths)
+
+        change = 'openspec/changes/reuse-paged-reader-chrome/'
+        scope_path = change + 'scope.md'
+        scope = self.git('show', f'{PAGED_COMPILER_PROOF}:{scope_path}')
+        phase = scope.split('## 6. Compiler-evidence audit\n', 1)[1]
+        phase_paths = {line.split('`')[1] for line in phase.splitlines() if line.startswith('- ')}
+        delivery_paths = {str(POLICY), 'tests/flow-app/test_native_source_binding.py'}
+        self.assertEqual(phase_paths, set(files) | delivery_paths)
+        self.assertIsNone(files[scope_path]['baseSHA256'])
+        self.assertIsNotNone(files[change + 'specs/paged-preview-chrome/spec.md']['baseSHA256'])
+
+        for path, item in files.items():
+            with self.subTest(path=path):
+                fixed_bytes = self.git_bytes('show', f'{PAGED_COMPILER_PROOF}:{path}')
+                self.assertEqual(item['sha256'], hashlib.sha256(fixed_bytes).hexdigest())
+                self.assertEqual(binding['files'][path], self.latest_digest(binding, path))
+        for path in delivery_paths:
+            self.assertIn(path, binding['deliveryOwnedOverrides'])
+            self.assertEqual(binding['files'][path], hashlib.sha256((self.root / path).read_bytes()).hexdigest())
+
+    def test_paged_frame_proof_binds_worker_and_openspec_blobs(self):
+        binding = self.binding()
+        delivery_paths = {str(POLICY), 'tests/flow-app/test_native_source_binding.py'}
+        scope_path = 'openspec/changes/reuse-paged-reader-chrome/scope.md'
+        revised_paths = set()
+        for base, revision, count in (
+            (PAGED_FRAME_PROOF_BASE, PAGED_FRAME_PROOF, 21),
+            (PAGED_FRAME_PROOF, PAGED_FRAME_PROOF_OPENSPEC, 5),
+        ):
+            with self.subTest(revision=revision):
+                correction = next(c for c in binding['ownerCorrections'] if c['revision'] == revision)
+                self.assertEqual(correction['baseRevision'], base)
+                expected_paths = self.git('diff', '--no-renames', '--name-only', base, revision).splitlines()
+                files = {item['path']: item for item in correction['files']}
+                self.assertEqual(len(files), count)
+                self.assertEqual(sorted(files), expected_paths)
+                revised_paths.update(files)
+                for path, item in files.items():
+                    original = self.git_bytes('show', f'{base}:{path}')
+                    fixed = self.git_bytes('show', f'{revision}:{path}')
+                    self.assertEqual(item['baseSHA256'], hashlib.sha256(original).hexdigest())
+                    self.assertEqual(item['sha256'], hashlib.sha256(fixed).hexdigest())
+                    self.assertEqual(binding['files'][path], self.latest_digest(binding, path))
+
+        scope = self.git('show', f'{PAGED_FRAME_PROOF_OPENSPEC}:{scope_path}')
+        phase = scope.split('## 7. Frame proof review corrections\n', 1)[1]
+        phase_paths = {line.split('`')[1] for line in phase.splitlines() if line.startswith('- ')}
+        self.assertEqual(phase_paths, revised_paths | delivery_paths)
+        for path in delivery_paths:
+            self.assertIn(path, binding['deliveryOwnedOverrides'])
+            head_bytes = self.git_bytes('show', f'HEAD:{path}')
+            self.assertEqual(binding['files'][path], hashlib.sha256(head_bytes).hexdigest())
+
+    def test_paged_flow_origin_binds_product_tests_and_openspec_blobs(self):
+        binding = self.binding()
+        correction = next(c for c in binding['ownerCorrections'] if c['revision'] == PAGED_FLOW_ORIGIN)
+        self.assertEqual(correction['baseRevision'], PAGED_FLOW_ORIGIN_BASE)
+        files = {item['path']: item for item in correction['files']}
+        scope = self.git('show', f'{PAGED_FLOW_ORIGIN}:openspec/changes/reuse-paged-reader-chrome/scope.md')
+        phase = scope.split('## 8. Committed review follow-up\n', 1)[1]
+        paths = {line.split('`')[1] for line in phase.splitlines() if line.startswith('- ')}
+        delivery_paths = {str(POLICY), 'tests/flow-app/test_native_source_binding.py'}
+        self.assertEqual(set(files), paths - delivery_paths)
+        self.assertEqual(sorted(files), self.git(
+            'diff', '--no-renames', '--name-only', PAGED_FLOW_ORIGIN_BASE, PAGED_FLOW_ORIGIN,
+        ).splitlines())
+        for path, item in files.items():
+            for field, revision in (('baseSHA256', PAGED_FLOW_ORIGIN_BASE), ('sha256', PAGED_FLOW_ORIGIN)):
+                self.assertEqual(item[field], hashlib.sha256(self.git_bytes('show', f'{revision}:{path}')).hexdigest())
+            self.assertEqual(binding['files'][path], self.latest_digest(binding, path))
+        for path in delivery_paths:
+            self.assertIn(path, binding['deliveryOwnedOverrides'])
+            self.assertEqual(binding['files'][path], hashlib.sha256(self.git_bytes('show', f'HEAD:{path}')).hexdigest())
+
+    def test_paged_flow_utf8_fix_docs_and_openspec_bind_exact_commits(self):
+        binding = self.binding()
+        expected = (
+            (PAGED_FLOW_UTF8_BASE, PAGED_FLOW_UTF8_FIX, 2),
+            (PAGED_FLOW_UTF8_FIX, PAGED_FLOW_ARCHITECTURE_DOCS, 2),
+            (PAGED_FLOW_ARCHITECTURE_DOCS, PAGED_FLOW_UTF8_OPENSPEC, 2),
+        )
+        for base, revision, count in expected:
+            with self.subTest(revision=revision):
+                correction = next(c for c in binding['ownerCorrections'] if c['revision'] == revision)
+                self.assertEqual(correction['baseRevision'], base)
+                files = {item['path']: item for item in correction['files']}
+                self.assertEqual(len(files), count)
+                self.assertEqual(sorted(files), self.git(
+                    'diff', '--no-renames', '--name-only', base, revision,
+                ).splitlines())
+                for path, item in files.items():
+                    for field, rev in (('baseSHA256', base), ('sha256', revision)):
+                        self.assertEqual(item[field], hashlib.sha256(self.git_bytes('show', f'{rev}:{path}')).hexdigest())
+                    self.assertEqual(binding['files'][path], self.latest_digest(binding, path))
+
+    def test_phase8_scope_matches_cumulative_origin_diff(self):
+        # Committed review follow-up scope must enumerate exactly the paths the
+        # Phase 8 candidate changed since the Phase 8 origin proof, with no
+        # missing or extra entry. A candidate on the recorded integration
+        # lineage keeps its full cumulative diff, including later commits; the
+        # two delivery files inherited byte-for-byte from CMT82 main remain bound
+        # by their own owner corrections instead of the feature's scope.
+        base = '99a3dea764fbfce461e487c9ce6c8dd048b00237'
+
+        def parents(revision):
+            return subprocess.check_output([
+                'git', '-C', str(ROOT), 'rev-list', '--parents', '-n', '1', revision,
+            ], text=True).split()
+
+        def is_ancestor(revision, candidate):
+            return subprocess.run([
+                'git', '-C', str(ROOT), 'merge-base', '--is-ancestor', revision, candidate,
+            ]).returncode == 0
+
+        def blob(revision, path):
+            result = subprocess.run([
+                'git', '-C', str(ROOT), 'rev-parse', '--verify', '-q',
+                f'{revision}:{path}',
+            ], capture_output=True, text=True)
+            return result.stdout.strip() if result.returncode == 0 else None
+
+        integrated = is_ancestor(PHASE8_INTEGRATION, 'HEAD')
+        if integrated:
+            target = 'HEAD'
+        elif len(parents('HEAD')) > 2:
+            target = 'HEAD^1'
+        else:
+            # Outside the integrated lineage preserve the existing two-parent
+            # candidate rule for a follow-up recorded on a merge.
+            target = 'HEAD^1^1' if len(parents('HEAD^1')) > 2 else 'HEAD'
+        # Only an exact CMT82 main inheritance may leave those two paths out of
+        # the cumulative scope; any other extra path, or drifted bytes, fails.
+        inherited = set()
+        if (is_ancestor(PHASE8_INTEGRATION, target)
+                and is_ancestor(CMT82_MAIN, target)):
+            inherited = {
+                path for path in CMT82_INHERITED_DELIVERY_PATHS
+                if blob(target, path) == blob(CMT82_MAIN, path)
+            }
+        actual = set(subprocess.check_output([
+            'git', '-C', str(ROOT), 'diff', '--no-renames', '--name-only', base, target,
+        ], text=True).splitlines()) - inherited
+        scope = (ROOT/'openspec/changes/reuse-paged-reader-chrome/scope.md').read_text()
+        phase = scope.split('## 8. Committed review follow-up\n', 1)[1]
+        declared = {line.split('`')[1] for line in phase.splitlines() if line.startswith('- ')}
+        self.assertEqual(len(declared), 31)
+        self.assertEqual(sorted(declared - actual), [], 'Phase 8 scope lists paths absent from the Phase 8 candidate diff')
+        self.assertEqual(sorted(actual - declared), [], 'Phase 8 candidate diff has paths outside Phase 8 scope')
 
     def test_docs_correction_has_exact_fixed_chain_and_bytes(self):
         m=self.binding();c=next(c for c in m['ownerCorrections'] if c['revision']==DOCS_CORRECTION)
@@ -426,7 +704,7 @@ class FixedSourceBinding(unittest.TestCase):
         p.write_text(p.read_text()+'\n// owned delivery correction\n');self.commit()
         m=self.binding();self.assertEqual(m['files'][str(p.relative_to(self.root))],hashlib.sha256(p.read_bytes()).hexdigest())
         self.assertEqual(m['ownerCorrections'][0]['revision'],CORRECTION)
-        self.assertEqual(m['ownerCorrections'][-1]['revision'],READER_FLOW_DRAWER)
+        self.assertEqual([x['revision'] for x in m['ownerCorrections'][-9:]], [READER_COMPILE_INPUT_FIXTURE, PAGED_DELIVERY_DOCS, PAGED_DELIVERY_REBIND, PAGED_DELIVERY_HISTORY, PAGED_FLOW_PROTOCOL_DOCS, PAGED_FLOW_PROTOCOL_ANCHOR, PAGED_FLOW_PROTOCOL_EVIDENCE, PAGED_FLOW_PROTOCOL_RECOVERY, PAGED_FLOW_PROTOCOL_FILL_COLOR])
         self.assertIn('tests/flow-app/test_reader_bundle.py', owner.DELIVERY_SOURCE_PATHS)
         # Guide anchor corrections belong to the existing delivery owner.
         # Native correction inventory forbids these paths; exact HEAD blobs

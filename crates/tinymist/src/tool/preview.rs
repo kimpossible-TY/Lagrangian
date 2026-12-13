@@ -5,6 +5,7 @@ pub use http::{make_http_server, make_theme_http_server, HttpServer};
 
 mod compile;
 mod editor;
+mod flow;
 mod git;
 mod highlight;
 mod http;

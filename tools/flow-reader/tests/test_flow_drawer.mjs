@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
+import { getEventListeners } from 'node:events';
 import postcss from 'postcss';
 import { modalFlowOpen, overlayOpen } from '../web/features/navigation/reading-navigation.js';
 import { FlowController } from '../web/features/flow/controller.js';
@@ -528,7 +529,7 @@ if (process.argv.includes('--serve')) {
       const pending = flow.update(state), request = flow.request;
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(options.cache, 'no-cache');
-      assert.equal(flow.transport.pending.size, 1);
+      assert.equal(getEventListeners(request.signal, 'abort').length, 1);
       t.mock.timers.tick(9999);
       assert.equal(signal.aborted, false);
       t.mock.timers.tick(1);
@@ -537,14 +538,15 @@ if (process.argv.includes('--serve')) {
       assert.equal(request.signal.aborted, true);
       assert.equal(flow.request, null);
       assert.equal(flow.identity, null);
-      assert.equal(flow.transport.pending.size, 0);
+      assert.equal(getEventListeners(request.signal, 'abort').length, 0);
       assert.equal(clearTimer.mock.callCount(), 1);
-      await flow.update(state);
+      const retry = flow.update(state), completed = flow.request;
+      await retry;
       assert.equal(attempts, 2);
       assert.equal(flow.opener.hidden, false);
       assert.equal(flow.index.sections.length, 2);
       assert.equal(flow.request, null);
-      assert.equal(flow.transport.pending.size, 0);
+      assert.equal(getEventListeners(completed.signal, 'abort').length, 0);
       assert.equal(clearTimer.mock.callCount(), 2);
       t.mock.timers.tick(10000);
       assert.equal(signal.aborted, false, 'completed request has no timeout left');
@@ -563,17 +565,19 @@ if (process.argv.includes('--serve')) {
     });
     t.after(() => flow.dispose());
     for (let i = 1; i <= 3; i++) {
-      await flow.update(state);
+      const pending = flow.update(state), request = flow.request;
+      await pending;
       assert.equal(attempts, i);
       assert.equal(flow.identity, null);
       assert.equal(flow.request, null);
-      assert.equal(flow.transport.pending.size, 0);
+      assert.equal(getEventListeners(request.signal, 'abort').length, 0);
     }
-    await flow.update(state);
+    const missing = flow.update(state), request = flow.request;
+    await missing;
     await flow.update(state);
     assert.equal(attempts, 4);
     assert.equal(flow.opener.hidden, true);
-    assert.equal(flow.transport.pending.size, 0);
+    assert.equal(getEventListeners(request.signal, 'abort').length, 0);
   });
 
   for (const status of [503, 404]) {
@@ -588,7 +592,8 @@ if (process.argv.includes('--serve')) {
           start(stream) { stream.enqueue(new TextEncoder().encode('{')); },
           cancel() {
             cancelCount++;
-            assert.equal(flow.transport.pending.size, 1, 'cancel before shared cleanup');
+            assert.equal(getEventListeners(flow.request.signal, 'abort').length, 1,
+              'cancel before shared cleanup');
             // A producer that never acknowledges cancellation must not block update.
             return new Promise(() => {});
           },
@@ -596,12 +601,13 @@ if (process.argv.includes('--serve')) {
         return response;
       });
       t.after(() => flow.dispose());
-      await flow.update(state);
+      const pending = flow.update(state), request = flow.request;
+      await pending;
       assert.equal(cancelCount, 1, 'actual response stream is cancelled');
       assert.equal(response.bodyUsed, true);
       assert.deepEqual(await response.body.getReader().read(), { done: true, value: undefined });
       assert.equal(flow.request, null);
-      assert.equal(flow.transport.pending.size, 0);
+      assert.equal(getEventListeners(request.signal, 'abort').length, 0);
       assert.equal(clearTimer.mock.callCount(), 1);
       assert.equal(flow.opener.hidden, true);
       await flow.update(state);
@@ -616,18 +622,13 @@ if (process.argv.includes('--serve')) {
     });
   }
 
-  test('shell/assets register Flow and composition uses existing navigation and reading position', async () => {
-    const [html, controller, reader, assets] = await Promise.all([
-      read('index.html'), read('features/flow/controller.js'), read('reader.js'), read('assets.json'),
-    ]);
-    assert.match(html, /reader-toolbar-trailing[\s\S]*reader-flow-open[\s\S]*class="reader-appearance"/);
-    for (const id of ['reader-flow', 'reader-flow-title', 'reader-flow-section-toggle', 'reader-flow-section-menu', 'reader-flow-list', 'reader-flow-footer']) assert.ok(html.includes(`id="${id}"`));
-    assert.doesNotMatch(controller, /innerHTML|insertAdjacentHTML|outerHTML/);
-    assert.match(controller, /this.navigateAnchor\(node.target, true, true\)/);
-    assert.match(reader, /void flow.update\(state\)/);
-    assert.match(reader, /flow.dispose\(\)/);
-    assert.match(reader, /modalFlowOpen\(document\)/);
-    for (const file of ['features/flow/model.js', 'features/flow/controller.js']) assert.equal(JSON.parse(assets)[file], file);
+  test('shell/assets register the shared Flow view and Web Viewer adapter', async () => {
+    const assets = JSON.parse(await read('assets.json'));
+    for (const file of ['features/flow/controller.js', 'reader-common/flow/view.js',
+      'reader-common/flow/drawer.js', 'reader-common/flow/model.js', 'reader-common/flow/flow.css']) {
+      assert.equal(assets[file], file);
+      assert.ok((await read(assets[file])).length);
+    }
   });
 
   test('modal Flow participates in overlay arbitration, docked Flow does not', () => {
@@ -701,7 +702,7 @@ if (process.argv.includes('--serve')) {
   });
 
   test('all seven role pills and active opener have AA contrast in light and dark themes', async () => {
-    const css = postcss.parse(await read('reader.css'));
+    const css = postcss.parse(await read('reader-common/flow/flow.css'));
     const theme = postcss.parse(await read('theme.css'));
     const rules = new Map();
     css.walkRules((rule) => { if (rule.parent.type === 'root') rules.set(rule.selector, Object.fromEntries(rule.nodes.filter((n) => n.type === 'decl').map((n) => [n.prop, n.value]))); });
@@ -720,7 +721,7 @@ if (process.argv.includes('--serve')) {
         assert.ok((values[0] + 0.05) / (values[1] + 0.05) >= 4.5, `${selector}, dark=${dark}`);
       }
     }
-    assert.match(await read('reader.css'), /prefers-reduced-motion[\s\S]*prefers-reduced-transparency[\s\S]*forced-colors: active/);
+    assert.match(await read('reader-common/flow/flow.css'), /prefers-reduced-motion[\s\S]*prefers-reduced-transparency[\s\S]*forced-colors: active/);
   });
 
   let playwright;

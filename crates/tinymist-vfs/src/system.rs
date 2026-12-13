@@ -5,6 +5,41 @@ use typst::diag::{FileError, FileResult};
 
 use crate::{Bytes, PathAccessModel};
 
+#[cfg(unix)]
+use std::{collections::HashMap, os::unix::fs::MetadataExt, sync::LazyLock};
+
+#[cfg(unix)]
+use crate::ImmutPath;
+
+// The dynamic access model and file watcher both pass Bytes through unchanged.
+// Keep provenance tied to the backing allocation, including across their clones.
+#[cfg(unix)]
+static READ_PATHS: LazyLock<parking_lot::Mutex<HashMap<usize, ReadPath>>> =
+    LazyLock::new(Default::default);
+
+#[cfg(unix)]
+struct ReadPath {
+    requested: ImmutPath,
+    canonical: ImmutPath,
+}
+
+#[cfg(unix)]
+struct ObservedBytes(Vec<u8>);
+
+#[cfg(unix)]
+impl AsRef<[u8]> for ObservedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ObservedBytes {
+    fn drop(&mut self) {
+        READ_PATHS.lock().remove(&(self.0.as_ptr() as usize));
+    }
+}
+
 /// Provides SystemAccessModel that makes access to the local file system for
 /// system compilation.
 #[derive(Debug, Clone, Copy)]
@@ -17,6 +52,33 @@ impl SystemAccessModel {
             is_dir: meta.is_dir(),
         })
     }
+
+    /// Returns the canonical path proven by the system read that produced these bytes.
+    pub(crate) fn observed_path(requested: &Path, bytes: &Bytes) -> Option<crate::ImmutPath> {
+        #[cfg(unix)]
+        {
+            let paths = READ_PATHS.lock();
+            let path = paths.get(&(bytes.as_slice().as_ptr() as usize))?;
+            (path.requested.as_ref() == requested).then(|| path.canonical.clone())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (requested, bytes);
+            None
+        }
+    }
+}
+
+#[cfg(unix)]
+fn observed_path(src: &Path, file: &File) -> Option<ImmutPath> {
+    let opened = file.metadata().ok()?;
+    if !opened.is_file() {
+        return None;
+    }
+    let path = src.canonicalize().ok()?;
+    let resolved = path.symlink_metadata().ok()?;
+    (resolved.is_file() && (opened.dev(), opened.ino()) == (resolved.dev(), resolved.ino()))
+        .then(|| path.into())
 }
 
 impl PathAccessModel for SystemAccessModel {
@@ -30,10 +92,23 @@ impl PathAccessModel for SystemAccessModel {
             return Err(FileError::IsDirectory);
         }
 
-        std::fs::File::open(src)
-            .map_err(f)?
-            .read_to_end(&mut buf)
-            .map_err(f)?;
+        let mut file = File::open(src).map_err(f)?;
+        #[cfg(unix)]
+        let canonical = observed_path(src, &file);
+        file.read_to_end(&mut buf).map_err(f)?;
+        #[cfg(unix)]
+        if let Some(canonical) = canonical {
+            // Even empty reads must own a unique backing allocation.
+            buf.reserve(1);
+            READ_PATHS.lock().insert(
+                buf.as_ptr() as usize,
+                ReadPath {
+                    requested: src.into(),
+                    canonical,
+                },
+            );
+            return Ok(Bytes::new(ObservedBytes(buf)));
+        }
         Ok(Bytes::new(buf))
     }
 }
