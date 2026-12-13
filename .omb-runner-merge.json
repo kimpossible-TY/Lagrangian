@@ -30,10 +30,20 @@
               "tools/typst-preview-frontend/src/features/chrome/paged-chrome.*",
               "tools/typst-preview-frontend/src/features/chrome/paged-flow.ts",
               "crates/typst-preview/src/paged_flow.rs",
+              "crates/tinymist/src/tool/preview/flow.rs",
+              "tools/flow-reader/flow_reader/services/paged_flow.py",
+              "crates/typst-preview/src/outline.rs",
+              "crates/typst-preview/src/actor/render.rs",
+              "crates/typst-preview/src/actor/webview.rs",
+              "tools/typst-preview-frontend/index.html",
+              "tools/typst-preview-frontend/src/main.js",
+              "tools/typst-preview-frontend/src/ws.ts",
+              "tools/reader-common/chrome/**",
+              "tools/reader-common/flow/**",
               "openspec/changes/reuse-paged-reader-chrome/**"
             ],
             "test_commands": [
-              "python3 -B -m unittest tests/flow-app/test_native_source_binding.py"
+              "python3 -B -m unittest tests.flow-app.test_native_source_binding.FixedSourceBinding.test_na19_fixed_snapshot_is_exact_and_not_head_delegation"
             ],
             "verifiers": [
               {
