@@ -474,6 +474,25 @@ explicit-dark and system-dark palettes. It reads the Web Viewer `theme.css`,
 fallback applies to the generic `#typst-top-toolbar` rule for the slide-mode
 overlay ([`layout.css`](../../../tools/typst-preview-frontend/src/styles/layout.css)).
 
+`pagedChromeColors(fill)` in
+[`paged-chrome.ts`](../../../tools/typst-preview-frontend/src/features/chrome/paged-chrome.ts)
+derives the accepted-fill tokens from one `#rrggbb` fill. Each byte becomes
+`channel = byte / 255` and is linearized as
+`channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4`;
+the relative luminance is `L = 0.2126 * r + 0.7152 * g + 0.0722 * b`. A fill is
+light when `L >= Math.sqrt(0.0525) - 0.05` (about 0.1791, the point where black
+or white ink still reaches at least 4.58:1). A light fill yields `ink` `#000000`
+and `tint` `#ffffff`; a dark fill yields the opposite pair. `opacity` is
+`"100%"` while `Math.max((L + 0.05) / 0.05, 1.05 / (L + 0.05)) < 5` and `"98%"`
+otherwise, so the mid-tones where neither black nor white reaches 5:1 stay
+opaque and only the high-contrast ends use the 98% lift.
+
+Acceptance cases: `#ffffff` yields black ink, white tint and `"98%"` (21:1);
+`#000000` yields white ink, black tint and `"98%"` (21:1); `#757575` (`L` about
+0.1779) is dark while `#767676` (`L` about 0.1812) is light across the
+threshold; and the mid-tone `#797979` (`L` about 0.1912) yields black ink with
+`"100%"` because both contrasts stay below 5:1.
+
 ### Accepted theme replacement and reading position
 
 A theme request reconnects the paged shell to the engine's theme-specific
@@ -1354,6 +1373,31 @@ offset (`readingY()`) feeds reverse tracking. When the reader scrolls back
 across the previous Flow proof step, the drawer selects that section and marks
 the last verified step at that offset as current. Page fills continue to sample
 the toolbar edge.
+
+`PagedFlow.observe()` (the paged Flow driver's observe callback) in
+[`paged-flow.ts`](../../../tools/typst-preview-frontend/src/features/chrome/paged-flow.ts)
+resolves the reverse-tracked section and node. A missing reading point returns
+`{ id: null }` without a `sectionId`. `passed(position)` holds when
+`position.page_no < point.page_no` or
+`position.page_no === point.page_no && position.y <= point.y + 0.5`, where
+0.5 is the Typst-point vertical tolerance. The selected section is the latest
+passed section by `compare(page_no, y, x)` (`page_no`, then `y`, then `x`).
+Node candidates are passed nodes whose target is not strictly before that
+section when one was selected (`compare(node.position, section.position) >= 0`);
+among them the greatest `compare(page_no, y, x)` wins, a later position replaces
+the current result, an equal position with a strictly smaller source line span
+`lines[1] - lines[0]` also replaces it, and otherwise the first encountered node
+is retained. When no node qualifies the result is
+`{ id: null, sectionId: section?.id }`, so a passed section still selects its
+menu entry.
+
+Acceptance cases: a missing reading point returns `{ id: null }` alone; a node
+at `y = point.y + 0.5` passes while `y = point.y + 0.5001` does not; a node on
+a later page does not pass; a node strictly before the selected section is
+skipped, so without a node at or after the section the result is the passed
+`sectionId` rather than the earlier node; among equal-coordinate nodes the
+narrower line span wins, and an exact span tie keeps the first encountered
+node.
 
 For a labeled query, the engine requires a unique introspected occurrence
 with a source span in the specified accepted file, starting within the declared
