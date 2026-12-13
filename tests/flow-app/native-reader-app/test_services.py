@@ -381,8 +381,15 @@ class NativeServiceTests(unittest.TestCase):
         a = self.chat('open', selection=self.selection())['conversations'][0]
         b = self.chat('open', selection=self.selection(1))['conversations'][0]
         self.assertNotEqual(a['conversation_id'], b['conversation_id'])
+        # Opening a conversation is not history until it has a real draft or send.
+        self.assertNotIn(b['conversation_id'], [r['conversation_id'] for r in self.chat('list')['conversations']])
         a = self.chat('draft', conversationID=a['conversation_id'], version=a['version'], draft='Saved question')['conversations'][0]
         self.assertEqual(a['draft'], 'Saved question'); self.assertEqual(self.provider.calls, [])
+        b = self.chat('draft', conversationID=b['conversation_id'], version=b['version'], draft='Independent question')['conversations'][0]
+        self.assertEqual(b['draft'], 'Independent question'); self.assertEqual(self.provider.calls, [])
+        listed = {r['conversation_id']: r for r in self.chat('list')['conversations']}
+        self.assertEqual(listed[b['conversation_id']]['draft'], 'Independent question')
+        self.assertEqual(listed[a['conversation_id']]['draft'], 'Saved question')
         self.provider.stall = True
         message = str(uuid4())
         payload = dict(conversationID=a['conversation_id'], version=a['version'], messageID=message, question='Explain', model='fixture-model')
@@ -391,7 +398,7 @@ class NativeServiceTests(unittest.TestCase):
         duplicate = self.chat('send', **payload)['conversations'][0]
         self.assertEqual(sent['version'], duplicate['version']); self.assertEqual(len(self.provider.calls), 1)
         history = self.chat('list')['conversations']
-        self.assertEqual(next(x for x in history if x['conversation_id']==b['conversation_id'])['draft'], '')
+        self.assertEqual(next(x for x in history if x['conversation_id']==b['conversation_id'])['draft'], 'Independent question')
         self.assertTrue(all('context' not in r and 'source' not in r and 'anchor_evidence' not in r for r in history)); self.assertNotIn(str(self.root), json.dumps(history))
         self.chat('cancel', conversationID=a['conversation_id'], version=sent['version'])
         self.provider.release.set()

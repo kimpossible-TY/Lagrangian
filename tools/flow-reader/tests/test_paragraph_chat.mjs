@@ -679,6 +679,7 @@ function mountedFixture(t) {
     insertBefore(node, target) { node.remove(); node.parentNode = this; this.children.splice(target ? this.children.indexOf(target) : this.children.length, 0, node); }
     setAttribute(key, value) { this.attributes[key] = String(value); }
     getAttribute(key) { return this.attributes[key] ?? null; }
+    hasAttribute(key) { return key in this.attributes; }
     removeAttribute(key) { delete this.attributes[key]; }
     append(...nodes) { for (const node of nodes) { node.remove(); node.parentNode = this; this.children.push(node); } }
     after(node) { const parent = this.parentNode; node.remove(); node.parentNode = parent; parent.children.splice(parent.children.indexOf(this) + 1, 0, node); }
@@ -686,7 +687,7 @@ function mountedFixture(t) {
     replaceChildren(...nodes) { this._text = ""; for (const node of this.children) node.parentNode = null; this.children = []; this.append(...nodes); }
     contains(node) { return node === this || this.children.some((child) => child.contains(node)); }
     querySelector(selector) {
-      const match = (node) => selector.split(",").some((part) => part.startsWith(".") ? node.classList.contains(part.slice(1)) : part.startsWith("[data-reader-key=") ? node.dataset.readerKey === part.slice(18, -2) : node.tagName === part);
+      const match = (node) => selector.split(",").some((part) => part.startsWith("#") ? node.id === part.slice(1) : part.startsWith(".") ? node.classList.contains(part.slice(1)) : part.startsWith("[data-reader-key=") ? node.dataset.readerKey === part.slice(18, -2) : node.tagName === part);
       for (const child of this.children) { if (match(child)) return child; const found = child.querySelector(selector); if (found) return found; }
       return null;
     }
@@ -712,11 +713,11 @@ function mountedFixture(t) {
       if (deep) clone.append(...this.children.map((node) => node.cloneNode(true)));
       return clone;
     }
-    focus() { doc.activeElement = this; }
+    focus(options) { if (!this.disabled && !this.hidden) { doc.activeElement = this; this.focusOptions = options; } }
     scrollIntoView() { this.scrolled = true; }
     getBoundingClientRect() { return this.rect || { left: Number.parseFloat(this.style.left) || 0, top: Number.parseFloat(this.style.top) || 0, right: 200, bottom: 120, width: 400, height: 200 }; }
   }
-  doc = { createElement: (tag) => new Node(tag), createElementNS: (_ns, tag) => new Node(tag), createTextNode: (text) => { const node = new Node("#text"); node.textContent = text; return node; }, activeElement: null };
+  doc = { createElement: (tag) => new Node(tag), createElementNS: (_ns, tag) => new Node(tag), createTextNode: (text) => { const node = new Node("#text"); node.textContent = text; return node; }, activeElement: null, querySelector: (selector) => doc.body.querySelector(selector) || null };
   doc.body = new Node("body");
   const win = new EventTarget(); Object.assign(win, { innerWidth: 1000, innerHeight: 800, visualViewport: Object.assign(new EventTarget(), { height: 500, offsetTop: 30 }) });
   install("document", doc); install("window", win); install("CSS", { escape: (s) => s });
@@ -772,6 +773,7 @@ test("mounted drag, stacking, sheet switching and Escape preserve expected state
   win.innerWidth = 1000; c.layout(); assert.deepEqual(a.dragged, { left: 588, top: 588 }); assert.equal(a.panel.style["--reader-chat-vvh"], undefined);
   fire(handle, "dblclick"); assert.equal(a.dragged, null);
   fire(handle, "pointerdown", { button: 0, pointerId: 1, clientX: 0, clientY: 0 }); fire(handle, "pointermove", { clientX: 30, clientY: 30 }); fire(handle, "pointerup");
+  c.state.records.get("a").thread.push({ id: "kept", role: "user", text: "question", status: "completed" }); c.render();
   fire(a.root, "keydown", { key: "Escape" }); assert.equal(a.dragged, null); assert.equal(doc.activeElement, a.marker);
 });
 
@@ -787,22 +789,612 @@ test("mounted quick study actions dispatch prompts and enforce guards", (t) => {
 });
 
 
-test("opening and quick study focus the panel, preserve intentional typing and return to the orb on Escape", (t) => {
-  const { controller: c, doc } = mountedFixture(t), n = c.nodes.get("a");
+test("opening and quick study focus the panel, preserve intentional typing and discard untouched chats on Escape", (t) => {
+  const { controller: c, doc, a } = mountedFixture(t);
+  let n = c.nodes.get("a");
   c.open("a");
   assert.equal(n.panel.tabIndex, -1);
   assert.equal(doc.activeElement, n.panel);
   n.input.focus(); c.render(); assert.equal(doc.activeElement, n.input);
+  // Close before typing discards the conversation instead of leaving an empty orb.
   fire(n.root, "keydown", { key: "Escape" });
-  assert.equal(n.panel.hidden, true); assert.equal(doc.activeElement, n.marker);
-  fire(n.marker, "click"); assert.equal(doc.activeElement, n.panel);
+  assert.equal(n.panel.hidden, true);
+  assert.equal(c.state.records.has("a"), false);
+  assert.equal(c.nodes.has("a"), false);
+  assert.equal(n.root.parentNode, null);
+  assert.equal(n.anchor.parentNode, null);
+  assert.equal(doc.activeElement, doc.body);
+  // Reopen through the real render path to exercise quick study and close.
+  c.state.records.set("a", { ...a, thread: [], draft: "", status: "idle" });
+  c.render(); c.layout();
+  n = c.nodes.get("a");
+  c.open("a");
   c.setChosenModel("a", "model"); c.render();
   c.send = () => { n.quick[0].disabled = true; };
   fire(n.quick[0], "click"); assert.equal(doc.activeElement, n.panel);
+  // A typed prompt keeps the conversation, so Escape collapses to its orb.
   fire(n.root, "keydown", { key: "Escape" }); assert.equal(doc.activeElement, n.marker);
   const icon = n.marker.querySelector(".reader-chat-marker-orb").querySelector(".reader-chat-marker-icon");
   assert.match(icon.src, /chatgpt\.ico$/u); assert.equal(icon.alt, "");
   assert.equal(icon.getAttribute("aria-hidden"), "true");
+  // Clearing the prompt and closing discards the now-empty conversation.
+  n.input.value = "";
+  fire(n.marker, "click"); assert.equal(doc.activeElement, n.panel);
+  fire(n.root, "keydown", { key: "Escape" });
+  assert.equal(c.state.records.has("a"), false);
+  assert.equal(c.nodes.has("a"), false);
+  assert.equal(n.anchor.parentNode, null);
+  assert.equal(doc.activeElement, doc.body);
+});
+
+test("closing an untouched conversation removes its orb and empty anchor group and returns focus", (t) => {
+  const { controller: c, paragraph, doc } = mountedFixture(t);
+  const a = c.nodes.get("a"), b = c.nodes.get("b");
+  const skip = doc.createElement("a");
+  skip.className = "reader-skip";
+  doc.body.append(skip);
+  const group = paragraph.querySelector(".reader-chat-anchor-group");
+  assert.ok(group);
+  assert.equal(group.children.length, 2);
+  c.close("a");
+  assert.equal(c.state.records.has("a"), false);
+  assert.equal(c.nodes.has("a"), false);
+  assert.equal(a.root.parentNode, null);
+  assert.equal(a.anchor.parentNode, null);
+  assert.equal(doc.activeElement, skip);
+  assert.equal(paragraph.querySelector(".reader-chat-anchor-group"), group);
+  c.close("b");
+  assert.equal(c.state.records.has("b"), false);
+  assert.equal(c.nodes.has("b"), false);
+  assert.equal(b.anchor.parentNode, null);
+  assert.equal(paragraph.querySelector(".reader-chat-anchor-group"), null);
+  assert.equal(doc.activeElement, skip);
+});
+
+test("discard focus tries menu, skip and focusable body without scrolling", (t) => {
+  const { controller: c, doc } = mountedFixture(t);
+  const menu = doc.createElement("button"), skip = doc.createElement("a");
+  menu.id = "reader-menu"; skip.className = "reader-skip";
+  doc.body.append(menu, skip);
+  c.close("a");
+  assert.equal(doc.activeElement, menu);
+  assert.deepEqual(menu.focusOptions, { preventScroll: true });
+  menu.disabled = true;
+  c.close("b");
+  assert.equal(doc.activeElement, skip);
+  assert.deepEqual(skip.focusOptions, { preventScroll: true });
+  skip.remove();
+  c.focusAfterDiscard();
+  assert.equal(doc.activeElement, doc.body);
+  assert.equal(doc.body.getAttribute("tabindex"), "-1");
+  assert.deepEqual(doc.body.focusOptions, { preventScroll: true });
+});
+
+test("flushDrafts skips empty drafts without messages or a saved draft", (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", (path, options) => {
+    requests.push({ path, body: options.body });
+    return Promise.resolve({ ok: true });
+  });
+  const controller = {
+    identity: () => ({ documentID: "doc", revision: "r", service: {} }),
+    drafts: new Map([["empty", ""], ["saved", ""], ["thread", ""]]),
+    nodes: new Map(),
+    state: {
+      records: new Map([
+        ["empty", { version: 1, draft: "", thread: [] }],
+        ["saved", { version: 1, draft: "server draft", thread: [] }],
+        ["thread", { version: 1, draft: "", thread: [{ id: "m" }] }],
+      ]),
+    },
+  };
+  ParagraphChatController.prototype.flushDrafts.call(controller);
+  assert.deepEqual(
+    requests.map((request) => JSON.parse(request.body).conversationID),
+    ["saved", "thread"],
+  );
+});
+
+for (const timing of ["debounce", "acknowledgment"]) {
+  test(`clearing a persisted draft then closing during ${timing} deletes it without resurrection`, async (t) => {
+    const { controller: c, a, paragraph, doc } = mountedFixture(t);
+    c.close("b", false);
+    a.version = 1; a.draft = "saved draft";
+    c.render(); c.open("a");
+    const n = c.nodes.get("a");
+    const requests = [], resolvers = [];
+    c.transport.post = (path, body) => {
+      requests.push({ path, body });
+      return new Promise((resolve) => {
+        resolvers.push(() => resolve({ ...c.identity(), conversations: [{ ...a, version: body.version + 1, draft: "", thread: [] }] }));
+      });
+    };
+    n.input.value = "";
+    fire(n.input, "input");
+    if (timing === "acknowledgment") {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal(requests.length, 1, "the debounced empty-draft save is already in flight");
+    }
+    fire(n.root, "keydown", { key: "Escape" });
+    // The marker leaves immediately, before any acknowledgment.
+    assert.equal(n.panel.hidden, true);
+    assert.equal(c.state.records.has("a"), false);
+    assert.equal(c.nodes.has("a"), false);
+    assert.equal(c.discarded.has("a"), true);
+    assert.equal(c.drafts.has("a"), false);
+    assert.equal(c.queues.has("a"), false);
+    assert.equal(paragraph.querySelector(".reader-chat-marker"), null);
+    assert.equal(paragraph.querySelector(".reader-chat-anchor-group"), null);
+    assert.equal(doc.activeElement, doc.body);
+    // The server is told to delete the persisted row.
+    assert.ok(requests.length >= 1);
+    assert.ok(requests.every(({ path, body }) => path === "api/chat/draft" && body.draft === ""));
+    // Late acknowledgments cannot recreate the discarded marker.
+    for (const release of resolvers) release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(c.state.records.has("a"), false);
+    assert.equal(c.nodes.has("a"), false);
+    assert.equal(paragraph.querySelector(".reader-chat-marker"), null);
+    assert.equal(paragraph.querySelector(".reader-chat-anchor-group"), null);
+    assert.equal(doc.activeElement, doc.body);
+  });
+}
+
+test("discard clears volatile draft warnings and the last unresolved section", (t) => {
+  const { controller: c, a, doc, win } = mountedFixture(t);
+  c.close("b", false);
+  a.attachment = { state: "unresolved" };
+  c.render(); c.open("a");
+  c.volatileDrafts.add("a"); c.updateExitGuard();
+  const before = new Event("beforeunload", { cancelable: true });
+  win.dispatchEvent(before); assert.equal(before.defaultPrevented, true);
+  c.close("a");
+  const after = new Event("beforeunload", { cancelable: true });
+  win.dispatchEvent(after);
+  assert.equal(after.defaultPrevented, false);
+  assert.equal(c.volatileDrafts.has("a"), false);
+  assert.equal(c.unresolved.hidden, true);
+  assert.equal(c.unresolved.children.length, 0);
+  assert.equal(doc.activeElement, doc.body);
+});
+
+test("closing with a non-empty local draft keeps the conversation and sends no delete", (t) => {
+  const { controller: c, paragraph } = mountedFixture(t);
+  c.close("b", false); c.open("a");
+  const requests = [];
+  c.transport.post = (path, body) => {
+    requests.push({ path, body });
+    return Promise.resolve({ ...c.identity(), conversations: [] });
+  };
+  const n = c.nodes.get("a");
+  n.input.value = "still typing";
+  fire(n.root, "keydown", { key: "Escape" });
+  assert.equal(n.panel.hidden, true);
+  assert.equal(c.state.records.has("a"), true);
+  assert.equal(c.nodes.has("a"), true);
+  assert.equal(c.discarded.has("a"), false);
+  assert.deepEqual(requests, []);
+  assert.ok(paragraph.querySelector(".reader-chat-marker"));
+});
+
+test("reload keeps a discarded identity filtered until its clear request settles", async (t) => {
+  const { controller: c, a } = mountedFixture(t);
+  a.version = 1; a.draft = "saved draft";
+  c.render(); c.open("a");
+  let releaseList, releaseDelete;
+  c.transport.post = (path) => new Promise((resolve) => {
+    if (path === "api/chat/list")
+      releaseList = () => resolve({ ...c.identity(), conversations: [{ ...a, draft: "stale list" }] });
+    else releaseDelete = () => resolve({ ...c.identity(), conversations: [{ ...a, version: 2, draft: "" }] });
+  });
+  c.nodes.get("a").input.value = "";
+  c.close("a");
+  const racing = ParagraphChatController.prototype.reload.call(c);
+  releaseList();
+  await racing;
+  assert.equal(c.state.records.has("a"), false);
+  assert.equal(c.nodes.has("a"), false);
+  assert.equal(c.discarded.has("a"), true);
+  releaseDelete();
+  await new Promise((resolve) => setImmediate(resolve));
+  // A reload requested after the clear settled may restore content saved elsewhere.
+  c.transport.post = async () => ({ ...c.identity(), conversations: [
+    { ...a, version: 2, draft: "saved in another view" },
+  ] });
+  await ParagraphChatController.prototype.reload.call(c);
+  assert.equal(c.discarded.has("a"), false);
+  assert.equal(c.state.records.get("a").draft, "saved in another view");
+  assert.equal(c.nodes.has("a"), true);
+});
+
+for (const [requested, received] of [
+  ["before close", "before deletion"], ["before close", "after deletion"],
+  ["during deletion", "before deletion"], ["during deletion", "after deletion"],
+]) {
+  test(`list requested ${requested} and received ${received} cannot restore a discarded draft`, async (t) => {
+    const { controller: c, a, b } = mountedFixture(t);
+    a.version = 1; a.draft = "saved draft";
+    c.render(); c.open("a");
+    let releaseList, releaseDelete;
+    c.transport.post = (path) => new Promise((resolve) => {
+      if (path === "api/chat/list") releaseList = () => resolve({ ...c.identity(), conversations: [{ ...a }, { ...b, version: 1, draft: "other conversation" }] });
+      else releaseDelete = () => resolve({ ...c.identity(), conversations: [{ ...a, version: 2, draft: "" }] });
+    });
+    let reload;
+    if (requested === "before close") reload = ParagraphChatController.prototype.reload.call(c);
+    c.nodes.get("a").input.value = "";
+    c.close("a");
+    if (requested !== "before close") reload = ParagraphChatController.prototype.reload.call(c);
+    if (received === "after deletion") {
+      releaseDelete();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    releaseList(); await reload;
+    assert.equal(c.state.records.has("a"), false);
+    assert.equal(c.nodes.has("a"), false);
+    assert.equal(c.state.records.get("b").draft, "other conversation");
+    if (received !== "after deletion") releaseDelete();
+    await new Promise((resolve) => setImmediate(resolve));
+    // A fresh list after deletion can restore content saved by another view.
+    const fresh = ParagraphChatController.prototype.reload.call(c);
+    releaseList(); await fresh;
+    assert.equal(c.nodes.has("a"), true);
+    assert.equal(c.discarded.has("a"), false);
+  });
+}
+
+for (const source of ["list", "stream"]) {
+  for (const requested of ["before close", "during deletion"]) {
+    for (const outcome of ["success", "failure"]) {
+      test(`${source} requested ${requested} stays discarded after a newer reload and clear ${outcome}`, async (t) => {
+        const { controller: c, a, b, paragraph } = mountedFixture(t);
+        a.version = 1; a.draft = "saved draft";
+        c.render(); c.open("a");
+        const snapshot = c.identity();
+        const stale = { ...snapshot, conversations: [{ ...a }, { ...b, version: 1, draft: "other view" }] };
+        let releaseList, finishDelete, stream;
+        c.transport.post = (path) => new Promise((resolve, reject) => {
+          if (path === "api/chat/list") releaseList = resolve;
+          else finishDelete = () => outcome === "success"
+            ? resolve({ ...snapshot, conversations: [{ ...a, version: 2, draft: "" }] })
+            : reject(new Error("offline"));
+        });
+        t.mock.method(globalThis, "fetch", async () => ({
+          ok: true, body: new ReadableStream({ start(s) { stream = s; } }),
+        }));
+        const start = () => source === "list" ? ParagraphChatController.prototype.reload.call(c) : c.watch();
+        let racing;
+        if (requested === "before close") racing = start();
+        c.nodes.get("a").input.value = ""; c.close("a");
+        if (requested === "during deletion") racing = start();
+        finishDelete();
+        await new Promise((resolve) => setImmediate(resolve));
+        // A pre-close list keeps the global tombstone; other older receivers
+        // retain their own discard snapshot after the clear settles.
+        c.transport.post = async () => ({ ...snapshot, conversations: [] });
+        await ParagraphChatController.prototype.reload.call(c);
+        if (source === "list" && requested === "before close")
+          assert.equal(c.discarded.has("a"), true,
+            "the older in-flight list still owns the tombstone");
+        else assert.equal(c.discarded.has("a"), false);
+        assert.equal(c.historyReceivers.size, 1, "only the older request remains registered");
+        if (source === "list") releaseList(stale);
+        else {
+          stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(stale)}\n\n`));
+          stream.close();
+        }
+        await racing;
+        assert.equal(c.state.records.has("a"), false);
+        assert.equal(c.nodes.has("a"), false);
+        assert.equal(paragraph.querySelectorAll(".reader-chat-marker").length, 1);
+        assert.equal(c.state.records.get("b").draft, "other view");
+        assert.equal(c.discarded.has("a"), false, "the settled older request releases the tombstone");
+        assert.equal(c.historyReceivers.size, 0, "settled requests release their discard snapshots");
+      });
+    }
+  }
+}
+
+for (const [clearOutcome, reloadOutcome] of [
+  ["success", "stale list"], ["success", "failure"],
+  ["failure", "stale list"], ["failure", "failure"],
+]) {
+  test(`pre-close reloadA finishing with ${reloadOutcome} after reloadB and clear ${clearOutcome} cannot resurrect a row`, async (t) => {
+    const { controller: c, a, paragraph } = mountedFixture(t);
+    c.close("b", false);
+    a.version = 1; a.draft = "saved draft";
+    c.render(); c.open("a");
+    const n = c.nodes.get("a");
+    const stale = { ...a, version: 1, draft: "saved draft" };
+    let releaseList, releaseDelete;
+    c.transport.post = (path) => new Promise((resolve, reject) => {
+      if (path === "api/chat/list")
+        releaseList = () => reloadOutcome === "stale list"
+          ? resolve({ ...c.identity(), conversations: [stale] })
+          : reject(new Error("list unavailable"));
+      else releaseDelete = () => clearOutcome === "success"
+        ? resolve({ ...c.identity(), conversations: [{ ...a, version: 2, draft: "" }] })
+        : reject(new Error("clear unavailable"));
+    });
+    // 1. reloadA is requested before the user clears the persisted draft.
+    const reloadA = ParagraphChatController.prototype.reload.call(c);
+    assert.equal(c.inFlightReloads.has(1), true);
+    n.input.value = "";
+    fire(n.input, "input");
+    fire(n.root, "keydown", { key: "Escape" });
+    assert.deepEqual(c.discarded.get("a"), { discardSeq: 1, deleting: true });
+    assert.equal(c.state.records.has("a"), false);
+    assert.equal(paragraph.querySelector(".reader-chat-marker"), null);
+    // 2. The clear settles, but reloadA still carries the pre-close window.
+    releaseDelete();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(c.discarded.get("a"), { discardSeq: 1, deleting: false },
+      "the pre-close list keeps the tombstone after either clear outcome");
+    // 3. A later reload runs and completes; it cannot release the tombstone yet.
+    c.transport.post = async () => ({ ...c.identity(), conversations: [] });
+    await ParagraphChatController.prototype.reload.call(c);
+    assert.equal(c.reloadSeq, 2);
+    assert.deepEqual([...c.inFlightReloads], [1]);
+    assert.equal(c.nodes.has("a"), false);
+    assert.equal(c.discarded.has("a"), true, "the older list still owns the tombstone");
+    // 4. reloadA finally resolves with the stale pre-close record or fails.
+    releaseList();
+    await reloadA;
+    assert.equal(c.state.records.has("a"), false);
+    assert.equal(c.nodes.has("a"), false);
+    assert.equal(paragraph.querySelector(".reader-chat-marker"), null);
+    assert.equal(paragraph.querySelector(".reader-chat-anchor-group"), null);
+    assert.equal(c.discarded.has("a"), false, "completing the older list releases the tombstone");
+    assert.equal(c.inFlightReloads.size, 0);
+    assert.equal(c.settledDiscards.size, 0);
+    assert.equal(c.historyReceivers.size, 0);
+  });
+}
+
+test("failed list and stream requests release their discard receivers", async (t) => {
+  const { controller: c } = mountedFixture(t);
+  c.transport.post = async () => { throw new Error("offline"); };
+  await ParagraphChatController.prototype.reload.call(c);
+  assert.equal(c.historyReceivers.size, 0);
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("offline"); });
+  await c.watch();
+  assert.equal(c.historyReceivers.size, 0);
+});
+
+test("an untouched discard stays hidden until submit explicitly reopens the pending identity", async (t) => {
+  const { controller: c, a } = mountedFixture(t);
+  c.close("a");
+  assert.equal(c.discardRequests.has("a"), false, "an untouched open needs no host clear");
+  const saved = { ...a, version: 1, draft: "saved by another view" };
+  c.transport.post = async () => ({ ...c.identity(), conversations: [saved] });
+  await ParagraphChatController.prototype.reload.call(c);
+  assert.equal(c.discarded.has("a"), true);
+  assert.equal(c.nodes.has("a"), false);
+  const selection = [{ revision: "r" }];
+  Object.assign(c.view, { enabled: () => true, changed() {}, sameSelection: () => true,
+    selection: () => selection, collapse() {} });
+  await c.submit(selection);
+  assert.equal(c.discarded.has("a"), false);
+  assert.equal(c.nodes.get("a").input.value, saved.draft);
+  assert.equal(c.nodes.get("a").panel.hidden, false);
+});
+
+test("an explicit open clears receiver snapshots so a live stream resumes the re-admitted conversation", async (t) => {
+  const { controller: c, a, b } = mountedFixture(t);
+  a.status = "streaming";
+  let stream, fetches = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    fetches++;
+    return { ok: true, body: new ReadableStream({ start(s) { stream = s; } }) };
+  });
+  const watching = c.watch();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fetches, 1);
+  // Paragraph A streams while an empty conversation B is discarded.
+  c.close("b");
+  assert.equal(c.discarded.has("b"), true);
+  assert.equal(c.historyReceivers.size, 1);
+  assert.equal([...c.historyReceivers].every((discarded) => discarded.has("b")), true);
+  const saved = { ...b, version: 1, status: "idle", thread: [], draft: "" };
+  c.transport.post = async (path) => path === "api/chat/open"
+    ? { ...c.identity(), conversations: [saved] }
+    : { ...c.identity(), conversations: [] };
+  const selection = [{ revision: "r" }];
+  Object.assign(c.view, {
+    enabled: () => true, changed() {}, sameSelection: () => true,
+    selection: () => selection, collapse() {},
+  });
+  await c.submit(selection);
+  const reopened = c.state.records.get("b");
+  assert.ok(reopened);
+  assert.equal(c.discarded.has("b"), false);
+  assert.equal([...c.historyReceivers].every((discarded) => !discarded.has("b")), true);
+  // Sending starts streaming locally; the same live stream must deliver its
+  // completion instead of filtering the explicitly re-admitted identity.
+  reopened.status = "streaming";
+  const completedB = {
+    ...saved, version: 2, status: "completed",
+    progress: "",
+    thread: [{ id: "answer", role: "assistant", text: "accepted answer", status: "completed" }],
+  };
+  const completedA = {
+    ...a, version: 1, status: "completed",
+    thread: [{ id: "a-answer", role: "assistant", text: "paragraph answer", status: "completed" }],
+  };
+  stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ ...c.identity(), conversations: [completedA, completedB] })}\n\n`));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(c.state.records.get("b").status, "completed");
+  assert.equal(c.state.records.get("b").thread.at(-1).text, "accepted answer");
+  assert.equal(c.state.records.get("a").status, "completed");
+  stream.close();
+  await watching;
+  assert.equal(fetches, 1, "a completed re-admitted conversation does not force a reconnect");
+});
+
+test("direct non-empty draft actions track pending saves through settlement", async (t) => {
+  const { controller: c, a } = mountedFixture(t);
+  let acknowledge;
+  c.transport.post = () => new Promise((resolve) => {
+    acknowledge = () => resolve({ ...c.identity(), conversations: [{ ...a, version: 1, draft: "saved" }] });
+  });
+  const saving = c.action("a", "draft", { draft: "saved" });
+  assert.equal(c.pendingDraftSaves.has("a"), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  acknowledge(); await saving;
+  assert.equal(c.pendingDraftSaves.has("a"), false);
+});
+
+test("closing while the first non-empty draft save is in flight clears the acknowledged server version", async (t) => {
+  const { controller: c, a, paragraph } = mountedFixture(t);
+  c.close("b", false); a.version = 0;
+  c.open("a");
+  const n = c.nodes.get("a"), requests = [];
+  let acknowledge;
+  c.transport.post = (path, body) => {
+    requests.push({ path, body });
+    if (body.draft) return new Promise((resolve) => {
+      acknowledge = () => resolve({ ...c.identity(), conversations: [{ ...a, version: 1, draft: body.draft }] });
+    });
+    assert.equal(body.version, 1, "delete follows the in-flight save's version");
+    return Promise.resolve({ ...c.identity(), conversations: [{ ...a, version: 2, draft: "" }] });
+  };
+  n.input.value = "first draft";
+  fire(n.input, "input");
+  clearTimeout(n.draftTimer);
+  const save = c.action("a", "draft", { draft: n.input.value });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(c.pendingDraftSaves.has("a"), true, "the non-empty save is still in flight");
+  n.input.value = ""; fire(n.input, "input");
+  c.close("a");
+  assert.equal(c.nodes.has("a"), false);
+  assert.equal(paragraph.querySelector(".reader-chat-marker"), null);
+  acknowledge(); await save;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests.map(({ body }) => body.draft), ["first draft", ""]);
+  assert.equal(requests[1].body.version, 1);
+  assert.equal(c.nodes.has("a"), false);
+  assert.equal(c.state.records.has("a"), false);
+});
+
+test("closing with a scheduled non-empty draft cancels the debounce and sends an empty clear", async (t) => {
+  const { controller: c, a, paragraph } = mountedFixture(t);
+  c.close("b", false); a.version = 0;
+  c.open("a");
+  const n = c.nodes.get("a"), requests = [];
+  c.transport.post = (path, body) => {
+    requests.push({ path, body });
+    return Promise.resolve({ ...c.identity(), conversations: [{ ...a, version: 1, draft: "" }] });
+  };
+  n.input.value = "scheduled draft";
+  fire(n.input, "input");
+  assert.equal(c.pendingDraftSaves.has("a"), true, "the debounce is scheduled");
+  n.input.value = ""; fire(n.input, "input");
+  c.close("a");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests.map(({ body }) => body.draft), [""]);
+  assert.equal(requests[0].body.version, 0);
+  assert.equal(c.nodes.has("a"), false);
+  assert.equal(paragraph.querySelector(".reader-chat-marker"), null);
+});
+
+test("a failed discard reports the error and does not permanently mute host history", async (t) => {
+  const { controller: c, a } = mountedFixture(t);
+  a.version = 1; a.draft = "saved draft";
+  c.render(); c.open("a");
+  const notices = [];
+  c.view.announce = (message) => notices.push(message);
+  c.transport.post = async (path) => {
+    if (path === "api/chat/draft") throw new Error("offline");
+    return { ...c.identity(), conversations: [{ ...a }] };
+  };
+  c.nodes.get("a").input.value = ""; c.close("a");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(notices.length, 1);
+  await ParagraphChatController.prototype.reload.call(c);
+  assert.equal(c.nodes.has("a"), true);
+  assert.equal(c.discarded.has("a"), false);
+});
+
+test("a buffered SSE history frame cannot restore a draft discarded during the stream", async (t) => {
+  const { controller: c, a, b } = mountedFixture(t);
+  a.version = 1; a.draft = "saved draft";
+  c.render(); c.open("a");
+  let stream, releaseDelete;
+  t.mock.method(globalThis, "fetch", async () => ({ ok: true, body: new ReadableStream({ start(s) { stream = s; } }) }));
+  c.transport.post = () => new Promise((resolve) => {
+    releaseDelete = () => resolve({ ...c.identity(), conversations: [{ ...a, version: 2, draft: "" }] });
+  });
+  const watching = c.watch();
+  c.nodes.get("a").input.value = ""; c.close("a");
+  releaseDelete();
+  await new Promise((resolve) => setImmediate(resolve));
+  stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ ...c.identity(), conversations: [{ ...a }, { ...b, version: 1, draft: "other conversation" }] })}\n\n`));
+  stream.close(); await watching;
+  assert.equal(c.nodes.has("a"), false);
+  assert.equal(c.state.records.has("a"), false);
+  assert.equal(c.state.records.get("b").draft, "other conversation");
+});
+
+test("failed action recovery cannot mark a replacement conversation as failed after reload", async (t) => {
+  const { controller: c, a } = mountedFixture(t);
+  // Keep a real thread so closing collapses rather than discarding the chat.
+  a.thread.push({ id: "kept", role: "user", text: "question", status: "completed" });
+  c.render();
+  const original = c.nodes.get("a");
+  let finishReload;
+  c.reload = () => new Promise((resolve) => { finishReload = resolve; });
+  c.transport.post = async () => { throw new Error("lost acknowledgment"); };
+  const failed = c.action("a", "draft", { draft: "old draft" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(typeof finishReload, "function");
+  c.close("a");
+  // Simulate a remount that replaces the node while the host keeps its record.
+  c.clearNodes();
+  c.transport.post = async () => ({ ...c.identity(), conversations: [{ ...a, version: 2, draft: "newer draft" }] });
+  await ParagraphChatController.prototype.reload.call(c);
+  const replacement = c.nodes.get("a");
+  assert.notEqual(replacement, original);
+  finishReload(); await failed;
+  assert.equal(replacement.requestError, undefined);
+  assert.equal(replacement.input.value, "newer draft");
+});
+
+test("a late draft acknowledgment cannot resurrect a discarded empty conversation", async () => {
+  let release;
+  const controller = {
+    queues: new Map(),
+    drafts: new Map(),
+    nodes: new Map(),
+    disposed: false,
+    identity: () => ({ revision: "r" }),
+    transport: {
+      post: () => new Promise((resolve) => {
+        release = () => resolve({ conversations: [{
+          conversation_id: "empty", version: 1, thread: [], draft: "", status: "idle",
+          attachment: { state: "attached", key: "p1" },
+        }] });
+      }),
+    },
+    state: {
+      generation: 0,
+      records: new Map([["empty", {
+        conversation_id: "empty", version: 0, thread: [], draft: "", status: "idle",
+      }]]),
+      accept(result) {
+        for (const record of result.conversations) this.records.set(record.conversation_id, record);
+        return true;
+      },
+    },
+    render() {},
+  };
+  const pending = ParagraphChatController.prototype.action.call(controller, "empty", "draft", { draft: "" });
+  for (let attempt = 0; attempt < 1000 && !release; attempt++)
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  assert.equal(typeof release, "function");
+  controller.state.records.delete("empty");
+  release();
+  assert.equal(await pending, false);
+  assert.equal(controller.state.records.has("empty"), false);
 });
 
 test("bottom navigation uses the 24px threshold, tracks only unseen streaming growth, and respects motion", (t) => {

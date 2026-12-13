@@ -59,6 +59,10 @@ class ConversationStore:
         db.execute("INSERT INTO conversations VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET record=excluded.record",
                    (record["conversation_id"], record["document_id"], json.dumps(record, ensure_ascii=False)))
 
+    @staticmethod
+    def delete(db, conversation_id):
+        db.execute("DELETE FROM conversations WHERE id=?", (conversation_id,))
+
 
 def anchor_evidence(passages, key, source=None):
     index = next(index for index, part in enumerate(passages) if part["key"] == key)
@@ -153,8 +157,22 @@ class ParagraphChat:
         self.auth = provider.auth if provider else ChatAuth(self.directory)
         self.provider = provider or ResponsesProvider(self.auth)
         self.jobs = {}
+        # Newly opened conversations stay out of host history until a real
+        # mutation persists them. Keyed by conversation identity.
+        self.pending = {}
         self.lock = threading.RLock()
         self.closed = False
+
+    PENDING_LIMIT = 64
+
+    def _remember_pending(self, record):
+        """Insert or touch a pending conversation, evicting the least recent."""
+        identifier = record["conversation_id"]
+        # Refresh insertion order so eviction follows least-recently-used.
+        self.pending.pop(identifier, None)
+        if len(self.pending) >= self.PENDING_LIMIT:
+            self.pending.pop(next(iter(self.pending)))
+        self.pending[identifier] = record
 
     def snapshot(self, request):
         with self.state.lock:
@@ -173,7 +191,8 @@ class ParagraphChat:
     def list(self, request):
         snapshot = self.snapshot(request)
         with self.store.transaction() as db:
-            records = self.store.read(db, self.state.document_id)
+            records = [record for record in self.store.read(db, self.state.document_id)
+                       if not self.empty_idle(record)]
             for record in records:
                 if record["status"] == "streaming" and not self.owner_alive(record):
                     record.update(status="interrupted", progress="Reader stopped before completion")
@@ -182,6 +201,12 @@ class ParagraphChat:
                             message["status"] = "interrupted"
                     self.store.save(db, record)
         return self.envelope(snapshot, records)
+
+    @staticmethod
+    def empty_idle(record):
+        """An idle open without messages or a draft is transient, not history."""
+        return (not record["thread"] and not (record.get("draft") or "").strip()
+                and record.get("status") == "idle")
 
     @staticmethod
     def owner_alive(record):
@@ -219,11 +244,28 @@ class ParagraphChat:
             raise RevisionChanged("Selected source changed")
         with self.lock, self.store.transaction() as db:
             records = self.store.read(db, self.state.document_id)
-            record = next((r for r in records if attach(r, snapshot.bundle.passages, snapshot.revision).get("key") == key), None)
+            record = None
+            for candidate in records:
+                if attach(candidate, snapshot.bundle.passages, snapshot.revision).get("key") != key:
+                    continue
+                if self.empty_idle(candidate):
+                    # Older versions saved opens. Remove every empty row on
+                    # this key without hiding a later real conversation.
+                    self.store.delete(db, candidate["conversation_id"])
+                elif record is None:
+                    record = candidate
+            persisted = record is not None
             context = {"documentID": self.state.document_id, "revision": snapshot.revision,
                        "selection": quote, "source": source,
                        "paragraph": next(p["text"] for p in snapshot.bundle.passages if p["key"] == key),
                        "fragments": clean}
+            if not record:
+                # Reuse an unpersisted conversation opened for this paragraph.
+                record = next((r for r in self.pending.values()
+                               if r["document_id"] == self.state.document_id
+                               and attach(r, snapshot.bundle.passages, snapshot.revision).get("key") == key), None)
+                if record:
+                    self._remember_pending(record)
             if not record:
                 record = {"conversation_id": str(uuid.uuid4()), "document_id": self.state.document_id,
                           "revision": snapshot.revision, "quote": quote,
@@ -231,12 +273,13 @@ class ParagraphChat:
                           "anchor_evidence": anchor_evidence(snapshot.bundle.passages, key, source),
                           "thread": [], "draft": "", "status": "idle", "progress": "", "version": 0,
                           "sequence": 0}
-                self.store.save(db, record)
+                self._remember_pending(record)
             elif context != record["context"]:
                 if record["status"] == "streaming" and self.owner_alive(record):
                     raise ValueError("Wait for the current response or interrupt it, then reselect the passage")
                 record.update(quote=quote, context=context, version=record["version"] + 1)
-                self.store.save(db, record)
+                if persisted:
+                    self.store.save(db, record)
         return self.envelope(snapshot, [record])
 
     def mutate(self, request, operation):
@@ -246,9 +289,10 @@ class ParagraphChat:
             raise ValueError("Expected a conversation identity")
         with self.lock, self.store.transaction() as db:
             records = self.store.read(db, self.state.document_id, identifier)
-            if not records:
+            persisted = bool(records)
+            record = records[0] if persisted else self.pending.get(identifier)
+            if record is None or record.get("document_id") != self.state.document_id:
                 raise ValueError("Conversation does not belong to this document")
-            record = records[0]
             if operation == "send" and isinstance(request.get("messageID"), str):
                 previous = next((m for m in record["thread"] if m["id"] == request["messageID"]), None)
                 if previous:
@@ -257,18 +301,28 @@ class ParagraphChat:
                     return self.envelope(snapshot, [record])
             if request.get("version") != record["version"]:
                 raise RevisionChanged("Conversation changed in another view; reload history")
+            discard_pending = False
             if operation == "cancel":
                 if identifier in self.jobs:
                     self.jobs[identifier]["cancel"].set()
                 record.update(status="interrupted", progress="Response interrupted")
+                if not record["thread"] and not (record.get("draft") or "").strip():
+                    record.update(status="idle", progress="")
                 for message in record["thread"]:
                     if message["status"] == "streaming":
                         message["status"] = "interrupted"
+                # Cancelling a conversation that only exists as an unpersisted
+                # open has nothing to interrupt and must not create history.
+                discard_pending = not persisted and not record["thread"]
             elif operation == "draft":
                 draft = request.get("draft")
                 if not isinstance(draft, str) or len(draft) > 8000:
                     raise ValueError("Question limit is 8000 characters")
                 record["draft"] = draft
+                if not record["thread"] and not draft.strip():
+                    # An empty first draft is not history. A persisted row from an
+                    # earlier non-empty draft is dropped and kept only in memory.
+                    record["draft"] = ""
             elif operation == "send":
                 message_id = request.get("messageID")
                 if record["status"] == "streaming" and self.owner_alive(record):
@@ -297,7 +351,15 @@ class ParagraphChat:
             else:
                 raise ValueError("Unknown conversation action")
             record["version"] += 1
-            self.store.save(db, record)
+            if discard_pending:
+                self.pending.pop(identifier, None)
+            elif record["thread"] or (record.get("draft") or "").strip():
+                self.store.save(db, record)
+                self.pending.pop(identifier, None)
+            else:
+                if persisted:
+                    self.store.delete(db, identifier)
+                self._remember_pending(record)
         if operation == "send":
             thread = threading.Thread(target=self.run, args=(identifier, snapshot, record, job, model), daemon=True)
             job["thread"] = thread
@@ -421,6 +483,7 @@ class ParagraphChat:
     def close(self):
         with self.lock:
             self.closed = True
+            self.pending.clear()
             for identifier, job in self.jobs.items():
                 job["cancel"].set()
                 with self.store.transaction() as db:

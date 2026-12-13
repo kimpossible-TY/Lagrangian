@@ -300,9 +300,30 @@ try {
     "Ask uses the shared HTML action",
     await page.evaluate(() => globalThis.flowReaderTerminal.action("ask")),
   );
+  const openedConversation = (await (await savedFocus).json()).conversations[0];
   check(
     "Ask acknowledges through the shared HTML service",
-    (await (await savedFocus).json()).conversations[0].status === "idle",
+    openedConversation.status === "idle",
+  );
+  // An empty open is not history: persist a real draft before re-attaching.
+  const chatSelector = `#reader-chat-overlay-layer [data-conversation-id="${openedConversation.conversation_id}"]`;
+  const chatInput = page.locator(chatSelector).locator("textarea");
+  await chatInput.waitFor({ state: "visible" });
+  const savedDraft = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/chat/draft") &&
+      response.request().method() === "POST" &&
+      response.ok() &&
+      response.request().postDataJSON()?.conversationID === openedConversation.conversation_id &&
+      response.request().postDataJSON()?.draft === "Terminal draft persists",
+  );
+  await chatInput.fill("Terminal draft persists");
+  check(
+    "Terminal draft is acknowledged before detaching",
+    (await (await savedDraft).json()).conversations.some(
+      (record) => record.conversation_id === openedConversation.conversation_id &&
+        record.draft === "Terminal draft persists",
+    ),
   );
   const beforeReopen = await (await page.request.get(url + "api/state")).json();
   await host.context.close();
@@ -329,9 +350,11 @@ try {
     "Persistent terminal browser restores review strikes",
     await host.page.locator(".reader-review-marks span").count(),
   );
+  await host.page.locator(chatSelector).waitFor({ state: "attached" });
   check(
     "Terminal Ask restores host-owned paragraph history",
-    (await host.page.locator(".reader-chat-summary").count()) > 0,
+    (await host.page.locator(".reader-chat-summary").count()) > 0 &&
+      await host.page.locator(chatSelector).locator("textarea").inputValue() === "Terminal draft persists",
   );
   check(
     "Terminal Reader has no quotation library",
