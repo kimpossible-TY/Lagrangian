@@ -386,15 +386,22 @@ def integrated_sources(root):
     root = Path(root).resolve(strict=True)
     def git(*args):
         return subprocess.check_output(['git', '-C', str(root), *args])
-    verified_revisions, verified_ancestors, trees, blob_digests = set(), {}, {}, {}
+    verified_revisions, verified_ancestors, tree_entries, full_trees, blob_digests = set(), {}, {}, set(), {}
+    parents_map, head_ref = {}, [None]
+    def batch_check(spec):
+        check_process.stdin.write((spec + '\n').encode())
+        check_process.stdin.flush()
+        line = check_process.stdout.readline().decode().rstrip('\r\n')
+        if not line or line.endswith(' missing'):
+            return None
+        parts = line.split()
+        return (parts[0], parts[1]) if len(parts) >= 2 else None
     def has_commit(value):
         require(isinstance(value, str) and re.fullmatch('[0-9a-f]{40}', value), 'full fixed source revision required')
         if value in verified_revisions:
             return True
-        result = subprocess.run(['git', '-C', str(root), 'rev-parse', '--verify', '--quiet', value + '^{commit}'],
-                                capture_output=True, text=True, timeout=120)
-        require(result.returncode in (0, 1), 'revision check failed: ' + result.stderr[-2000:])
-        if result.returncode == 0 and result.stdout.strip() == value:
+        info = batch_check(value + '^{commit}')
+        if info is not None and info == (value, 'commit'):
             verified_revisions.add(value)
             return True
         return False
@@ -405,38 +412,92 @@ def integrated_sources(root):
         """True when `before` is reachable from `after`; a commit descends from itself."""
         if before == after:
             return True
+        if after == head_ref[0] and before in parents_map:
+            return True
         if (before, after) not in verified_ancestors:
-            result = subprocess.run(['git', '-C', str(root), 'merge-base', '--is-ancestor', before, after],
-                                    capture_output=True, text=True, timeout=120)
-            require(result.returncode in (0, 1), 'ancestry check failed: ' + result.stderr[-2000:])
-            verified_ancestors[(before, after)] = result.returncode == 0
+            if before in parents_map and after in parents_map:
+                stack, seen, found = [after], {after}, False
+                while stack and not found:
+                    node = stack.pop()
+                    for parent in parents_map.get(node, ()):
+                        if parent == before:
+                            found = True
+                            break
+                        if parent not in seen:
+                            seen.add(parent)
+                            stack.append(parent)
+                verified_ancestors[(before, after)] = found
+            else:
+                result = subprocess.run(['git', '-C', str(root), 'merge-base', '--is-ancestor', before, after],
+                                        capture_output=True, text=True, timeout=120)
+                require(result.returncode in (0, 1), 'ancestry check failed: ' + result.stderr[-2000:])
+                verified_ancestors[(before, after)] = result.returncode == 0
         return verified_ancestors[(before, after)]
     def ancestor(before, after):
         require(descends(before, after), 'source revision is not an ancestor: ' + before)
+    def mode_type(mode):
+        return 'tree' if mode == '040000' else 'commit' if mode == '160000' else 'blob'
     def changed(before, after):
-        return set(git('diff', '--no-renames', '--name-only', '-z', before, after).decode().split('\0')) - {''}
+        raw = git('diff', '--raw', '--no-renames', '--no-abbrev', '-z', before, after)
+        parts = raw.split(b'\0')
+        paths = set()
+        before_cache = tree_entries.setdefault(before, {})
+        after_cache = tree_entries.setdefault(after, {})
+        i = 0
+        while i + 1 < len(parts):
+            meta = parts[i]
+            if not meta:
+                i += 1
+                continue
+            path = parts[i + 1].decode()
+            i += 2
+            fields = meta.decode().lstrip(':').split()
+            old_mode, new_mode, old_oid, new_oid = fields[0], fields[1], fields[2], fields[3]
+            paths.add(path)
+            if old_mode != '000000':
+                before_cache[path] = (old_mode, mode_type(old_mode), old_oid)
+            if new_mode != '000000':
+                after_cache[path] = (new_mode, mode_type(new_mode), new_oid)
+        return paths
+    def load_full_tree(rev):
+        entries = tree_entries.setdefault(rev, {})
+        for entry in git('ls-tree', '-r', '-t', '-z', rev).split(b'\0'):
+            if not entry:
+                continue
+            info, path = entry.split(b'\t', 1)
+            mode, obj_type, oid = info.decode().split()
+            entries[path.decode()] = (mode, obj_type, oid)
+        full_trees.add(rev)
     def blob(rev, name, absent=False):
         relative(name)
         require(all(ord(c) >= 32 and ord(c) != 127 for c in name), 'unsafe owner path')
-        if rev not in trees:
-            entries, dirs = {}, set()
-            for entry in git('ls-tree', '-r', '-t', '-z', rev).split(b'\0'):
-                if not entry:
-                    continue
-                info, path = entry.split(b'\t', 1)
-                mode, obj_type, oid = info.decode().split()
-                path = path.decode()
-                entries[path] = (mode, obj_type, oid)
-                if obj_type == 'tree':
-                    dirs.add(path)
-                parts = path.split('/')
-                dirs.update('/'.join(parts[:i]) for i in range(1, len(parts)))
-            trees[rev] = entries, dirs
-        entries, dirs = trees[rev]
-        entry = entries.get(name)
-        if absent and entry is None and name not in dirs:
-            return None
         diagnostic = 'owner source must be one regular tracked file: ' + name
+        if rev == head_ref[0] and rev not in full_trees:
+            load_full_tree(rev)
+        entry = tree_entries.get(rev, {}).get(name)
+        if entry is None:
+            if rev in full_trees:
+                if absent:
+                    return None
+                require(False, diagnostic)
+            info = batch_check(f'{rev}:{name}')
+            if info is None:
+                if absent:
+                    return None
+                require(False, diagnostic)
+            require(info[1] == 'blob', diagnostic)
+            out = git('ls-tree', '-z', rev, '--', name).split(b'\0')
+            parsed = None
+            for raw_entry in out:
+                if not raw_entry:
+                    continue
+                meta_part, path_part = raw_entry.split(b'\t', 1)
+                if path_part.decode() == name:
+                    mode, obj_type, oid = meta_part.decode().split()
+                    parsed = (mode, obj_type, oid)
+                    break
+            require(parsed is not None, diagnostic)
+            entry = tree_entries.setdefault(rev, {})[name] = parsed
         require(entry is not None and entry[0] in ('100644', '100755') and entry[1] == 'blob', diagnostic)
         oid = entry[2]
         if oid not in blob_digests:
@@ -466,8 +527,16 @@ def integrated_sources(root):
 
     process = subprocess.Popen(['git', '-C', str(root), 'cat-file', '--batch'],
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    check_process = subprocess.Popen(['git', '-C', str(root), 'cat-file', '--batch-check'],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
         head = revision(git('rev-parse', 'HEAD').decode().strip())
+        head_ref[0] = head
+        for line in git('rev-list', '--parents', head).decode().splitlines():
+            if not line:
+                continue
+            parts = line.split()
+            parents_map[parts[0]] = tuple(parts[1:])
         require(not git('status', '--porcelain', '--untracked-files=all').strip(), 'integrated source requires a clean checkout')
         metadata = read(root / RUNTIME_POLICY / 'backend-delivery.json')
         capabilities = metadata['capabilities']
@@ -504,6 +573,9 @@ def integrated_sources(root):
             ancestor(previous, before)
             files = correction['files']
             require(isinstance(files, list) and files, 'owner correction files missing')
+            # Populate exact tree modes/OIDs for before and rev in one diff call.
+            expected_paths = changed(before, rev)
+            if split_delivery: expected_paths -= set(DELIVERY_SOURCE_PATHS)
             records, seen_paths = [], set()
             for item in files:
                 require(isinstance(item, dict) and set(item) == {'path', 'baseSHA256', 'sha256'}, 'owner correction file fields')
@@ -517,8 +589,6 @@ def integrated_sources(root):
                 revisions[name] = rev
             # Post-H19 native snapshots exclude only existing delivery-owned paths;
             # those remain separately checked against exact HEAD blobs below.
-            expected_paths = changed(before, rev)
-            if split_delivery: expected_paths -= set(DELIVERY_SOURCE_PATHS)
             require(seen_paths == expected_paths, 'owner correction exact path inventory mismatch')
             corrected_paths.update(seen_paths)
             approved.append({'revision':rev, 'baseRevision':before, 'files':records})
@@ -578,16 +648,17 @@ def integrated_sources(root):
                 'files':records}
 
     finally:
-        try:
-            process.stdin.close()
-        except BrokenPipeError:
-            pass
-        process.stdout.close()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
+        for proc in (process, check_process):
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+            proc.stdout.close()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
 
 def verify(root, expected=None, signatures=True):
