@@ -196,6 +196,7 @@ PAGED_FLOW_PROTOCOL_RECOVERY_BASE = 'f611b59b60de7aa1b2d5eb0c374e241674a69163'
 PAGED_FLOW_PROTOCOL_FILL_COLOR = 'e85e034400ac254e9c4e6bc8a22df5760b551e58'
 PAGED_GUI_POLICY = '8a3b3af514da559e878b1610d9f366cacd71b553'
 INLINE_CHAT_EMPTY_RECORD = '8fba4ce67fc116ba78624bb70f1866f9fc6a8a77'
+DELIVERY_BATCH_GIT_OPT = '0b47846c72ebbdc8f691acd746932047ecd21ccd'
 PAGED_FLOW_PROTOCOL_FILL_COLOR_BASE = 'b7b19e8c72be65a8f85c72d90ad3d339a626a08b'
 # Settings merge registrations live in sibling feature and main-line chains; a
 # main descendant keeps the main record even though the feature registration is
@@ -571,6 +572,12 @@ class FixedSourceBinding(unittest.TestCase):
                 self.assertIsNotNone(registered)
                 self.assertEqual(blob(target, path), registered, 'registered inline-chat drift: ' + path)
                 inherited.add(path)
+        if is_ancestor(DELIVERY_BATCH_GIT_OPT, target):
+            path = 'scripts/stage-native-reader-delivery.py'
+            registered = blob(DELIVERY_BATCH_GIT_OPT, path)
+            self.assertIsNotNone(registered)
+            self.assertEqual(blob(target, path), registered, 'registered delivery-opt drift: ' + path)
+            inherited.add(path)
         actual = set(subprocess.check_output([
             'git', '-C', str(ROOT), 'diff', '--no-renames', '--name-only', base, target,
         ], text=True).splitlines()) - inherited
