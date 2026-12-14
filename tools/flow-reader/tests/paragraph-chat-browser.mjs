@@ -83,10 +83,45 @@ try {
   check("No anchors before first Ask", await page.locator(".reader-chat-anchor-group").count() === 0);
   await openSelection("First paragraph");
   const first = roots.first(), panel = first.locator(".reader-chat-panel"), input = first.locator("textarea"), marker = page.locator("#first .reader-chat-marker");
+  let before;
   await input.waitFor({ state: "visible" });
   check("Ask opens with panel focus without textarea focus", await panel.evaluate((node) => node.tabIndex === -1 && node.contains(document.activeElement) && document.activeElement !== node.querySelector("textarea")));
+  const scrollBefore = await page.evaluate(() => scrollY);
   await page.keyboard.press("Escape");
-  check("Immediate Escape collapses and returns to orb", await panel.isHidden() && await marker.evaluate((node) => node === document.activeElement));
+  check("Empty Escape removes the panel, marker and empty anchor group", await panel.isHidden() && await marker.count() === 0 && await page.locator("#first .reader-chat-anchor-group").count() === 0);
+  check("Empty Escape focuses a connected fallback", await page.evaluate(() => {
+    const active = document.activeElement;
+    const fallbacks = [document.querySelector("#reader-menu"), document.querySelector(".reader-skip"), document.body];
+    return fallbacks.includes(active) && active.isConnected;
+  }));
+  check("Empty Escape does not scroll", await page.evaluate((position) => scrollY === position, scrollBefore));
+  await openSelection("First paragraph");
+  await panel.waitFor({ state: "visible" });
+  const emptyCloseScroll = await page.evaluate(() => scrollY);
+  await first.getByRole("button", { name: "대화 접기" }).click();
+  check("Empty close removes the panel, marker and empty anchor group", await first.count() === 0 && await marker.count() === 0 && await page.locator("#first .reader-chat-anchor-group").count() === 0);
+  check("Empty close focuses a connected fallback without scrolling", await page.evaluate((position) => {
+    const active = document.activeElement;
+    const fallbacks = [document.querySelector("#reader-menu"), document.querySelector(".reader-skip"), document.body];
+    return fallbacks.includes(active) && active.isConnected && scrollY === position;
+  }, emptyCloseScroll));
+  check("Empty Escape and close leave no host history", (await history()).length === 0);
+  // A bare open stays transient when the page reloads without a send or draft.
+  await openSelection("First paragraph");
+  await panel.waitFor({ state: "visible" });
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector("#first[data-reader-key]") && document.querySelector("#reader-document").getAttribute("aria-busy") === "false");
+  check("Reload without send or draft leaves no conversation", (await history()).length === 0 && await marker.count() === 0 && await page.locator("#first .reader-chat-anchor-group").count() === 0);
+  // Open again and keep a real draft so the orb and collapse checks have content.
+  await openSelection("First paragraph");
+  await input.waitFor({ state: "visible" });
+  const firstDraft = page.waitForResponse((response) =>
+    response.url().endsWith("/api/chat/draft") && response.request().method() === "POST" &&
+    response.ok() && response.request().postDataJSON()?.draft === "First paragraph draft");
+  await input.fill("First paragraph draft");
+  await firstDraft;
+  await page.keyboard.press("Escape");
+  check("Non-empty Escape collapses to its own orb", await panel.isHidden() && await marker.evaluate((node) => node === document.activeElement));
   await marker.click();
   await marker.locator(".reader-chat-marker-icon").evaluate((img) => img.decode());
   check("ChatGPT identity loads inside the orb", await marker.locator(".reader-chat-marker-orb .reader-chat-marker-icon").evaluate((img) => img.naturalWidth > 0 && img.alt === "" && img.src.endsWith("chatgpt.ico") && img.offsetWidth === 15 && img.offsetHeight === 15));
@@ -109,7 +144,7 @@ try {
     const boxes = nodes.map((node) => node.getBoundingClientRect()).sort((a, b) => a.left - b.left);
     return boxes.length > 1 && boxes.every((box, index) => box.width >= 44 && box.height >= 44 && (!index || boxes[index - 1].right <= box.left + 0.5));
   }));
-  const id = await first.getAttribute("data-conversation-id");
+  let id = await first.getAttribute("data-conversation-id");
   await panel.evaluate((node) => { window.savedPanel = node; });
   check("Compact floating panel and orb", await panel.getAttribute("data-stage") === "compact" && await panel.getAttribute("data-layout") === "floating" && await marker.locator(".reader-chat-marker-orb").evaluate((node) => node.offsetWidth === 24 && node.offsetHeight === 24));
   const quote = first.locator(".reader-chat-quote-toggle");
@@ -125,16 +160,50 @@ try {
   const quick = first.locator(".reader-chat-quick-action");
   await first.locator("select option[value='fixture-model']").waitFor({ state: "attached" });
   check("Bespoke icons", await quick.count() === 2 && await quick.locator("svg[stroke-width='1.6']").count() === 2);
+  const unsentSaved = page.waitForResponse((response) =>
+    response.url().endsWith("/api/chat/draft") && response.request().method() === "POST" &&
+    response.ok() && response.request().postDataJSON()?.draft === "unsent draft");
   await input.fill("unsent draft");
+  await unsentSaved;
   check("Draft disables quick actions", await quick.nth(0).isDisabled() && await quick.nth(1).isDisabled());
   await quick.nth(0).hover();
   check("Disabled quick-action tooltip stays hidden", await quick.nth(0).evaluate((node) => getComputedStyle(node, "::after").visibility === "hidden"));
+  // Clearing the only draft leaves an empty conversation, so close discards it
+  // and asks the host to delete the persisted row instead of resurrecting it.
+  const clearedDraft = page.waitForResponse((response) =>
+    response.url().endsWith("/api/chat/draft") && response.request().method() === "POST" &&
+    response.ok() && response.request().postDataJSON()?.draft === "");
+  const clearedScroll = await page.evaluate(() => scrollY);
   await input.fill("");
-  let before = await top();
+  await first.getByRole("button", { name: "대화 접기" }).click();
+  await clearedDraft;
+  check("Cleared-draft close does not scroll", await page.evaluate((position) => scrollY === position, clearedScroll));
+  check("Cleared-draft close removes the marker and empty anchor group", await marker.count() === 0 && await page.locator("#first .reader-chat-anchor-group").count() === 0);
+  check("Cleared-draft close focuses a connected fallback", await page.evaluate(() => {
+    const active = document.activeElement;
+    const fallbacks = [document.querySelector("#reader-menu"), document.querySelector(".reader-skip"), document.body];
+    return fallbacks.includes(active) && active.isConnected;
+  }));
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector("#first[data-reader-key]") && document.querySelector("#reader-document").getAttribute("aria-busy") === "false");
+  check("Cleared draft does not resurrect after reload", (await history()).length === 0 && await marker.count() === 0 && await page.locator("#first .reader-chat-anchor-group").count() === 0);
+  // Re-open through Ask with content before exercising collapse and orb checks.
+  await openSelection("First paragraph");
+  await panel.waitFor({ state: "visible" });
+  await page.waitForFunction(() => document.querySelectorAll("#reader-chat-overlay-layer .reader-chat").length === 1);
+  id = await first.getAttribute("data-conversation-id");
+  await panel.evaluate((node) => { window.savedPanel = node; });
+  const compactDraft = page.waitForResponse((response) =>
+    response.url().endsWith("/api/chat/draft") && response.request().method() === "POST" &&
+    response.ok() && response.request().postDataJSON()?.draft === "Compact draft");
+  await input.fill("Compact draft");
+  await compactDraft;
+  before = await top();
   await first.getByRole("button", { name: "대화 접기" }).click();
   await unchanged(before, "Compact close does not reflow");
   await marker.click();
   await unchanged(before, "Compact open does not reflow");
+  await input.fill("");
   const initial = await panel.boundingBox(), handle = first.locator(".reader-chat-drag-handle"), h = await handle.boundingBox();
   await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
   await page.mouse.down(); await page.mouse.move(h.x + h.width / 2 - 90, h.y + h.height / 2 + 90, { steps: 5 }); await page.mouse.up();
@@ -307,11 +376,17 @@ try {
   await openSelection("second independent");
   const second = roots.last(); await second.locator("textarea").waitFor({ state: "visible" });
   await page.locator("#second .reader-chat-marker").waitFor({ state: "visible" });
+  const secondDraft = page.waitForResponse((response) =>
+    response.url().endsWith("/api/chat/draft") && response.request().method() === "POST" &&
+    response.ok() && response.request().postDataJSON()?.draft === "Second passage draft");
+  await second.locator("textarea").fill("Second passage draft");
+  await secondDraft;
   const narrowBefore = await equationTop();
   await second.getByRole("button", { name: "대화 접기" }).click();
   check("Narrow compact close does not reflow equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
   await page.locator("#second .reader-chat-marker").click();
   check("Narrow compact open does not reflow equation", Math.abs((await equationTop()) - narrowBefore) < 0.5);
+  await second.locator("textarea").fill("");
   check("Mobile sheet hides drag handle", await second.locator(".reader-chat-drag-handle").isHidden());
   check("Mobile Luna model label fits", await second.locator(".reader-chat-model").evaluate((select) => {
     const style = getComputedStyle(select);

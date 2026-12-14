@@ -42,6 +42,16 @@ export class ParagraphChatController {
       event.returnValue = "";
     };
     this.queues = new Map();
+    // Keep stale list snapshots out while an empty host row is being deleted.
+    // Each entry records the newest reload sequence that existed when the
+    // identity was discarded plus whether its host clear is still running.
+    this.discarded = new Map();
+    this.discardRequests = new Map();
+    this.settledDiscards = new Set();
+    this.historyReceivers = new Set();
+    this.reloadSeq = 0;
+    this.inFlightReloads = new Set();
+    this.pendingDraftSaves = new Set();
     this.chosenModels = new Map();
     this.pending = false;
     this.account = { notice: "ChatGPT 연결 상태를 확인해 주세요." };
@@ -174,21 +184,88 @@ export class ParagraphChatController {
     this.reload();
   }
 
+  // Keep pre-discard reloads filtered until they finish, including when a
+  // newer reload completes after the host clear has already settled.
+  isDiscarded(id, seq) {
+    const entry = this.discarded.get(id);
+    if (!entry) return false;
+    return entry.deleting || (seq !== undefined && seq <= entry.discardSeq);
+  }
+
+  // Release tombstones whose host clear settled once no reload that started
+  // before the discard can still deliver a pre-close list.
+  releaseSettledDiscards() {
+    for (const id of [...this.settledDiscards]) {
+      const entry = this.discarded.get(id);
+      if (!entry) {
+        this.settledDiscards.delete(id);
+        continue;
+      }
+      if (entry.deleting) continue;
+      let waiting = false;
+      for (const seq of this.inFlightReloads) {
+        if (seq <= entry.discardSeq) {
+          waiting = true;
+          break;
+        }
+      }
+      if (waiting) continue;
+      this.settledDiscards.delete(id);
+      this.discarded.delete(id);
+    }
+  }
+
+  historyReceiver(generation, seq) {
+    const discarded = new Set(this.discarded.keys());
+    this.historyReceivers.add(discarded);
+    return {
+      receive: (result) => {
+        // Each active receiver also remembers discards made after it started.
+        // A newer reload may release the global tombstone, but cannot make an
+        // older list or buffered stream snapshot authoritative again.
+        const conversations = result.conversations.filter(({ conversation_id: id }) =>
+          !this.discardRequests.has(id) && !discarded.has(id) && !this.isDiscarded(id, seq));
+        if (!this.state.accept({ ...result, conversations }, generation)) return null;
+        return conversations;
+      },
+      dispose: () => this.historyReceivers.delete(discarded),
+    };
+  }
+
   async reload() {
     const generation = this.state.generation;
+    const seq = ++this.reloadSeq;
+    this.inFlightReloads.add(seq);
+    const receiver = this.historyReceiver(generation, seq);
     try {
       const result = await this.transport.post("api/chat/list", this.identity(), 15000);
-      if (!this.state.accept(result, generation)) return;
+      const conversations = receiver.receive(result);
+      if (!conversations) return;
       this.render();
-      if (result.conversations.some((record) => record.status === "streaming")) this.watch();
+      if (conversations.some((record) => record.status === "streaming")) this.watch();
     } catch {
       if (generation === this.state.generation && this.nodes.size)
         this.view.announce("Chat history is unavailable. Your draft remains in this view.");
+    } finally {
+      receiver.dispose();
+      this.inFlightReloads.delete(seq);
+      this.releaseSettledDiscards();
     }
   }
 
   dismiss() {
     this.ticket = null;
+  }
+
+  // An explicit open is the only non-settlement path that re-admits a
+  // previously discarded identity. Receivers that started before the discard
+  // still hold it so pre-close list/stream snapshots cannot resurrect it, but
+  // once the user re-opens the conversation their own progress frames must
+  // flow again; otherwise a live stream would keep filtering this identity.
+  admitDiscarded(id) {
+    this.discarded.delete(id);
+    this.settledDiscards.delete(id);
+    for (const discarded of this.historyReceivers) discarded.delete(id);
   }
 
   async submit(selected) {
@@ -220,6 +297,8 @@ export class ParagraphChatController {
       )
         return;
       const id = result.conversations[0].conversation_id;
+      // An explicit open re-admits the identity for stale-snapshot filtering.
+      this.admitDiscarded(id);
       const node = this.nodes.get(id);
       if (node) node.requestError = null;
       this.render();
@@ -445,8 +524,10 @@ export class ParagraphChatController {
       this.rememberDraft(id, input.value);
       this.updateSend(node);
       clearTimeout(node.draftTimer);
-      if (!node.recovered)
+      if (!node.recovered) {
+        if (input.value.trim()) this.pendingDraftSaves.add(id);
         node.draftTimer = setTimeout(() => this.action(id, "draft", { draft: input.value }), 250);
+      }
     });
     input.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing) {
@@ -523,6 +604,7 @@ export class ParagraphChatController {
     if (window.innerWidth < 720) for (const [otherID, other] of this.nodes) {
       if (otherID !== id && !other.panel.hidden) this.close(otherID, false);
     }
+    node.closed = false;
     node.panel.hidden = false;
     this.raise(node);
     resizeComposer(node.input);
@@ -544,6 +626,53 @@ export class ParagraphChatController {
   close(id, returnFocus = true) {
     const node = this.nodes.get(id);
     if (!node) return;
+    const record = this.state.records.get(id);
+    node.closed = true;
+    if (this.isEmptyConversation(record, node)) {
+      // A persisted draft that the user just cleared would otherwise leave a
+      // host-owned row behind if close beats the debounce or acknowledgement.
+      if ((record.draft || "").trim() || this.pendingDraftSaves.has(id) || node.draftRequest) {
+        clearTimeout(node.draftTimer);
+        const identity = this.identity();
+        const generation = this.state.generation;
+        const pendingDraft = node.draftRequest;
+        const deletion = (async () => {
+          let version = record.version;
+          if (pendingDraft) {
+            const result = await pendingDraft;
+            const saved = result.conversations.find((r) => r.conversation_id === id);
+            if (!sameChatSnapshot(result, identity) || !saved)
+              throw new Error("Draft acknowledgment changed document");
+            // The in-flight clearing save already deleted the row. Otherwise
+            // clear after the earlier save, using its acknowledged version.
+            if (saved.thread.length || saved.status === "streaming" || !(saved.draft || "").trim()) return;
+            version = saved.version;
+          }
+          await this.transport.post(
+            "api/chat/draft",
+            { ...identity, conversationID: id, version, draft: "" },
+            15000,
+          );
+        })();
+        this.discardRequests.set(id, deletion);
+        void deletion.catch(() => {
+          if (!this.disposed && generation === this.state.generation)
+            this.view.announce("저장된 초안을 지우지 못했습니다. 연결을 확인한 뒤 대화를 다시 열어 주세요.");
+        }).finally(() => {
+          if (this.discardRequests.get(id) === deletion) {
+            this.discardRequests.delete(id);
+            this.pendingDraftSaves.delete(id);
+            const entry = this.discarded.get(id);
+            if (entry) entry.deleting = false;
+            this.settledDiscards.add(id);
+            this.releaseSettledDiscards();
+          }
+        });
+      }
+      this.discardConversation(id, returnFocus);
+      this.schedule();
+      return;
+    }
     node.panel.hidden = true;
     node.transcript.hide();
     this.hideScrollBottom(node);
@@ -557,6 +686,63 @@ export class ParagraphChatController {
     this.schedule();
   }
 
+  isEmptyConversation(record, node) {
+    return Boolean(
+      record &&
+        !(record.thread || []).length &&
+        record.status !== "streaming" &&
+        !node?.recovered &&
+        !((node ? node.input.value : record.draft) || "").trim(),
+    );
+  }
+
+  discardConversation(id, returnFocus = false) {
+    const node = this.nodes.get(id);
+    if (!node) return;
+    this.discarded.set(id, {
+      discardSeq: this.reloadSeq,
+      deleting: this.discardRequests.has(id),
+    });
+    // A settled host clear releases its tombstone once no older reload is in
+    // flight; an untouched discard has nothing to clear and stays hidden
+    // until submit() explicitly re-admits the identity.
+    for (const discarded of this.historyReceivers) discarded.add(id);
+    clearTimeout(node.draftTimer);
+    node.panel.hidden = true;
+    node.contentResize?.disconnect();
+    node.transcript?.dispose?.();
+    this.resize.unobserve(node.panel);
+    this.state.records.delete(id);
+    this.nodes.delete(id);
+    this.drafts?.delete(id);
+    this.queues?.delete(id);
+    this.volatileDrafts?.delete(id);
+    this.updateExitGuard?.();
+    this.removeAnchor(node);
+    node.root?.remove();
+    this.unresolved.hidden = ![...this.state.records.values()]
+      .some((record) => record.attachment?.state === "unresolved");
+    if (returnFocus) this.focusAfterDiscard();
+  }
+
+  removeAnchor(node) {
+    const group = node.anchor?.parentNode;
+    node.anchor?.remove();
+    if (group?.classList?.contains("reader-chat-anchor-group") && !group.children.length)
+      group.remove();
+  }
+
+  focusAfterDiscard() {
+    const doc = this.article.ownerDocument;
+    for (const target of [doc.querySelector("#reader-menu"), doc.querySelector(".reader-skip"), doc.body]) {
+      if (!target?.isConnected || target.disabled || target.hidden) continue;
+      if (target === doc.body && !target.hasAttribute?.("tabindex"))
+        target.setAttribute("tabindex", "-1");
+      target.focus?.({ preventScroll: true });
+      if (doc.activeElement === target) return;
+    }
+  }
+
   render() {
     if (this.disposed) return;
     let unresolved = false;
@@ -568,6 +754,13 @@ export class ParagraphChatController {
       let node = this.nodes.get(id);
       if (!node) node = this.create(record);
       if (acknowledged) node.recovered = false;
+      // A close can land before the composer's debounce or acknowledgment;
+      // discard as soon as both the host thread and local draft are empty.
+      if (node.closed && this.isEmptyConversation(record, node)) {
+        const focused = node.root.contains(document.activeElement) || node.anchor.contains(document.activeElement);
+        this.discardConversation(id, focused);
+        continue;
+      }
       if (node.recovery) {
         node.recovery.hidden = !node.recovered;
         node.savedDraft.textContent = record.draft;
@@ -591,7 +784,7 @@ export class ParagraphChatController {
       node.host = host;
       node.summary.hidden = Boolean(host) || attachment.state === "attached";
       if (!host && node.anchor) {
-        node.anchor.remove();
+        this.removeAnchor(node);
         node.anchor.hidden = true;
       }
       if (node.panel.dataset) node.panel.dataset.stage = record.thread.length || record.status === "streaming" ? "expanded" : "compact";
@@ -823,17 +1016,29 @@ export class ParagraphChatController {
   action(id, operation, extra = {}) {
     const identity = this.identity();
     const generation = this.state.generation;
+    const origin = this.nodes.get(id);
+    if (operation === "draft" && extra.draft?.trim()) this.pendingDraftSaves?.add(id);
     const previous = this.queues.get(id) ?? Promise.resolve();
     const next = previous
       .catch(() => {})
       .then(async () => {
         if (this.disposed || generation !== this.state.generation) return false;
         const record = this.state.records.get(id);
-        const result = await this.transport.post(
+        if (!record || this.nodes.get(id) !== origin) return false;
+        const request = this.transport.post(
           `api/chat/${operation}`,
           { ...identity, conversationID: id, version: record.version, ...extra },
           15000,
         );
+        if (operation === "draft" && origin) origin.draftRequest = request;
+        let result;
+        try {
+          result = await request;
+        } finally {
+          if (origin?.draftRequest === request) origin.draftRequest = null;
+        }
+        // A late acknowledgment must not recreate a conversation the user discarded.
+        if (!this.state.records.has(id) || this.nodes.get(id) !== origin) return false;
         if (!this.state.accept(result, generation)) return false;
         if (operation === "draft" && this.drafts.get(id) === extra.draft) this.drafts.delete(id);
         const node = this.nodes.get(id);
@@ -843,8 +1048,11 @@ export class ParagraphChatController {
         return true;
       })
       .catch(async () => {
-        if (!this.disposed && generation === this.state.generation) {
+        if (!this.disposed && generation === this.state.generation &&
+            this.state.records.has(id) && this.nodes.get(id) === origin) {
           await this.reload();
+          if (this.disposed || generation !== this.state.generation || this.nodes.get(id) !== origin)
+            return false;
           if (operation === "send") {
             const record = this.state.records.get(id);
             const index = record?.thread.findIndex((message) => message.id === extra.messageID);
@@ -877,6 +1085,13 @@ export class ParagraphChatController {
           }
         }
         return false;
+      })
+      .finally(() => {
+        if (this.queues.get(id) !== next) return;
+        this.queues.delete(id);
+        if (operation === "draft" || operation === "send") this.pendingDraftSaves?.delete(id);
+        if (!this.disposed && generation === this.state.generation &&
+            this.nodes.get(id) === origin && origin?.closed) this.render();
       });
     this.queues.set(id, next);
     return next;
@@ -887,6 +1102,7 @@ export class ParagraphChatController {
     clearTimeout(node.draftTimer);
     const question = node.input.value;
     if (!question.trim()) return;
+    this.pendingDraftSaves?.add(id);
     node.pinned = true; node.following = true;
     this.scrollToBottom?.(node, { instant: true });
     this.hideScrollBottom?.(node);
@@ -915,6 +1131,7 @@ export class ParagraphChatController {
     this.watching = true;
     const generation = this.state.generation;
     const controller = (this.stream = new AbortController());
+    const receiver = this.historyReceiver(generation);
     try {
       do {
         const response = await fetch("api/chat/events", {
@@ -938,8 +1155,9 @@ export class ParagraphChatController {
             if (frame.startsWith("event: stale")) throw new Error();
             if (frame.startsWith("data: ")) {
               const result = JSON.parse(frame.slice(6));
-              if (!this.state.accept(result, generation)) return;
-              for (const record of result.conversations) {
+              const conversations = receiver.receive(result);
+              if (!conversations) return;
+              for (const record of conversations) {
                 if (
                   record.status === "completed" &&
                   this.drafts.get(record.conversation_id) ===
@@ -971,6 +1189,7 @@ export class ParagraphChatController {
           "Chat stream disconnected. History and drafts are saved; reopen to retry.",
         );
     } finally {
+      receiver.dispose();
       if (this.stream === controller) this.watching = false;
     }
   }
@@ -1014,9 +1233,12 @@ export class ParagraphChatController {
           group.dataset.flowSelectionIgnore = "paragraph-chat";
           host.append(group);
         }
-        if (node.anchor.parentNode !== group) group.append(node.anchor);
+        if (node.anchor.parentNode !== group) {
+          this.removeAnchor(node);
+          group.append(node.anchor);
+        }
         node.anchor.hidden = false;
-      } else { node.anchor.remove(); node.anchor.hidden = true; }
+      } else { this.removeAnchor(node); node.anchor.hidden = true; }
       if (!node.panel.hidden) open.push(node);
     }
     if (window.innerWidth < 720 && open.length > 1) {
@@ -1056,6 +1278,8 @@ export class ParagraphChatController {
       const record = this.state.records.get(id);
       const node = this.nodes.get(id);
       if (!record || node?.recovered || node?.pendingMessage?.question === draft) continue;
+      // An empty draft for a conversation with no history must not resurrect it.
+      if (!draft.trim() && !(record.thread || []).length && !(record.draft || "").trim()) continue;
       void fetch("api/chat/draft", {
         method: "POST",
         keepalive: true,
@@ -1076,10 +1300,15 @@ export class ParagraphChatController {
       node.contentResize?.disconnect();
       node.transcript.dispose();
       this.resize.unobserve(node.panel);
-      node.anchor.remove();
+      this.removeAnchor(node);
       node.root.remove();
     }
     this.nodes.clear();
+    this.discarded.clear();
+    this.discardRequests.clear();
+    this.settledDiscards.clear();
+    this.historyReceivers.clear();
+    this.pendingDraftSaves.clear();
     this.unresolved.hidden = true;
   }
 

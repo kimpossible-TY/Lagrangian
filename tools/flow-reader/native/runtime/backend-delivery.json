@@ -7794,6 +7794,72 @@
             "sha256": "1053b19f775480347d46493878764249a455c55a7ba367e94e60793e90c72bb3"
           }
         ]
+      },
+      {
+        "revision": "8fba4ce67fc116ba78624bb70f1866f9fc6a8a77",
+        "baseRevision": "a5bb6148fde9684e5d1c71a007e4190463be3403",
+        "files": [
+          {
+            "path": "openspec/changes/discard-empty-inline-chat/.openspec.yaml",
+            "baseSHA256": null,
+            "sha256": "78d87d6c6ae4e1e35cf394d5e5fa2afc68dd7d7a4cd422b499773de5d614ef47"
+          },
+          {
+            "path": "openspec/changes/discard-empty-inline-chat/design.md",
+            "baseSHA256": null,
+            "sha256": "0a608457fed844cac4790db2c2c794e4627f645001752693b2d432e9cbb9e1b6"
+          },
+          {
+            "path": "openspec/changes/discard-empty-inline-chat/proposal.md",
+            "baseSHA256": null,
+            "sha256": "c67c8b13a4c84db0502198c52cc3ca93e550febe11ccdb64b17523e029cadaf8"
+          },
+          {
+            "path": "openspec/changes/discard-empty-inline-chat/specs/reader-paragraph-chat/spec.md",
+            "baseSHA256": null,
+            "sha256": "1b966bc5e9291e6f5f1aff6b167f3824b980d4a018b4f760424a4cefbd64b6f7"
+          },
+          {
+            "path": "openspec/changes/discard-empty-inline-chat/tasks.md",
+            "baseSHA256": null,
+            "sha256": "6facc6cfa34e55861d99e3b2ed2f073f864e255b49dda41efa91113fb9f4f68f"
+          },
+          {
+            "path": "tests/flow-app/native-reader-app/test_services.py",
+            "baseSHA256": "540be0216a6209993dcf0b391bdbff8f3f1a4e8b5a185c8db298633adba00847",
+            "sha256": "b9caea4409252910dddf29c7962598f29ca7fa703f80f50486e549bcc9c4db13"
+          },
+          {
+            "path": "tools/flow-reader/flow_reader/services/paragraph_chat.py",
+            "baseSHA256": "54a51369245ce35b05e939976741bb0a2057b6ec0274d77dcc0dbaaa1420ef67",
+            "sha256": "93576041d21ecf7f564ef78ddfc87d2ffb8bbf53f9d238852ca4771ea43a8523"
+          },
+          {
+            "path": "tools/flow-reader/tests/paragraph-chat-browser.mjs",
+            "baseSHA256": "0d5cf5c0ae5dbb4fad58ebefdfaa1836a4b33dbaada49f0dc4bbaa6a3337823b",
+            "sha256": "9a6e4889f244cb0a3da1015ac95f46454ad11186025c6a09b633e34e29e2adc7"
+          },
+          {
+            "path": "tools/flow-reader/tests/terminal-browser.mjs",
+            "baseSHA256": "27487afd46f129df2c681c88c714319fded6c38ac93cd8c132160aa9620576fa",
+            "sha256": "842c3ba6bf6c73d8f379f343889908e35d24b1d6f42ebd3bf34872b9b5900df1"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_paragraph_chat.mjs",
+            "baseSHA256": "bd4b345486bc24d6596b71bb696750b69b1263aade24ecd30695982b65df780a",
+            "sha256": "8e8a8492e27ba17d444b83eccd92e7696c1255be14bf95a06e3dda309c53bb4a"
+          },
+          {
+            "path": "tools/flow-reader/tests/test_paragraph_chat.py",
+            "baseSHA256": "c8d0fe13fd4fc3209846b794ac4c4cadabb928e2e3d92fb003f9e668da25eac4",
+            "sha256": "c4ea246ee8095c50e856e2b2ce696dadbf9325c1aa858874de819594b1e295ae"
+          },
+          {
+            "path": "tools/flow-reader/web/features/paragraph-chat/controller.js",
+            "baseSHA256": "c059902884498bebc72eb791bafae4623ed1497246f8a4710f5b55f7adec39ae",
+            "sha256": "6f84ebc5ec64bd112f4fad29e1b57e405e35341fafb252890ed61a8570f301f6"
+          }
+        ]
       }
     ]
   }

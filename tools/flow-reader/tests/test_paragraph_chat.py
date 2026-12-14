@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -15,6 +16,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from chat_fixture import FakeOpenAI, SyntheticReader
 from flow_reader.errors import RevisionChanged
 from flow_reader.server.http import handler_for
@@ -60,7 +62,8 @@ class ParagraphChatTests(unittest.TestCase):
         final = self.wait(a["conversation_id"])
         self.assertEqual(final["status"], "completed")
         self.assertEqual(final["draft"], "")
-        self.assertEqual(len(self.chat.list(self.reader.request())["conversations"][1]["thread"]), 0)
+        listed = self.chat.list(self.reader.request())["conversations"]
+        self.assertEqual([record["conversation_id"] for record in listed], [a["conversation_id"]])
         restored = ParagraphChat(self.reader.state, directory=self.work / "private", provider=self.chat.provider)
         self.assertEqual(restored.list(self.reader.request())["conversations"][0]["conversation_id"], a["conversation_id"])
         old_id = self.reader.state.document_id
@@ -72,6 +75,203 @@ class ParagraphChatTests(unittest.TestCase):
         missing = self.chat.list(self.reader.request())["conversations"][0]
         self.assertEqual(missing["attachment"]["state"], "unresolved")
         self.assertEqual(missing["thread"], final["thread"])
+
+    def persisted(self):
+        with self.chat.store.transaction() as db:
+            return self.chat.store.read(db, self.reader.state.document_id)
+
+    def test_open_alone_stays_in_memory_and_never_persists_or_lists(self):
+        record = self.open("First paragraph")
+        self.assertIn(record["conversation_id"], self.chat.pending)
+        self.assertEqual(record["thread"], [])
+        self.assertEqual(self.persisted(), [])
+        self.assertEqual(self.chat.list(self.reader.request())["conversations"], [])
+
+    def test_reopening_an_unpersisted_paragraph_reuses_its_record(self):
+        first = self.open("First paragraph")
+        reused = self.open("its own question.")
+        self.assertEqual(reused["conversation_id"], first["conversation_id"])
+        self.assertEqual(reused["quote"], "its own question.")
+        self.assertEqual(reused["version"], first["version"] + 1)
+        self.assertEqual(self.persisted(), [])
+        self.assertEqual(len(self.chat.pending), 1)
+
+    def test_open_without_editing_is_not_restored_after_restart(self):
+        self.open()
+        restored = ParagraphChat(self.reader.state, directory=self.work / "private", provider=self.chat.provider)
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.list(self.reader.request())["conversations"], [])
+        self.assertEqual(self.persisted(), [])
+
+    def test_persisted_conversation_takes_priority_over_another_pending_record(self):
+        pending = self.open()
+        other = ParagraphChat(self.reader.state, directory=self.work / "private", provider=self.chat.provider)
+        self.addCleanup(other.close)
+        opened = other.open(self.reader.request(fragments=self.reader.fragments("First paragraph")))["conversations"][0]
+        self.assertNotEqual(pending["conversation_id"], opened["conversation_id"])
+        saved = other.mutate(self.reader.request(conversationID=opened["conversation_id"],
+            version=opened["version"], draft="saved in another view"), "draft")["conversations"][0]
+        reopened = self.open()
+        self.assertEqual(reopened["conversation_id"], saved["conversation_id"])
+        self.assertEqual(reopened["draft"], saved["draft"])
+        # Even a stale pending copy with this identity cannot override SQLite.
+        self.chat.pending[saved["conversation_id"]] = {**saved, "version": 0, "draft": ""}
+        updated = self.chat.mutate(self.reader.request(conversationID=saved["conversation_id"],
+            version=saved["version"], draft="updated"), "draft")["conversations"][0]
+        self.assertEqual(updated["version"], saved["version"] + 1)
+        self.assertNotIn(saved["conversation_id"], self.chat.pending)
+
+    def test_pending_records_are_document_scoped_and_released_on_service_close(self):
+        first = self.open()
+        original = self.reader.state.document_id
+        self.reader.state.document_id = "another-document"
+        try:
+            second = self.open()
+            self.assertNotEqual(first["conversation_id"], second["conversation_id"])
+            with self.assertRaisesRegex(ValueError, "does not belong"):
+                self.chat.mutate(self.reader.request(conversationID=first["conversation_id"],
+                    version=first["version"], draft="wrong document"), "draft")
+        finally:
+            self.reader.state.document_id = original
+        self.assertEqual(self.open()["conversation_id"], first["conversation_id"])
+        self.chat.close()
+        self.assertEqual(self.chat.pending, {})
+        self.assertEqual(self.persisted(), [])
+
+    def test_cancel_on_a_pending_only_conversation_never_persists(self):
+        record = self.open()
+        identifier = record["conversation_id"]
+        cancelled = self.chat.mutate(self.reader.request(conversationID=identifier,
+            version=record["version"]), "cancel")["conversations"][0]
+        self.assertEqual(cancelled["status"], "idle")
+        self.assertEqual(self.persisted(), [])
+        self.assertEqual(self.chat.list(self.reader.request())["conversations"], [])
+        # Cancelling an unpersisted open discards it instead of keeping a ghost.
+        self.assertNotIn(identifier, self.chat.pending)
+        with self.assertRaisesRegex(ValueError, "does not belong"):
+            self.chat.mutate(self.reader.request(conversationID=identifier,
+                version=cancelled["version"], draft="keep me"), "draft")
+        reopened = self.open()
+        self.assertNotEqual(reopened["conversation_id"], identifier)
+
+    def test_pending_cache_refreshes_reused_entries_and_evicts_least_recent(self):
+        self.reader.html = '<html><body>' + ''.join(
+            f'<p>Pending paragraph {index}.</p>' for index in range(66)) + '</body></html>'
+        self.reader.publish("pending-cache")
+        opened = [self.open(f"Pending paragraph {index}.") for index in range(64)]
+        # Reopening a non-first identity refreshes it to the newest LRU slot.
+        reused = self.open("Pending paragraph 1.")
+        self.assertEqual(reused["conversation_id"], opened[1]["conversation_id"])
+        self.assertEqual(tuple(self.chat.pending), tuple(
+            [opened[0]["conversation_id"]] + [r["conversation_id"] for r in opened[2:]] + [opened[1]["conversation_id"]]))
+        opened.append(self.open("Pending paragraph 64."))
+        self.assertEqual(len(self.chat.pending), 64)
+        self.assertNotIn(opened[0]["conversation_id"], self.chat.pending)
+        self.assertIn(opened[1]["conversation_id"], self.chat.pending)
+        self.assertEqual(tuple(self.chat.pending), tuple(
+            [r["conversation_id"] for r in opened[2:64]] + [opened[1]["conversation_id"], opened[64]["conversation_id"]]))
+        opened.append(self.open("Pending paragraph 65."))
+        self.assertEqual(len(self.chat.pending), 64)
+        self.assertNotIn(opened[2]["conversation_id"], self.chat.pending)
+        self.assertIn(opened[1]["conversation_id"], self.chat.pending)
+        self.assertEqual(self.persisted(), [])
+        self.assertEqual(self.chat.list(self.reader.request())["conversations"], [])
+
+    def test_remember_pending_refreshes_a_reused_non_first_key(self):
+        identifiers = ["pending-one", "pending-two", "pending-three"]
+        for identifier in identifiers:
+            self.chat._remember_pending({"conversation_id": identifier})
+        self.chat._remember_pending({"conversation_id": identifiers[1]})
+        self.assertEqual(list(self.chat.pending), [identifiers[0], identifiers[2], identifiers[1]])
+
+    def test_cancel_legacy_empty_row_does_not_make_it_visible(self):
+        record = self.open()
+        identifier = record["conversation_id"]
+        with self.chat.store.transaction() as db:
+            self.chat.store.save(db, self.chat.pending.pop(identifier))
+        self.chat.mutate(self.reader.request(conversationID=identifier,
+            version=record["version"]), "cancel")
+        self.assertEqual(self.persisted(), [])
+        self.assertEqual(self.chat.list(self.reader.request())["conversations"], [])
+
+    def test_empty_draft_never_persists_and_clearing_a_saved_draft_drops_the_row(self):
+        record = self.open("First paragraph")
+        identifier = record["conversation_id"]
+        empty = self.chat.mutate(self.reader.request(conversationID=identifier,
+            version=record["version"], draft="   "), "draft")["conversations"][0]
+        self.assertEqual(empty["draft"], "")
+        self.assertEqual(self.persisted(), [])
+        self.assertIn(identifier, self.chat.pending)
+        saved = self.chat.mutate(self.reader.request(conversationID=identifier,
+            version=empty["version"], draft="kept"), "draft")["conversations"][0]
+        self.assertEqual(saved["draft"], "kept")
+        self.assertEqual([r["conversation_id"] for r in self.persisted()], [identifier])
+        self.assertNotIn(identifier, self.chat.pending)
+        restored = ParagraphChat(self.reader.state, directory=self.work / "private", provider=self.chat.provider)
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.list(self.reader.request())["conversations"][0]["draft"], "kept")
+        cleared = self.chat.mutate(self.reader.request(conversationID=identifier,
+            version=saved["version"], draft=""), "draft")["conversations"][0]
+        self.assertEqual(cleared["draft"], "")
+        self.assertEqual(self.persisted(), [])
+        self.assertIn(identifier, self.chat.pending)
+        self.assertEqual(self.chat.list(self.reader.request())["conversations"], [])
+        self.assertEqual(restored.list(self.reader.request())["conversations"], [])
+
+    def test_send_persists_the_pending_conversation_and_releases_memory(self):
+        record = self.open("First paragraph")
+        identifier = record["conversation_id"]
+        self.send(record)
+        final = self.wait(identifier)
+        self.assertEqual(final["status"], "completed")
+        self.assertNotIn(identifier, self.chat.pending)
+        self.assertEqual([r["conversation_id"] for r in self.persisted()], [identifier])
+
+    def test_list_hides_legacy_empty_idle_rows_but_keeps_real_ones(self):
+        opened = self.open("First paragraph")
+        identifier = opened["conversation_id"]
+        legacy = self.chat.pending.pop(identifier)
+        legacy["draft"] = " \t\n"
+        with self.chat.store.transaction() as db:
+            self.chat.store.save(db, legacy)
+        self.assertEqual([r["conversation_id"] for r in self.persisted()], [identifier])
+        self.assertEqual(self.chat.list(self.reader.request())["conversations"], [])
+        legacy["draft"] = "recovered draft"
+        with self.chat.store.transaction() as db:
+            self.chat.store.save(db, legacy)
+        listed = self.chat.list(self.reader.request())["conversations"]
+        self.assertEqual([r["conversation_id"] for r in listed], [identifier])
+
+    def test_open_deletes_a_legacy_empty_row_without_reusing_its_identity(self):
+        opened = self.open()
+        identifier = opened["conversation_id"]
+        with self.chat.store.transaction() as db:
+            self.chat.store.save(db, self.chat.pending.pop(identifier))
+        reopened = self.open()
+        # The invisible legacy row is removed and its identity is not history.
+        self.assertNotEqual(reopened["conversation_id"], identifier)
+        self.assertEqual(self.persisted(), [])
+        self.assertNotIn(identifier, self.chat.pending)
+        self.assertIn(reopened["conversation_id"], self.chat.pending)
+        self.assertEqual(self.chat.list(self.reader.request())["conversations"], [])
+        # A later open reuses only the current unpersisted conversation.
+        self.assertEqual(self.open()["conversation_id"], reopened["conversation_id"])
+        self.assertEqual(self.persisted(), [])
+        self.assertEqual(self.chat.list(self.reader.request())["conversations"], [])
+
+    def test_open_skips_all_legacy_empty_rows_before_existing_history_on_the_same_key(self):
+        opened = self.open()
+        legacy = self.chat.pending.pop(opened["conversation_id"])
+        duplicate = {**legacy, "conversation_id": "legacy-duplicate", "draft": " \t"}
+        saved = {**legacy, "conversation_id": "saved-history", "draft": "keep this draft"}
+        with self.chat.store.transaction() as db:
+            for record in (legacy, duplicate, saved):
+                self.chat.store.save(db, record)
+        reopened = self.open()
+        self.assertEqual(reopened["conversation_id"], saved["conversation_id"])
+        self.assertEqual(reopened["draft"], saved["draft"])
+        self.assertEqual([r["conversation_id"] for r in self.persisted()], [saved["conversation_id"]])
+        self.assertEqual(self.chat.pending, {})
 
     def test_context_search_read_loop_only_explicit_bounded_tools_and_no_source_edits(self):
         before = self.reader.entry.read_bytes()
@@ -259,13 +459,14 @@ class ParagraphChatTests(unittest.TestCase):
                 self.assertNotIn(record["conversation_id"], self.chat.jobs)
                 with self.chat.store.transaction() as db:
                     result, = self.chat.store.read(db, self.reader.state.document_id, record["conversation_id"])
-                    untouched, = self.chat.store.read(db, self.reader.state.document_id, other["conversation_id"])
+                    untouched = self.chat.store.read(db, self.reader.state.document_id, other["conversation_id"])
                 self.assertEqual(result["status"], "interrupted")
                 self.assertEqual(result["draft"], "New follow-up draft")
                 self.assertEqual(result["thread"][-2]["text"], "Question before interruption")
                 self.assertEqual(result["thread"][-1]["text"], "Incomplete ")
                 self.assertEqual(result["thread"][-1]["revision"], "fixture-" + action)
-                self.assertEqual(untouched["thread"], [])
+                self.assertEqual(untouched, [])
+                self.assertEqual(other["thread"], [])
                 self.assertEqual(len([b for path, b in self.fake.requests if path == "/responses"]), 10)
 
     def test_reselect_updates_composer_but_preserves_each_questions_original_context(self):
@@ -579,6 +780,10 @@ class ParagraphChatTests(unittest.TestCase):
         self.assertEqual(record["context"]["fragments"], expected_fragments)
         encoded = json.dumps(record, ensure_ascii=False).encode("utf-8")
         self.assertEqual(json.loads(encoded)["context"]["fragments"], expected_fragments)
+        # Opening alone stays in memory; a real draft persists the sanitized context.
+        self.assertEqual(self.chat.list(self.reader.request())["conversations"], [])
+        self.chat.mutate(self.reader.request(conversationID=record["conversation_id"],
+            version=record["version"], draft="kept draft"), "draft")
         stored = self.chat.list(self.reader.request())["conversations"][0]
         self.assertEqual(stored["context"]["fragments"], expected_fragments)
 
